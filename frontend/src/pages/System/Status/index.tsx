@@ -144,6 +144,9 @@ const SystemStatusView: FunctionComponent = () => {
           )}
           <Row title="Sonarr Version">{status?.sonarr_version}</Row>
           <Row title="Radarr Version">{status?.radarr_version}</Row>
+          {status?.sportarr_version && (
+            <Row title="Sportarr Version">{status.sportarr_version}</Row>
+          )}
           <Row title="Operating System">{status?.operating_system}</Row>
           <Row title="Python Version">{status?.python_version}</Row>
           <Row title="Database Engine">{status?.database_engine}</Row>
