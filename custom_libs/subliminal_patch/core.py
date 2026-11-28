@@ -1232,8 +1232,11 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
             continue
 
         # create subtitle path
+        # Embedded tracks keep the hearing-impaired flag from their container. Their text is not
+        # inspected, so a track the container does not flag is never renamed to .hi.
         if (subtitle.text and subtitle.format == 'srt' and (hasattr(subtitle.language, 'hi') and
                                                             not subtitle.language.hi) and
+                getattr(subtitle, 'provider_name', None) != 'embeddedsubtitles' and
                 parse_for_hi_regex(subtitle_text=subtitle.text, alpha3_language=subtitle.language.alpha3 if
                                    (hasattr(subtitle, 'language') and hasattr(subtitle.language, 'alpha3')) else None)):
             subtitle.language.hi = True

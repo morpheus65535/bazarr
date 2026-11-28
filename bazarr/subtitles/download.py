@@ -277,13 +277,6 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             fld = get_target_folder(path)
                             chmod = int(settings.general.chmod, 8) if not sys.platform.startswith(
                                 'win') and settings.general.chmod_enabled else None
-                            if is_upgrade and previous_subtitles_to_delete:
-                                try:
-                                    # delete previously downloaded subtitles in case of an upgrade to prevent edge loop
-                                    # issue.
-                                    os.remove(previous_subtitles_to_delete)
-                                except (OSError, FileNotFoundError):
-                                    pass
                             saved_subtitles = save_subtitles(video.original_path, subtitles,
                                                              single=settings.general.single_language,
                                                              tags=None,  # fixme
@@ -306,6 +299,11 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                 f'BAZARR Error saving Subtitles file to disk for this file {path}: {str(e)}')
                         else:
                             saved_any = True
+                            # Remove the replaced subtitle only once its replacement is on disk, and never when
+                            # the upgrade wrote to the same path.
+                            if is_upgrade and previous_subtitles_to_delete and saved_subtitles:
+                                _remove_superseded_subtitle(previous_subtitles_to_delete, saved_subtitles,
+                                                            subtitle_formats)
                             for subtitle in saved_subtitles:
                                 if (settings.translator.translate_fallback_enabled and
                                         lang_alpha2 != settings.translator.translate_fallback_source_language and
@@ -372,6 +370,39 @@ def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed
     for subtitle in [failed_subtitle] if failed_subtitle is not None else subtitles:
         logging.info(f'BAZARR blacklisting undecodable subtitle {subtitle.id} from {subtitle.provider_name}')
         blacklist_subtitle(subtitle.provider_name, subtitle.id, media_type, ids, language)
+
+
+def _remove_superseded_subtitle(previous_path: str, saved_subtitles: list, formats: set[str]) -> None:
+    """Delete the subtitle that an upgrade replaced, unless the upgrade wrote to the same file.
+
+    Must run only after a successful save. ``save_subtitles`` writes one file per format but keeps
+    only the last path in ``storage_path``, so every format's path is rebuilt from the stem. A
+    candidate is the same file when both paths exist and are identical on disk (this also covers
+    case differences on case-insensitive filesystems, symlinks and hardlinks). Otherwise the
+    normalized absolute paths are compared.
+
+    :param previous_path: path of the subtitle being replaced.
+    :param saved_subtitles: subtitles returned by ``save_subtitles``.
+    :param formats: formats requested from ``save_subtitles``.
+    :return: None
+    """
+    for subtitle in saved_subtitles:
+        stem = os.path.splitext(subtitle.storage_path)[0]
+        for fmt in formats:
+            written = stem + ('.srt' if fmt == 'srt' else f'.{fmt}')
+            if os.path.exists(previous_path) and os.path.exists(written):
+                try:
+                    if os.path.samefile(previous_path, written):
+                        return
+                    continue
+                except OSError:
+                    pass
+            if os.path.normcase(os.path.abspath(previous_path)) == os.path.normcase(os.path.abspath(written)):
+                return
+    try:
+        os.remove(previous_path)
+    except OSError:
+        pass
 
 
 def _get_language_obj(languages, language_items_by_object=None):
