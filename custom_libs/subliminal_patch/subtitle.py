@@ -199,6 +199,9 @@ class Subtitle(Subtitle_):
                               'iso2022_jp_2004', 'iso2022_jp_3', 'iso2022_jp_ext', ])
         elif self.language.alpha3 == 'tha':
             encodings.extend(['tis-620', 'cp874'])
+        elif self.language.alpha3 == 'kor':
+            # cp949 (UHC) is a superset of euc_kr, so it also covers EUC-KR encoded files
+            encodings.extend(['cp949', 'euc_kr'])
 
         # arabian/farsi
         elif self.language.alpha3 in ('ara', 'fas', 'per'):
