@@ -1,5 +1,5 @@
 import { FunctionComponent, useMemo, useState } from "react";
-import { Badge, MantineColor, Menu } from "@mantine/core";
+import { Badge, MantineColor, Menu, Tooltip } from "@mantine/core";
 import { faSearch, faTrash } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { useSportsSubtitleModification } from "@/apis/hooks";
@@ -10,6 +10,8 @@ interface Props {
   leagueId: number;
   eventId: number;
   missing?: boolean;
+  // Sportarr cannot find the media file of the part.
+  fileMissing?: boolean;
   subtitle: Subtitle;
 }
 
@@ -17,6 +19,7 @@ export const SportsSubtitle: FunctionComponent<Props> = ({
   leagueId,
   eventId,
   missing = false,
+  fileMissing = false,
   subtitle,
 }) => {
   const { remove, download } = useSportsSubtitleModification();
@@ -31,15 +34,16 @@ export const SportsSubtitle: FunctionComponent<Props> = ({
     if (opened && !isEmbedded) {
       return "highlight";
     } else if (missing) {
-      return "warning";
+      return fileMissing ? "disabled" : "warning";
     } else if (isEmbedded) {
       return "disabled";
     }
-  }, [isEmbedded, missing, opened]);
+  }, [fileMissing, isEmbedded, missing, opened]);
 
   // An embedded track lives inside the media file, so it can be neither
   // searched for nor deleted.
-  const showSearch = missing;
+  // A search needs the media file too.
+  const showSearch = missing && !fileMissing;
   const showDelete = !missing && !isEmbedded;
 
   const badge = (
@@ -47,6 +51,10 @@ export const SportsSubtitle: FunctionComponent<Props> = ({
       <Language.Text value={subtitle} long={false}></Language.Text>
     </Badge>
   );
+
+  if (missing && fileMissing) {
+    return <Tooltip label="The file is missing in Sportarr">{badge}</Tooltip>;
+  }
 
   if (!showSearch && !showDelete) {
     return badge;

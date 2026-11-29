@@ -478,6 +478,10 @@ class TableSportsEvents(Base):
     format = mapped_column(Text)
     missing_subtitles_calculated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                            server_default=text('false'))
+    # When Sportarr marked the file missing, for example while a share is down.
+    # Null while the file is on disk. The row keeps its subtitles and history
+    # until the file comes back or Sportarr removes it.
+    missingSince = mapped_column(Text)
     monitored = mapped_column(Text)
     id = mapped_column(Integer, primary_key=True)
     # Prelims, Main Card, Qualifying. Null when the event has a single file.
@@ -709,6 +713,8 @@ def get_exclusion_clause(exclusion_type):
         # Sport is the closest a league has to a series type.
         for item in settings.sportarr.excluded_sports:
             where_clause.append((TableSportsLeagues.sport != item))
+        # A part whose file is missing waits until the file comes back.
+        where_clause.append(TableSportsEvents.missingSince.is_(None))
 
     return where_clause
 

@@ -96,7 +96,7 @@ def test_sports_rescan_removes_old_attributes_for_same_embedded_track(monkeypatc
         def execute(statement):
             if statement.is_select:
                 return SimpleNamespace(first=lambda: SimpleNamespace(
-                    sportarrLeagueId=1, path=str(video), file_id=3, file_size=0,
+                    sportarrLeagueId=1, path=str(video), file_id=3, file_size=0, missingSince=None,
                 ))
             return connection.execute(statement)
 
@@ -123,3 +123,34 @@ def test_sports_rescan_removes_old_attributes_for_same_embedded_track(monkeypatc
 
     assert len(rows) == 1
     assert rows[0].hi is False
+
+
+def test_sports_indexer_leaves_a_part_whose_file_is_missing_alone(monkeypatch, tmp_path):
+    from subtitles.indexer import sports
+
+    # Bazarr can still see the file, but Sportarr marked it missing.
+    video = tmp_path / "race.mkv"
+    video.touch()
+    calls = []
+
+    def execute(statement):
+        if statement.is_select:
+            return SimpleNamespace(first=lambda: SimpleNamespace(
+                sportarrLeagueId=1, path=str(video), file_id=3, file_size=0, missingSince="2026-11-20T08:30:00Z",
+            ))
+        calls.append("write")
+
+    monkeypatch.setattr(sports.database, "execute", execute)
+    monkeypatch.setattr(sports.path_mappings, "path_replace_sports", lambda path: path)
+    monkeypatch.setattr(sports, "embedded_subs_reader", lambda *args, **kwargs: calls.append("embedded") or [])
+    monkeypatch.setattr(sports, "search_external_subtitles", lambda *args, **kwargs: calls.append("external") or {})
+    monkeypatch.setattr(sports, "guess_external_subtitles", lambda *args, **kwargs: {})
+    monkeypatch.setattr(sports, "get_language_set", lambda: set())
+    monkeypatch.setattr(sports, "get_sports_subtitles", lambda **kwargs: [])
+    monkeypatch.setattr(sports, "get_subtitle_destination_folder", lambda: None)
+    monkeypatch.setattr(sports, "list_missing_subtitles_sports", lambda **kwargs: calls.append("wanted"))
+    monkeypatch.setattr(sports.settings.general, "use_embedded_subs", True)
+
+    sports.store_subtitles_sports(2)
+
+    assert calls == []

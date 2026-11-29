@@ -86,6 +86,9 @@ def eventParser(event, file):
         'file_id': file['id'],
         'audio_language': str(file.get('languages') or []),
         'file_size': file.get('size'),
+        # A row is built only from a file on disk. A row whose file came back
+        # loses its missing mark here.
+        'missingSince': None,
     }
 
 

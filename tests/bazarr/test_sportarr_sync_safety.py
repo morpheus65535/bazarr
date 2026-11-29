@@ -983,3 +983,228 @@ def test_repair_moves_child_rows_to_the_league_the_event_is_in_when_it_runs(spor
     sync_events_module.repair_stranded_child_rows()
 
     assert league_ids_of_children(sports_db) == {'subtitles': {3}, 'history': {3}, 'blacklist': {3}}
+
+
+MISSING_SINCE = '2026-11-20T08:30:00Z'
+
+
+def missing(sportarr_event_data, part=0, since=MISSING_SINCE):
+    """Mark one file missing, as Sportarr lists it when Bazarr asks with includeMissing."""
+    for file in sportarr_event_data['files']:
+        if file['partNumber'] == part:
+            file.update(exists=False, missingSince=since)
+    return sportarr_event_data
+
+
+def present(sportarr_event_data):
+    """Give every file the state that a Sportarr with the grace period sends for a file on disk."""
+    for file in sportarr_event_data['files']:
+        # Sportarr leaves missingSince out while the file is on disk.
+        file['exists'] = True
+        file.pop('missingSince', None)
+    return sportarr_event_data
+
+
+def missing_since(session):
+    return dict(session.execute(db.select(db.TableSportsEvents.id, db.TableSportsEvents.missingSince)).all())
+
+
+def sync_through(monkeypatch, sync, events):
+    """Sync the events with a league read, or one by one as the stream does."""
+    if sync == 'league':
+        monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: events)
+        sync_events_module.sync_events(league_id=1)
+    else:
+        for sportarr_event_data in events:
+            sync_events_module.sync_one_event(sportarr_event_data)
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+@pytest.mark.parametrize('since', [MISSING_SINCE, None], ids=['stamped', 'not-stamped-yet'])
+def test_missing_file_keeps_its_row_subtitles_history_and_blacklist(sports_db, monkeypatch, sync, since):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_event(sports_db, 2, 1, 11)
+    before = counts(sports_db)
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+
+    # The share is down, so neither Sportarr nor Bazarr finds the file of event 10.
+    sync_through(monkeypatch, sync, [missing(sportarr_event(10, 1), since=since), present(sportarr_event(11, 1))])
+
+    assert counts(sports_db) == before
+    marks = missing_since(sports_db)
+    assert marks[2] is None
+    if since:
+        assert marks[1] == since
+    else:
+        # An older Sportarr can mark a file missing without a time, until its next disk scan.
+        assert marks[1] is not None
+    assert indexed == []
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_file_that_comes_back_keeps_its_row_and_is_indexed_again(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+    sync_through(monkeypatch, sync, [missing(sportarr_event(10, 1))])
+
+    sync_through(monkeypatch, sync, [present(sportarr_event(10, 1))])
+
+    assert counts(sports_db) == before
+    assert missing_since(sports_db) == {1: None}
+    # The subtitles on disk can have changed while the share was down.
+    assert indexed == [1]
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_file_that_sportarr_finally_drops_loses_its_row_as_before(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_event(sports_db, 2, 1, 11)
+    sync_through(monkeypatch, sync, [missing(sportarr_event(10, 1)), sportarr_event(11, 1)])
+    assert missing_since(sports_db)[1] == MISSING_SINCE
+
+    # The grace period ends, or the file is deleted. Sportarr then lists no file for the event.
+    sync_through(monkeypatch, sync, [fileless([sportarr_event(10, 1)])[0], sportarr_event(11, 1)])
+
+    assert counts(sports_db) == {'leagues': [1], 'events': [2], 'subtitles': 1, 'history': 1, 'blacklist': 1}
+
+
+def test_missing_file_that_bazarr_never_held_adds_no_row(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+
+    sync_through(monkeypatch, 'league', [missing(sportarr_event(10, 1, parts=(1, 2)), part=2)])
+
+    assert part_rows(sports_db) == [(10, 1)]
+    assert list(missing_since(sports_db).values()) == [None]
+
+
+def test_new_file_of_a_part_wins_over_its_missing_file(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sportarr_event_data = missing(sportarr_event(10, 1))
+    sportarr_event_data['files'].append({'id': 999, 'partNumber': 0, 'filePath': '/sports/1/10-0 new.mkv',
+                                         'size': 500 * 1024 * 1024, 'exists': True})
+
+    sync_through(monkeypatch, 'league', [sportarr_event_data])
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.id, db.TableSportsEvents.file_id,
+                                       db.TableSportsEvents.missingSince)).all() == [(1, 999, None)]
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+@pytest.mark.parametrize('exists', [True, None], ids=['exists-true', 'no-exists-field'])
+def test_sportarr_without_the_grace_period_syncs_as_before(sports_db, monkeypatch, sync, exists):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_event(sports_db, 2, 1, 11)
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+    # Sportarr 4.1.12 ignores includeMissing. It leaves a missing file out and sends no missingSince.
+    old_style = sportarr_event(11, 1)
+    if exists is not None:
+        old_style['files'][0]['exists'] = exists
+
+    sync_through(monkeypatch, sync, [fileless([sportarr_event(10, 1)])[0], old_style])
+
+    assert counts(sports_db) == {'leagues': [1], 'events': [2], 'subtitles': 1, 'history': 1, 'blacklist': 1}
+    assert missing_since(sports_db) == {2: None}
+    assert indexed == []
+
+
+def test_league_and_event_reads_ask_for_missing_files(monkeypatch):
+    requested = fake_sportarr(monkeypatch, [{'page': 1, 'totalPages': 1, 'totalRecords': 1, 'records': [{'id': 1}]}])
+    sync_utils.get_events_from_sportarr_api(apikey_sportarr='key', league_id=1)
+    urls = []
+    monkeypatch.setattr(sync_utils.requests, 'get', lambda url, **kwargs: urls.append(url) or SimpleNamespace(
+        status_code=200, json=lambda: {'id': 10}, raise_for_status=lambda: None))
+    sync_utils.get_event_from_sportarr_api(apikey_sportarr='key', event_id=10)
+
+    assert requested[0].get('includeMissing') == ['true']
+    assert parse_qs(urlparse(urls[0]).query).get('includeMissing') == ['true']
+
+
+def test_file_of_an_unmonitored_event_that_comes_back_loses_its_missing_mark(sports_db, monkeypatch):
+    monkeypatch.setattr(sync_events_module.settings.sportarr, 'sync_only_monitored_leagues', True)
+    monkeypatch.setattr(sync_events_module.settings.sportarr, 'sync_only_monitored_events', True)
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sports_db.execute(db.update(db.TableSportsEvents).values(monitored='False'))
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+    sync_through(monkeypatch, 'league', [missing(sportarr_event(10, 1, monitored=False))])
+    assert missing_since(sports_db) == {1: MISSING_SINCE}
+
+    sync_through(monkeypatch, 'league', [present(sportarr_event(10, 1, monitored=False))])
+
+    assert missing_since(sports_db) == {1: None}
+    assert indexed == [1]
+
+
+def test_stream_leaves_an_event_with_only_missing_files_and_a_part_on_disk_to_the_league_sync(sports_db,
+                                                                                              media_on_disk):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10, part_number=1)
+    add_event(sports_db, 2, 1, 10, part_number=2)
+    media_on_disk(sports_db)
+    before = counts(sports_db)
+
+    # Part 1 is missing, and Sportarr no longer lists part 2, whose file is still on disk.
+    result = sync_events_module.sync_one_event(missing(sportarr_event(10, 1, parts=(1,)), part=1))
+
+    assert result == sync_events_module.EVENT_NEEDS_LEAGUE_SYNC
+    assert counts(sports_db) == before
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_parts_that_swap_while_one_file_is_missing_keep_both_rows(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10, part_number=1)
+    add_event(sports_db, 2, 1, 10, part_number=2)
+    before = counts(sports_db)
+    # Sportarr swaps the two parts, and the file of the old part 1 is missing.
+    swapped = sportarr_event(10, 1, parts=(1, 2))
+    swapped['files'][0].update(id=102, filePath='/sports/1/10-2.mkv')
+    swapped['files'][1].update(id=101, filePath='/sports/1/10-1.mkv', exists=False, missingSince=MISSING_SINCE)
+
+    sync_through(monkeypatch, sync, [swapped])
+
+    assert counts(sports_db) == before
+    assert missing_since(sports_db) == {1: MISSING_SINCE, 2: None}
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_missing_file_of_an_event_that_moved_league_moves_with_its_rows(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_league(sports_db, 2)
+    add_event(sports_db, 1, 1, 10)
+    moved = missing(sportarr_event(10, 2))
+    moved['files'][0]['filePath'] = '/sports/1/10-0.mkv'
+
+    if sync == 'league':
+        monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [moved])
+        sync_events_module.sync_events(league_id=2)
+    else:
+        sync_events_module.sync_one_event(moved)
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.sportarrLeagueId,
+                                       db.TableSportsEvents.missingSince)).all() == [(2, MISSING_SINCE)]
+    assert league_ids_of_children(sports_db) == {'subtitles': {2}, 'history': {2}, 'blacklist': {2}}
+
+
+def test_part_with_an_incomplete_file_on_disk_is_not_marked_missing(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sportarr_event_data = missing(sportarr_event(10, 1))
+    # Sportarr also lists a file for the part, but without its size.
+    sportarr_event_data['files'].append({'id': 999, 'partNumber': 0, 'filePath': '/sports/1/10-0 new.mkv',
+                                         'exists': True})
+
+    sync_through(monkeypatch, 'league', [sportarr_event_data])
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.id, db.TableSportsEvents.file_id,
+                                       db.TableSportsEvents.missingSince)).all() == [(1, 100, None)]

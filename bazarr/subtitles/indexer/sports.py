@@ -31,12 +31,19 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
         select(TableSportsEvents.sportarrLeagueId,
                TableSportsEvents.path,
                TableSportsEvents.file_id,
-               TableSportsEvents.file_size)
+               TableSportsEvents.file_size,
+               TableSportsEvents.missingSince)
         .where(TableSportsEvents.id == sports_event_id)
     ).first()
 
     if not item:
         logging.warning(f"BAZARR could not find sports event with ID {sports_event_id} in the database.")
+        return
+    elif item.missingSince:
+        # The subtitles of a missing file stay as they are. The sync indexes
+        # the file again when it comes back.
+        logging.debug(f"BAZARR skipped subtitles indexing for sports event {sports_event_id}, because Sportarr "
+                      f"marked its file missing.")
         return
     else:
         original_path = item.path

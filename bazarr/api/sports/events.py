@@ -39,6 +39,8 @@ class SportsEvents(Resource):
         'partNumber': fields.Integer(),
         'sceneName': fields.String(),
         'broadcastDate': fields.String(),
+        # When Sportarr marked the file missing. Null while the file is on disk.
+        'missingSince': fields.String(),
     })
 
     @authenticate
@@ -65,6 +67,7 @@ class SportsEvents(Resource):
                 TableSportsEvents.partNumber,
                 TableSportsEvents.sceneName,
                 TableSportsEvents.broadcastDate,
+                TableSportsEvents.missingSince,
                 TableSportsLeagues.profileId,
             ).join(TableSportsLeagues)
 
@@ -101,5 +104,6 @@ class SportsEvents(Resource):
                 'partNumber': x.partNumber,
                 'sceneName': x.sceneName,
                 'broadcastDate': x.broadcastDate,
+                'missingSince': x.missingSince,
                 'profileId': x.profileId,  # required to filter desired subtitles when settings.general.embedded_subs_show_desired
                 }) for x in stmt_query], self.get_response_model, envelope='data')

@@ -1,5 +1,5 @@
 import React, { forwardRef, useEffect, useMemo } from "react";
-import { Group, Text, Tooltip } from "@mantine/core";
+import { Badge, Group, Text, Tooltip } from "@mantine/core";
 import { faBookmark as farBookmark } from "@fortawesome/free-regular-svg-icons";
 import { faBookmark, faHistory } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -38,6 +38,7 @@ const Table = forwardRef<TableInstance<Item.SportsEvent> | null, Props>(
           const missing = event.missingSubtitles.map((val, idx) => (
             <SportsSubtitle
               missing
+              fileMissing={!!event.missingSince}
               key={BuildKey(idx, val.code2, "missing")}
               leagueId={leagueId}
               eventId={eventId}
@@ -107,17 +108,33 @@ const Table = forwardRef<TableInstance<Item.SportsEvent> | null, Props>(
           accessorKey: "title",
           cell: ({
             row: {
-              original: { sceneName, title, partName },
+              original: { sceneName, title, partName, missingSince },
             },
           }) => {
             // Most events are a single file. A multi part event names each
             // file, an undercard and a main card for example.
             const label = partName ? `${title} - ${partName}` : title;
-
-            return (
+            const name = (
               <TextPopover text={sceneName}>
                 <Text className="table-primary">{label}</Text>
               </TextPopover>
+            );
+
+            if (!missingSince) {
+              return name;
+            }
+
+            // Sportarr keeps a missing file for a grace period. The part
+            // keeps its subtitles until the file comes back.
+            return (
+              <Group gap="xs" wrap="nowrap">
+                {name}
+                <Tooltip
+                  label={`Missing in Sportarr since ${new Date(missingSince).toLocaleDateString()}`}
+                >
+                  <Badge variant="warning">Missing</Badge>
+                </Tooltip>
+              </Group>
             );
           },
         },

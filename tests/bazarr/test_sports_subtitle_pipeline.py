@@ -35,7 +35,7 @@ def test_sports_indexer_skips_a_subtitle_without_a_language(monkeypatch, tmp_pat
         def execute(statement):
             if statement.is_select:
                 return SimpleNamespace(first=lambda: SimpleNamespace(
-                    sportarrLeagueId=1, path=str(video), file_id=3, file_size=0))
+                    sportarrLeagueId=1, path=str(video), file_id=3, file_size=0, missingSince=None))
             return connection.execute(statement)
 
         found = {

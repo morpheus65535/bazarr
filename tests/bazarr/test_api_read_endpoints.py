@@ -56,6 +56,30 @@ def test_badges_returns_counts(api_client, api_key):
     assert response.json["sports"] >= 2
 
 
+def test_badges_leave_out_a_sports_part_whose_file_is_missing(api_client, api_key):
+    from app.database import (TableMissingSubtitles, TableSportsEvents, TableSportsLeagues, database, delete,
+                              insert)
+
+    before = api_client.get("/api/badges", headers={"X-API-KEY": api_key}).json["sports"]
+    database.execute(insert(TableSportsLeagues).values(
+        sportarrLeagueId=9002, title="UFC", path="/sports/UFC", monitored="True", tags="[]"))
+    # Sportarr marked the file missing, for example while the share is down.
+    database.execute(insert(TableSportsEvents).values(
+        id=9002, sportarrLeagueId=9002, sportarrEventId=9002, title="UFC 319", path="/sports/UFC/UFC 319.mkv",
+        season=2026, episode=1, monitored="True", missing_subtitles_calculated=True,
+        missingSince="2026-11-20T08:30:00Z"))
+    database.execute(insert(TableMissingSubtitles).values(media_type="sports", media_id=9002, language="en"))
+    try:
+        response = api_client.get("/api/badges", headers={"X-API-KEY": api_key})
+    finally:
+        database.execute(delete(TableMissingSubtitles).where(TableMissingSubtitles.media_type == "sports")
+                         .where(TableMissingSubtitles.media_id == 9002))
+        database.execute(delete(TableSportsEvents).where(TableSportsEvents.sportarrLeagueId == 9002))
+        database.execute(delete(TableSportsLeagues).where(TableSportsLeagues.sportarrLeagueId == 9002))
+
+    assert response.json["sports"] == before
+
+
 def test_subtitles_requires_subtitles_path(api_client, api_key):
     response = api_client.get("/api/subtitles", headers={"X-API-KEY": api_key})
 
@@ -130,7 +154,21 @@ def test_sports_events_list_missing_languages_per_part(api_client, api_key, spor
     assert set(events[9101]) == {
         "audio_language", "episode", "missing_subtitles", "monitored", "path", "season", "sportsEventId",
         "sportarrLeagueId", "subtitles", "title", "partName", "partNumber", "sceneName", "broadcastDate",
+        "missingSince",
     }
+
+
+def test_sports_events_list_gives_the_time_sportarr_lost_a_part(api_client, api_key, sports_rows):
+    from app.database import TableSportsEvents, database, update
+
+    database.execute(update(TableSportsEvents).where(TableSportsEvents.id == 9102)
+                     .values(missingSince="2026-11-20T08:30:00Z"))
+
+    response = api_client.get("/api/sports/events?leagueid[]=9101", headers={"X-API-KEY": api_key})
+
+    events = {event["sportsEventId"]: event for event in response.json["data"]}
+    assert events[9101]["missingSince"] is None
+    assert events[9102]["missingSince"] == "2026-11-20T08:30:00Z"
 
 
 def test_sports_leagues_count_files_and_missing_parts(api_client, api_key, sports_rows):

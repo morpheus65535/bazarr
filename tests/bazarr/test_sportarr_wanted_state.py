@@ -689,3 +689,21 @@ def test_event_download_recalculates_when_calculation_is_incomplete(sports_sessi
 
     assert recalculated == [1]
     assert mass_download.calls == [(mass_download.root + '/sports/1/1.mkv', [('en', 'False', 'False')])]
+
+
+def test_scheduled_search_leaves_out_a_part_whose_file_is_missing(sports_session, search, monkeypatch):
+    jobs_queue = _FakeJobsQueue()
+    monkeypatch.setattr(wanted_sports, 'jobs_queue', jobs_queue)
+    _add_league(sports_session)
+    _add_event(sports_session, 1, missing=['en'])
+    _add_event(sports_session, 2, missing=['fr'])
+    sports_session.execute(db.update(db.TableSportsEvents).where(db.TableSportsEvents.id == 2)
+                           .values(missingSince='2026-11-20T08:30:00Z'))
+
+    wanted_sports.wanted_search_missing_subtitles_sports(job_id=1)
+
+    assert [call['path'] for call in search.calls] == ['/sports/1/1.mkv']
+    assert jobs_queue.progress[0] == {'job_id': 1, 'progress_max': 1}
+    # The part keeps what it wants for when its file comes back.
+    assert _shared_rows(sports_session, db.TableMissingSubtitles) == [(1, 'en'), (2, 'fr')]
+    assert _failed_languages(sports_session, 2) == []

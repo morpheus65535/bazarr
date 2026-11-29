@@ -270,6 +270,8 @@ declare namespace Item {
       partName?: string | null;
       partNumber?: number | null;
       broadcastDate?: string | null;
+      // When Sportarr marked the file missing. Null while the file is on disk.
+      missingSince?: string | null;
     };
 
   type SportsEvent = CamelCaseKeys<RawSportsEvent>;

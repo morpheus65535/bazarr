@@ -66,6 +66,41 @@ describe("SportsEvents table", () => {
     );
   });
 
+  it("marks a part whose file Sportarr cannot find", async () => {
+    mountTable(createEvent({ missingSince: "2026-11-20T08:30:00Z" }));
+
+    await userEvent.hover(screen.getByText("Missing"));
+
+    const since = new Date("2026-11-20T08:30:00Z").toLocaleDateString();
+    expect(
+      await screen.findByText(`Missing in Sportarr since ${since}`),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no subtitle search while the file is missing", async () => {
+    mountTable(
+      createEvent({
+        missingSince: "2026-11-20T08:30:00Z",
+        missingSubtitles: [
+          { code2: "fr", name: "French", hi: false, forced: false },
+        ] as Item.SportsEvent["missingSubtitles"],
+      }),
+    );
+
+    await userEvent.hover(screen.getByText("fr"));
+
+    expect(
+      await screen.findByText("The file is missing in Sportarr"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Search")).not.toBeInTheDocument();
+  });
+
+  it("shows no marker for a part on disk", () => {
+    mountTable(createEvent());
+
+    expect(screen.queryByText("Missing")).not.toBeInTheDocument();
+  });
+
   it("uses the event title alone for a single file event", async () => {
     const event = createEvent();
     const openContextModal = mountTable(event);

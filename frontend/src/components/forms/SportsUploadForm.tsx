@@ -60,6 +60,12 @@ const validator = (file: SubtitleFile): SubtitleValidateResult => {
       state: "error",
       messages: "Event is not selected",
     };
+  } else if (file.event.missingSince) {
+    // Bazarr saves a subtitle next to the media file.
+    return {
+      state: "error",
+      messages: "The file is missing in Sportarr",
+    };
   } else {
     const { subtitles } = file.event;
     const existing = subtitles.find(

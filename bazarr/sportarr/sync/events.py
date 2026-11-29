@@ -6,7 +6,7 @@ import os
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
-from datetime import datetime
+from datetime import datetime, timezone
 from requests.exceptions import RequestException
 
 from constants import MINIMUM_VIDEO_SIZE
@@ -78,6 +78,62 @@ def _media_on_disk(row):
         return False
 
 
+def _file_missing(file):
+    """True when Sportarr marks the file missing.
+
+    Sportarr lists such a file only when Bazarr asks with includeMissing. It
+    keeps the file for a grace period, so the file can come back. Sportarr
+    4.1.12 and older never list one.
+    """
+    # missingSince is null on a file that an older Sportarr marked missing,
+    # until the next disk scan stamps it. exists is false either way.
+    return file.get('exists') is False or bool(file.get('missingSince'))
+
+
+def _missing_marks(event, files, rows_by_key, event_keys):
+    """The rows of an event whose file Sportarr marks missing, and the changes to record for them.
+
+    These rows stay as they are, with their subtitles, history and
+    blacklist. A row that a file on disk takes over updates instead. Returns
+    the keys of the rows, and (row id, Sportarr event id, time, new league
+    id or None) for each row whose time or league changes.
+    """
+    by_file_id = {rows_by_key[key]['file_id']: key for key in event_keys if rows_by_key[key]['file_id']}
+    by_path = {rows_by_key[key]['path']: key for key in event_keys if not rows_by_key[key]['file_id']}
+
+    def row_key(file):
+        # The same match as the renumber in _plan_event.
+        return by_file_id.get(file.get('id')) or by_path.get(file.get('filePath')) or \
+            (event['id'], file.get('partNumber') or 0)
+
+    # A file with incomplete data keeps its part unchanged, as in _plan_event.
+    taken = {row_key(file) for file in files
+             if not _file_missing(file) and _has_usable_event_file(file) is not False}
+    kept = {}
+    for file in files:
+        if not _file_missing(file):
+            continue
+        key = row_key(file)
+        if key not in event_keys or key in taken:
+            continue
+        missing_since = file.get('missingSince')
+        if not isinstance(missing_since, str) or not missing_since:
+            missing_since = rows_by_key[key]['missingSince'] or \
+                datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        kept[key] = missing_since
+
+    marks = []
+    for key, missing_since in kept.items():
+        row = rows_by_key[key]
+        # Sportarr can move the event to another league while the file is
+        # missing. The row moves with it, so a delete of the old league
+        # cannot take its history.
+        new_league_id = event['leagueId'] if row['sportarrLeagueId'] != event['leagueId'] else None
+        if row['missingSince'] != missing_since or new_league_id is not None:
+            marks.append((row['id'], key[0], missing_since, new_league_id))
+    return list(kept), marks
+
+
 def get_events_monitored_table(league_id):
     events_monitored = database.execute(
         select(TableSportsEvents.sportarrEventId, TableSportsEvents.monitored)
@@ -146,7 +202,8 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
     """Compare one Sportarr event with the rows Bazarr holds.
 
     Returns the keys that still exist, the rows to add, the rows to update,
-    and the rows whose part number changes, as (row id, new row).
+    the rows whose part number changes, as (row id, new row), and the
+    changes for the rows whose file went missing, as _missing_marks gives them.
     """
     seen = []
     to_add = []
@@ -161,14 +218,18 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
     if not isinstance(files, list) or not all(_has_part_number(file) for file in files):
         # The parts cannot be identified, so keep this event's rows as they are.
         seen.extend(event_keys)
-        return seen, to_add, to_update, renumbers
+        return seen, to_add, to_update, renumbers, []
+
+    missing_keys, missing_marks = _missing_marks(event, files, rows_by_key, event_keys)
+    seen.extend(missing_keys)
+    files = [file for file in files if not _file_missing(file)]
 
     if not files:
         # This applies to monitored and unmonitored events alike, because an
         # event without files has nothing to add or update either way.
         if league_files is not None:
             seen.extend(key for key in event_keys if league_files.keeps(rows_by_key[key]))
-        return seen, to_add, to_update, renumbers
+        return seen, to_add, to_update, renumbers, missing_marks
 
     # Sportarr changes a part number in place and keeps the file id, and the
     # path too. The row that holds the file moves with it and keeps its history.
@@ -197,12 +258,17 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
             # deleted from the database. A renumbered file still moves its row,
             # so the row keeps its history whatever the monitoring state.
             for index, existing_file in enumerate(files):
+                key = (event['id'], existing_file.get('partNumber') or 0)
                 if index in owners and _has_usable_event_file(existing_file):
                     seen.append(owners[index])
                     renumbers.append((rows_by_key[owners[index]]['id'], eventParser(event, existing_file)))
                 else:
-                    seen.append((event['id'], existing_file.get('partNumber') or 0))
-            return seen, to_add, to_update, renumbers
+                    seen.append(key)
+                    if key in rows_by_key and key not in owners.values() and rows_by_key[key]['missingSince'] \
+                            and _has_usable_event_file(existing_file):
+                        # The file came back, so the row loses its missing mark.
+                        to_update.append(eventParser(event, existing_file))
+            return seen, to_add, to_update, renumbers, missing_marks
 
     # One row per playable file. A card ships prelims and a main card
     # separately, and each needs its own subtitles.
@@ -230,7 +296,7 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
         else:
             to_add.append(parsed_event)
 
-    return seen, to_add, to_update, renumbers
+    return seen, to_add, to_update, renumbers, missing_marks
 
 
 def _event_league_id(event, league_id=None):
@@ -368,7 +434,7 @@ def repair_stranded_child_rows() -> None:
 def _update_row(row_id, updated_event):
     previous_event_data = database.execute(
         select(TableSportsEvents.id, TableSportsEvents.file_id, TableSportsEvents.path,
-               TableSportsEvents.sportarrLeagueId)
+               TableSportsEvents.sportarrLeagueId, TableSportsEvents.missingSince)
         .where(TableSportsEvents.id == row_id)
     ).first()
     new_league_id = updated_event.get('sportarrLeagueId')
@@ -399,11 +465,13 @@ def _update_row(row_id, updated_event):
                      f"subtitles and history.")
 
     if moves_league or (previous_event_data and (previous_event_data.file_id != updated_event['file_id'] or
-                                                 previous_event_data.path != updated_event['path'])):
+                                                 previous_event_data.path != updated_event['path'] or
+                                                 previous_event_data.missingSince)):
         # Sportarr gives a new file_id when it replaces a file. The path can
         # stay the same through an upgrade, so the id is what proves the
         # media changed. A new league can have another profile, so the
-        # missing subtitles are worked out again.
+        # missing subtitles are worked out again. A file that came back can
+        # have other subtitles next to it now.
         logging.debug(f'BAZARR updating subtitles for event '
                       f'{path_mappings.path_replace_sports(updated_event["path"])}')
         store_subtitles_sports(row_id)
@@ -457,7 +525,40 @@ def _renumbers_that_fit(rows_by_key, keys_to_delete, renumbers):
             renumbers.remove((row_id, renumbered))
 
 
-def _write_changes(rows_by_key, keys_to_delete, to_add, to_update, moves=(), waiting_moves=(), renumbers=()):
+def _mark_missing(missing_marks):
+    """Record when the file of each row went missing, and move the row to the league of its event.
+
+    The subtitles, history and blacklist of the row stay.
+    """
+    for row_id, sportarr_event_id, missing_since, new_league_id in missing_marks:
+        try:
+            if new_league_id is None:
+                database.execute(
+                    update(TableSportsEvents)
+                    .values(missingSince=missing_since)
+                    .where(TableSportsEvents.id == row_id))
+            else:
+                # The row and its child rows move together, as in _update_row.
+                with _wanted_state_transaction() as connection:
+                    connection.execute(
+                        update(TableSportsEvents)
+                        .values(missingSince=missing_since, sportarrLeagueId=new_league_id)
+                        .where(TableSportsEvents.id == row_id))
+                    _move_child_rows(connection, row_id, new_league_id)
+        except IntegrityError as e:
+            logging.error(f"BAZARR cannot record the missing file of sports event row {row_id} because of {e}")
+            continue
+        logging.info(f"BAZARR keeps the subtitles and history of sports event row {row_id}, because Sportarr "
+                     f"marked its file missing at {missing_since}. Its file can come back.")
+        event_stream(type='sports-event', action='update', payload=sportarr_event_id)
+        event_stream(type='sports-event-wanted', action='delete', payload=row_id)
+    if missing_marks:
+        event_stream(type='badges')
+
+
+def _write_changes(rows_by_key, keys_to_delete, to_add, to_update, moves=(), waiting_moves=(), renumbers=(),
+                   missing_marks=()):
+    _mark_missing(missing_marks)
     renumbers = _renumbers_that_fit(rows_by_key, keys_to_delete, renumbers)
     destinations = {(renumbered['sportarrEventId'], renumbered['partNumber']) for _, renumbered in renumbers}
     occupants = [key for key in keys_to_delete if key in destinations]
@@ -546,6 +647,7 @@ def sync_events(league_id):
     events_to_update = []
     events_to_add = []
     renumbers = []
+    missing_marks = []
 
     sync_monitored = settings.sportarr.sync_only_monitored_leagues and settings.sportarr.sync_only_monitored_events
     events_monitored = get_events_monitored_table(league_id) if sync_monitored else None
@@ -569,9 +671,11 @@ def sync_events(league_id):
             fileless_events_by_external_id[event['externalId']] = \
                 None if event['externalId'] in fileless_events_by_external_id else event['id']
 
-        seen, to_add, to_update, renumbered = _plan_event(event, current_events_in_db_row_as_dict, keys_by_event,
-                                                          events_monitored, sync_monitored, league_files)
+        seen, to_add, to_update, renumbered, marks = _plan_event(event, current_events_in_db_row_as_dict,
+                                                                 keys_by_event, events_monitored, sync_monitored,
+                                                                 league_files)
         renumbers += renumbered
+        missing_marks += marks
         current_events_sportarr += seen
         events_to_add += to_add
         events_to_update += to_update
@@ -595,7 +699,7 @@ def sync_events(league_id):
                                                   listed_event_ids)
 
     _write_changes(current_events_in_db_row_as_dict, events_to_delete, events_to_add, events_to_update, moves,
-                   waiting_moves, renumbers)
+                   waiting_moves, renumbers, missing_marks)
 
     league_title = database.execute(
         select(TableSportsLeagues.title)
@@ -707,9 +811,12 @@ def sync_one_event(event):
     sync_monitored = settings.sportarr.sync_only_monitored_leagues and settings.sportarr.sync_only_monitored_events
     events_monitored = {key[0]: row['monitored'] for key, row in rows_by_key.items()} if sync_monitored else None
 
-    seen, to_add, to_update, renumbers = _plan_event(event, rows_by_key, _keys_by_event(rows_by_key),
-                                                     events_monitored, sync_monitored)
-    if event.get('files') == [] and any(_media_on_disk(row) for row in rows_by_key.values()):
+    seen, to_add, to_update, renumbers, missing_marks = _plan_event(event, rows_by_key, _keys_by_event(rows_by_key),
+                                                                    events_monitored, sync_monitored)
+    files = event.get('files')
+    lists_no_file_on_disk = isinstance(files, list) and not any(
+        isinstance(file, dict) and not _file_missing(file) for file in files)
+    if lists_no_file_on_disk and any(_media_on_disk(rows_by_key[key]) for key in set(rows_by_key) - set(seen)):
         # The rule for a fileless event checks the files of the whole league.
         return EVENT_NEEDS_LEAGUE_SYNC
 
@@ -723,7 +830,8 @@ def sync_one_event(event):
         # Sportarr. Only a complete league read can prove that.
         return EVENT_NEEDS_LEAGUE_SYNC
 
-    _write_changes(rows_by_key, list(set(rows_by_key) - set(seen)), to_add, to_update, renumbers=renumbers)
+    _write_changes(rows_by_key, list(set(rows_by_key) - set(seen)), to_add, to_update, renumbers=renumbers,
+                   missing_marks=missing_marks)
     return EVENT_SYNCED
 
 
