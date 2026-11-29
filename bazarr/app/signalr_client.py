@@ -4,6 +4,7 @@ import logging
 import json
 import time
 import threading
+from urllib.parse import quote
 
 from requests import Session
 from signalr import Connection
@@ -173,7 +174,7 @@ class SonarrSignalrClient:
     def configure(self):
         self.apikey_sonarr = settings.sonarr.apikey
         self.connection = HubConnectionBuilder() \
-            .with_url(f"{url_sonarr()}/signalr/messages?access_token={self.apikey_sonarr}",
+            .with_url(f"{url_sonarr()}/signalr/messages?access_token={quote(self.apikey_sonarr, safe='')}",
                       options={
                           "verify_ssl": False,
                           "headers": HEADERS
@@ -246,7 +247,7 @@ class RadarrSignalrClient:
     def configure(self):
         self.apikey_radarr = settings.radarr.apikey
         self.connection = HubConnectionBuilder() \
-            .with_url(f"{url_radarr()}/signalr/messages?access_token={self.apikey_radarr}",
+            .with_url(f"{url_radarr()}/signalr/messages?access_token={quote(self.apikey_radarr, safe='')}",
                       options={
                           "verify_ssl": False,
                           "headers": HEADERS
