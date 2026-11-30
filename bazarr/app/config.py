@@ -462,6 +462,9 @@ validators = [
     Validator('turkcealtyaziorg.cookies', must_exist=True, default='', is_type_of=str),
     Validator('turkcealtyaziorg.user_agent', must_exist=True, default='', is_type_of=str),
 
+    # altyazidb section
+    Validator('altyazidb.api_key', must_exist=True, default='', is_type_of=str, cast=str),
+
     # subsync section
     Validator('subsync.use_subsync', must_exist=True, default=False, is_type_of=bool),
     Validator('subsync.engine', must_exist=True, default='ffsubsync', is_type_of=str, is_in=['ffsubsync', 'lapse']),

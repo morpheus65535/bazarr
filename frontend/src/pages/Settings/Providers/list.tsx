@@ -76,6 +76,31 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     ],
   },
   {
+    key: "altyazidb",
+    name: "AltyaziDB",
+    description: "Turkish Subtitles Provider",
+    message: (
+      <>
+        An API key is required. It can be obtained on{" "}
+        <Anchor
+          href="https://altyazidb.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          AltyaziDB
+        </Anchor>
+        .
+      </>
+    ),
+    inputs: [
+      {
+        type: "password",
+        key: "api_key",
+        name: "API Key",
+      },
+    ],
+  },
+  {
     key: "animekalesi",
     name: "AnimeKalesi",
     description: "Turkish Anime Series Subtitles Provider",
