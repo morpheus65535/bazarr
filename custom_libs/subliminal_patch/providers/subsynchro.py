@@ -27,6 +27,38 @@ SEARCH_URL = "https://www.subsynchro.com/tous-les-films.html"
 PAGE_URL = "https://www.subsynchro.com"
 REQUEST_TIMEOUT = 10
 FILM_TABLE_SELECTOR = "table.liste_release"
+SHORT_TITLE_LENGTH = 5
+
+
+def _normalize_title(text: str) -> str:
+    """Normalize a title for comparison: casefold, drop punctuation, collapse spaces.
+
+    :param text: Raw title.
+    :return: Normalized title, possibly empty.
+    """
+    return " ".join(re.sub(r"[\W_]+", " ", text.casefold()).split())
+
+
+def _title_matches(video_title: str, candidate: str) -> bool:
+    """Check whether a candidate film title matches the video title.
+
+    Short titles (fewer than ``SHORT_TITLE_LENGTH`` normalized characters, such as
+    ``Up``, ``Her`` or ``It``) must equal the candidate exactly, because a substring
+    or phrase check matches many unrelated films. Longer titles must appear in the
+    candidate as a whole-word phrase, so ``Matrix`` matches ``The Matrix Reloaded``
+    but ``Up`` does not match ``Upgrade``.
+
+    :param video_title: Title of the video being searched.
+    :param candidate: Title found on the site.
+    :return: True when the titles match.
+    """
+    wanted = _normalize_title(video_title)
+    found = _normalize_title(candidate)
+    if not wanted or not found:
+        return False
+    if len(wanted) < SHORT_TITLE_LENGTH:
+        return wanted == found
+    return f" {wanted} " in f" {found} "
 
 
 def _film_matches(
@@ -39,8 +71,7 @@ def _film_matches(
     :param film_year: Year of the film as found in its page URL, if any.
     :return: The set of matched properties, or None when the film does not match.
     """
-    needle = video.title.lower()
-    if not any(needle in title.lower() for title in titles if title):
+    if not any(_title_matches(video.title, title) for title in titles):
         return None
 
     matches = {"title"}
@@ -200,7 +231,7 @@ class SubsynchroProvider(Provider):
 
             titles = [entry.get("titre") or "", entry.get("titre_original") or ""]
             matches = set()
-            if any(video.title.lower() in title.lower() for title in titles):
+            if any(_title_matches(video.title, title) for title in titles):
                 # Year is already set on the query
                 matches.update(["title", "year"])
 

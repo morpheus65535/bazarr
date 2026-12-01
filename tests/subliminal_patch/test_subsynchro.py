@@ -214,3 +214,53 @@ def test_get_matches_uses_filename_and_release(video):
     matches = subtitle.get_matches(video)
 
     assert {"title", "year"} <= matches
+
+
+@pytest.mark.parametrize(
+    "video_title, candidate, expected",
+    [
+        ("Up", "Up", True),
+        ("Up", "Upgrade", False),
+        ("Up", "Up in the Air", False),
+        ("It", "It", True),
+        ("It", "It Follows", False),
+        ("Her", "Her", True),
+        ("Her", "Herself", False),
+        ("Matrix", "The Matrix", True),
+        ("Matrix", "The Matrix Reloaded", True),
+        ("Matrix", "Matrixxx", False),
+        ("Terminator", "Terminator 2: Judgment Day", True),
+        ("Terminator", "Exterminator", False),
+        ("Spider-Man", "Spider Man", True),
+        ("Inception", "Inception", True),
+        ("", "Inception", False),
+        ("Inception", "", False),
+    ],
+)
+def test_title_matches_uses_whole_words_and_exact_short_titles(
+    video_title, candidate, expected
+):
+    assert subsynchro._title_matches(video_title, candidate) is expected
+
+
+def test_short_title_does_not_match_unrelated_films_in_html_search():
+    list_page = """
+    <ul>
+    <li class="col2" title="Upgrade"><h2><a href="2018/9999-upgrade.html">Upgrade</a></h2></li>
+    <li class="col2" title="Up"><h2><a href="2009/1-up.html">Up</a></h2></li>
+    </ul>
+    """
+    up_film = """
+    <html><head><meta property="og:title" content="&laquo; Up &raquo;" /></head>
+    <body><table class="liste_release"><tbody></tbody></table></body></html>
+    """
+    provider = _provider(
+        {"https://www.subsynchro.com/2009/1-up.html": FakeResponse(text=up_film)},
+        post_response=FakeResponse(text=list_page, url=SEARCH_URL),
+    )
+    video = Movie("Up.2009.1080p.BluRay.x264-SPARKS", "Up", year=2009)
+
+    provider._query_html(video)
+
+    requested = [c.args[0] for c in provider.session.get.call_args_list]
+    assert requested == ["https://www.subsynchro.com/2009/1-up.html"]
