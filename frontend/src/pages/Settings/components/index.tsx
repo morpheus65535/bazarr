@@ -66,10 +66,12 @@ export const ProviderTestButton: FunctionComponent<{
 
   const click = useCallback(() => {
     if (testUrl !== null) {
-      const urlWithoutProtocol = new URL(testUrl).host;
+      // Keep the scheme and any path (e.g. a reverse-proxy subpath or a
+      // per-user URL) so the test calls the same base URL the provider uses.
+      const parsed = new URL(testUrl);
       const request = {
-        protocol: "http",
-        url: urlWithoutProtocol,
+        protocol: parsed.protocol.replace(":", ""),
+        url: parsed.host + parsed.pathname.replace(/\/+$/, ""),
       };
       if (!request.url.endsWith("/")) {
         request.url += "/";
