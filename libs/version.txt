@@ -24,6 +24,7 @@ guess_language-spirit==0.5.4
 guessit==4.4.0
 h11==0.16.0
 inflect==7.6.0
+json-repair==0.64.9
 jsonschema<=4.17.3  # newer version requires other compiled dependency
 knowit==0.7.1
 Mako==1.4.3

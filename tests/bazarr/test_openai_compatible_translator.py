@@ -423,3 +423,34 @@ def test_json_escape_repair_keeps_valid_escapes(mocker, content, expected):
                         return_value=_response(mocker, content))
 
     assert _service()._translate_batch(['source']) == [expected]
+
+
+@pytest.mark.parametrize('content, source, expected', [
+    # Issue #3758: an unescaped quote in a Hebrew abbreviation, in a multi-line response with a fence.
+    ('```json\n[\n  {\n    "id": 1,\n    "text": "(צוחק)\\\\N- ד"ר ברקר."\n  }\n]\n```',
+     'source', '(צוחק)\\N- ד"ר ברקר.'),
+    # Single-line form: the closing quote before the object brace must still close the string.
+    ('[{"id": 1, "text": "(צוחק) - ד"ר ברקר."}]', 'source', '(צוחק) - ד"ר ברקר.'),
+    # Several unescaped quotes in one value.
+    ('[{"id": 1, "text": "עו"ד ו צה"ל"}]', 'source', 'עו"ד ו צה"ל'),
+    # An interior quote followed by a space and a word is escaped, not treated as a closing quote.
+    ('[{"id": 1, "text": "He said "hi" twice"}]', 'source', 'He said "hi" twice'),
+])
+def test_unescaped_quote_in_value_is_repaired(mocker, content, source, expected):
+    """Unescaped double quotes inside a value are escaped before parsing, so the cue is translated."""
+    _settings(mocker)
+    mocker.patch.object(openai_compatible_translator.requests, 'post',
+                        return_value=_response(mocker, content))
+
+    assert _service()._translate_batch([source]) == [expected]
+
+
+@pytest.mark.parametrize('content', [
+    '[{"id":1,"text":"say \\"hi\\""}]',
+    '[{"id":1,"text":"a\\\\Nb"}, {"id":2,"text":"c\\nd"}]',
+    '[{"id": 1, "text": ""}]',
+])
+def test_escape_interior_quotes_leaves_valid_json_unchanged(content):
+    """Valid JSON has every interior quote escaped already, so the pre-pass must not change it."""
+    assert openai_compatible_translator._escape_interior_quotes(content) == content
+    assert json.loads(content) == json.loads(openai_compatible_translator._escape_interior_quotes(content))

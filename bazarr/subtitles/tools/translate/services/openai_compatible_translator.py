@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import pysubs2
 import requests
+from json_repair import loads as repair_loads
 from retry.api import retry
 
 from app.config import settings
@@ -27,18 +28,52 @@ _BLOCKED_NETWORKS = tuple(ip_network(network) for network in (
     '0.0.0.0/8', '169.254.0.0/16', 'fe80::/10', 'fd00:ec2::/32'))
 
 
-# Matches either a complete valid JSON escape (consumed as a unit so that `\\N` is read as an escaped
-# backslash followed by N) or a lone backslash, which is the only thing that needs repairing.
-_JSON_ESCAPE_OR_LONE_BACKSLASH = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4})|\\')
+def _escape_interior_quotes(text: str) -> str:
+    """Escape double quotes that appear inside a JSON string value without closing it.
 
+    Translator models sometimes write an unescaped quote inside a string value, such as the Hebrew
+    abbreviation ``ד"ר``. A quote closes the string only when the next non-whitespace character is
+    ``,``, ``}``, ``]``, or ``:``, or when the text ends. Any other quote seen inside a string is
+    escaped. Valid JSON is returned unchanged, because every interior quote in valid JSON is already
+    escaped. Existing backslash escapes are copied as a unit and left for ``json_repair`` to handle.
 
-def _repair_json_escapes(text: str) -> str:
-    """Double every backslash that does not start a valid JSON escape sequence.
+    Known limitation: an interior quote directly followed by ``,`` or ``:`` still closes the string.
 
-    :param text: Raw JSON text returned by the translator model.
-    :return: The text with each invalid escape turned into an escaped backslash, leaving valid escapes intact.
+    TEMPORARY WORKAROUND: delete this function, its call in ``_request_translation``, and the
+    ``test_unescaped_quote_in_value_is_repaired`` and ``test_escape_interior_quotes_leaves_valid_json_unchanged``
+    tests in ``tests/bazarr/test_openai_compatible_translator.py`` once ``json_repair`` parses unescaped
+    interior quotes without corrupting the value.
+
+    :param text: Raw JSON array text extracted from the translator response.
+    :return: The text with interior quotes escaped.
     """
-    return _JSON_ESCAPE_OR_LONE_BACKSLASH.sub(lambda m: m.group(0) if m.group(1) else '\\\\', text)
+    out: list[str] = []
+    in_string = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if not in_string:
+            if char == '"':
+                in_string = True
+            out.append(char)
+        elif char == '\\':
+            out.append(text[index:index + 2])
+            index += 2
+            continue
+        elif char == '"':
+            next_index = index + 1
+            while next_index < length and text[next_index] in ' \t\r\n':
+                next_index += 1
+            if next_index >= length or text[next_index] in ',}]:':
+                in_string = False
+                out.append(char)
+            else:
+                out.append('\\"')
+        else:
+            out.append(char)
+        index += 1
+    return ''.join(out)
 
 
 class InvalidTranslationResponseError(RuntimeError):
@@ -195,13 +230,13 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
     match = re.search(r'\[[\s\S]*\]', content)
     if not match:
         raise InvalidTranslationResponseError('Translator response did not contain a JSON array')
-    # Models routinely echo subtitle line-break markers (`\N` in SRT/ASS cues) back inside
-    # their JSON strings, but `\N` is not a valid JSON escape, which would reject an otherwise
-    # correct translation. Escape any backslash that does not start a valid JSON escape sequence.
-    repaired = _repair_json_escapes(match.group())
+    # Models routinely echo subtitle line-break markers (`\N` in SRT/ASS cues) and unescaped quotes
+    # (for example `ד"ר`) inside their JSON strings. _escape_interior_quotes (temporary, see its
+    # docstring) escapes the quotes first; json_repair then parses valid JSON unchanged and only
+    # repairs what is malformed.
     try:
-        translated = json.loads(repaired)
-    except json.JSONDecodeError as error:
+        translated = repair_loads(_escape_interior_quotes(match.group()))
+    except Exception as error:
         raise InvalidTranslationResponseError('Translator response contained invalid JSON') from error
     if not isinstance(translated, list):
         raise InvalidTranslationResponseError('Translator response must be a JSON array')
