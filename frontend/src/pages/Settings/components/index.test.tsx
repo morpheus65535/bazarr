@@ -83,6 +83,28 @@ describe("Settings test buttons", () => {
     await screen.findByRole("button", { name: "1.0" });
   });
 
+  it("ProviderTestButton keeps the endpoint's scheme and path", async () => {
+    const providerUrlTest = vitest
+      .fn()
+      .mockResolvedValue({ status: true, version: "1.0", code: 200 });
+    vi.spyOn(api.utils, "providerUrlTest").mockImplementation(providerUrlTest);
+
+    renderWithSettings(
+      <ProviderTestButton category="whisperai"></ProviderTestButton>,
+      {
+        whisperai: { endpoint: "https://asr.example.com/whisper/abc123/" },
+      } as unknown as Settings,
+    );
+
+    const button = screen.getByRole("button", { name: "Test Connection" });
+    await userEvent.click(button);
+
+    expect(providerUrlTest).toHaveBeenCalledWith(
+      "https",
+      "asr.example.com/whisper/abc123/",
+    );
+  });
+
   it("URLTestButton shows an error when the test fails", async () => {
     const urlTest = vitest.fn().mockResolvedValue({
       status: false,
