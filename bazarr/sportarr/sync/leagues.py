@@ -5,7 +5,7 @@ import gc
 import time
 from threading import Thread
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from datetime import datetime
 
 from app.config import settings
@@ -20,7 +20,7 @@ from subtitles.wanted_state import delete_league_and_wanted_search_state, _wante
 # The jobs queue runs this module under a second name, so the state the
 # event stream reads lives in a module that is imported by one name only.
 from sportarr.sync import state as sync_state
-from .events import league_in_bazarr, repair_stranded_child_rows, sync_events
+from .events import league_in_bazarr, leagues_with_stranded_child_rows, repair_stranded_child_rows, sync_events
 from .parser import leagueParser
 from .utils import get_tags, get_leagues_from_sportarr_api
 
@@ -64,6 +64,7 @@ def update_leagues(job_id=None, wait_for_completion=False):
 
     started_at = sync_state.last_sync_started_at = time.monotonic()
     unread_leagues = []
+    failed_leagues = []
     sync_state.last_incomplete_sync_reason = 'Sportarr did not return the league list.'
     repair_stranded_child_rows()
 
@@ -160,29 +161,69 @@ def update_leagues(job_id=None, wait_for_completion=False):
             # Add leagues in Sportarr to current leagues list
             current_leagues_sportarr.append(league['id'])
 
-            # Update league in DB
-            update_one_league(league['id'], action='updated', sync_events_after_update=False,
-                              league_data=[league], tagsDict=tagsDict, language_profiles=language_profiles,
-                              sportarr_league_ids=sportarr_league_ids, from_full_sync=True)
+            league_name = league.get('name') or str(league['id'])
+            try:
+                # Update league in DB. A re-added league moves its event rows here.
+                with sync_state.writing():
+                    update_one_league(league['id'], action='updated', sync_events_after_update=False,
+                                      league_data=[league], tagsDict=tagsDict, language_profiles=language_profiles,
+                                      sportarr_league_ids=sportarr_league_ids, from_full_sync=True)
 
-            # Update events in DB. A league that was not stored has no events to sync.
-            if league_in_bazarr(league['id']) and not sync_events(league_id=league['id']):
-                unread_leagues.append(league.get('name') or str(league['id']))
+                # Update events in DB. A league that was not stored has no events to sync.
+                if league_in_bazarr(league['id']) and not sync_events(league_id=league['id']):
+                    unread_leagues.append(league_name)
+            except sync_state.WriterBusy:
+                logging.info(f"BAZARR did not sync Sportarr league {league_name}, because another sync held the "
+                             f"rows too long. The next full sync tries again.")
+                failed_leagues.append(league_name)
+            except Exception:
+                # One league must not stop the others. The sync stays incomplete,
+                # so a change that the stream owes waits for the next one.
+                logging.exception(f"BAZARR could not sync Sportarr league {league_name}.")
+                failed_leagues.append(league_name)
 
         # Calculate leagues to remove from DB
         removed_leagues = (
             list(set(current_leagues_db) - set(current_leagues_sportarr)) if complete_league_list else []
         )
+        removal_skipped = False
+        if removed_leagues and (failed_leagues or unread_leagues):
+            # A league that failed can be the new id of a removed league, or
+            # hold events that moved out of it. Its rows wait for a sync that
+            # read every league.
+            logging.info('BAZARR did not remove the leagues that left Sportarr, because it could not sync every '
+                         'league. The next full sync removes them.')
+            removed_leagues = []
+            removal_skipped = True
         if not complete_league_list:
             logging.warning('BAZARR Skipping leagues deletion because Sportarr returned unidentified leagues.')
 
         if removed_leagues:
-            # A job can write history under a league that this sync moved an
-            # event away from. The repair runs again so the delete cannot take it.
-            repair_stranded_child_rows()
-        for league in removed_leagues:
-            # Remove league from DB
-            update_one_league(league, action='deleted')
+            try:
+                with sync_state.writing():
+                    # A job can write history under a league that this sync moved
+                    # an event away from. The repair runs again so the delete
+                    # cannot take it, and no league goes while it fails.
+                    # A league that still holds the history of a moved event stays.
+                    kept_leagues = set()
+                    if not repair_stranded_child_rows():
+                        try:
+                            kept_leagues = leagues_with_stranded_child_rows()
+                        except SQLAlchemyError:
+                            # Bazarr cannot tell which leagues hold it, so all stay.
+                            kept_leagues = set(removed_leagues)
+                    for league in removed_leagues:
+                        if league in kept_leagues:
+                            logging.info(f'BAZARR did not remove league {league}, because it could not move the '
+                                         f'history of its moved events first. The next full sync tries again.')
+                            removal_skipped = True
+                            continue
+                        # Remove league from DB
+                        update_one_league(league, action='deleted')
+            except sync_state.WriterBusy:
+                logging.info('BAZARR did not remove the leagues that left Sportarr, because the event stream held '
+                             'the rows. The next full sync removes them.')
+                removal_skipped = True
 
         if settings.sportarr.sync_only_monitored_leagues:
             trace(f"skipped {skipped_count} unmonitored leagues out of {leagues_count}")
@@ -196,9 +237,15 @@ def update_leagues(job_id=None, wait_for_completion=False):
 
         if not complete_league_list:
             sync_state.last_incomplete_sync_reason = 'Sportarr returned leagues without an id.'
-        elif unread_leagues:
-            sync_state.last_incomplete_sync_reason = \
-                f"Sportarr did not return the events of {', '.join(unread_leagues)}."
+        elif unread_leagues or failed_leagues:
+            reasons = []
+            if unread_leagues:
+                reasons.append(f"Sportarr did not return the events of {', '.join(unread_leagues)}.")
+            if failed_leagues:
+                reasons.append(f"Bazarr could not sync {', '.join(failed_leagues)}.")
+            sync_state.last_incomplete_sync_reason = ' '.join(reasons)
+        elif removal_skipped:
+            sync_state.last_incomplete_sync_reason = 'The leagues that left Sportarr were not removed yet.'
         else:
             sync_state.last_incomplete_sync_reason = None
             sync_state.last_complete_sync_started_at = max(sync_state.last_complete_sync_started_at, started_at)
@@ -358,11 +405,9 @@ def update_one_league(league_id, action, is_sse=False, sync_events_after_update=
                               f'It waits for a complete league list.')
                 return
             if old_league_id not in sportarr_league_ids:
-                try:
-                    moved = _move_league(old_league_id, league)
-                except IntegrityError as e:
-                    logging.error(f"BAZARR cannot move league {league['title']} to its new Sportarr id because of {e}")
-                    return
+                # A failed move raises, so the full sync counts this league as
+                # failed and removes nothing. The old league keeps its rows.
+                moved = _move_league(old_league_id, league)
                 if moved:
                     logging.info(f"BAZARR kept the subtitles of league {league['title']} because Sportarr added it "
                                  f"again with the same external id.")

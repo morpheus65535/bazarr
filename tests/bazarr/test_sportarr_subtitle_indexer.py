@@ -80,9 +80,10 @@ def test_sports_rescan_removes_old_attributes_for_same_embedded_track(monkeypatc
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
         connection.exec_driver_sql('CREATE TABLE table_sports_leagues ("sportarrLeagueId" INTEGER PRIMARY KEY)')
-        connection.exec_driver_sql('CREATE TABLE table_sports_events (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql(
+            'CREATE TABLE table_sports_events (id INTEGER PRIMARY KEY, "sportarrLeagueId" INTEGER)')
         connection.exec_driver_sql('INSERT INTO table_sports_leagues VALUES (1)')
-        connection.exec_driver_sql('INSERT INTO table_sports_events VALUES (2)')
+        connection.exec_driver_sql('INSERT INTO table_sports_events VALUES (2, 1)')
     TableSportsEventsSubtitles.__table__.create(engine)
     video = tmp_path / "race.mkv"
     video.touch()

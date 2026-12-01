@@ -35,8 +35,9 @@ def get_event_from_sportarr_api(apikey_sportarr, event_id):
     """Read a single event.
 
     Returns None when Sportarr says the event does not exist. Raises
-    requests.RequestException when Sportarr cannot answer, so the caller can
-    retry the change later instead of losing it.
+    requests.RequestException when Sportarr cannot answer, or answers with
+    no event object, so the caller can retry the change later instead of
+    losing it.
     """
     # includeMissing lists the files that Sportarr marks missing too, so a
     # file on a share that is down keeps its row. Older Sportarr ignores it.
@@ -47,7 +48,16 @@ def get_event_from_sportarr_api(apikey_sportarr, event_id):
     if r.status_code == 404:
         return None
     r.raise_for_status()
-    return r.json()
+    try:
+        event = r.json()
+    except ValueError:
+        event = None
+    if not isinstance(event, dict):
+        # A body that holds no event, for example a proxy page, says nothing
+        # about the event. The caller handles it as an answer that failed.
+        raise requests.exceptions.InvalidJSONError(f'Sportarr sent no event object for event {event_id}.',
+                                                   response=r)
+    return event
 
 
 def get_league_from_sportarr_api(apikey_sportarr, league_id):

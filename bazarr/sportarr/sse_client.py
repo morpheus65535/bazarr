@@ -21,7 +21,7 @@ from sportarr.info import url_sportarr
 from sportarr.sync import state as sync_state
 from sportarr.sync.events import (EVENT_NEEDS_LEAGUE_SYNC, delete_event_rows, league_in_bazarr,
                                   league_left_unmonitored, sync_events, sync_one_event)
-from sportarr.sync.utils import get_event_from_sportarr_api, get_league_from_sportarr_api
+from sportarr.sync.utils import get_event_from_sportarr_api, get_league_from_sportarr_api, get_tags
 from sportarr.sync.leagues import full_sync_queued_or_running, queue_full_sync, update_one_league
 
 # Sportarr keeps stream events for 7 days. A cursor older than that can miss
@@ -88,7 +88,9 @@ class _Run:
         # When Bazarr last skipped a change that only a full sync covers, on the monotonic clock.
         self.owed_at = None
         self.incomplete_logged = False
-        self.pending: dict[int, dict[str, float]] = {}
+        # League id to its sync: when it was queued, its attempts, and the
+        # events of frames that it held back.
+        self.pending: dict[int, dict] = {}
         self.pending_cursor = None
         self.flush_due_at = 0
         self.failing_frame = (None, 0)
@@ -139,6 +141,8 @@ class SportarrSSEClient:
             previous, previous_response = self._run, self._response
             if previous:
                 previous.stop.set()
+                # No hold outlives its run, also when two restarts race.
+                sync_state.release_all_stream_events()
             self._run = run
             self._response = None
             self.connected = False
@@ -196,6 +200,8 @@ class SportarrSSEClient:
             self.connected = False
             if run:
                 run.stop.set()
+                # The changes that the run held go with it. The saved cursor stays before them.
+                sync_state.release_all_stream_events()
         if response:
             self._close_response(response)
         if run and was_connected:
@@ -253,7 +259,11 @@ class SportarrSSEClient:
                 return
             # Frames that wait for a league sync are not handled yet. The saved
             # cursor stays before them until that sync runs.
-            cursor = run.pending_cursor if run.pending else run.last_event_id
+            # The reader thread changes run.pending without this lock. A flush
+            # can empty it for a moment while pending_cursor stays set, so
+            # either one keeps the cursor before the frames that wait.
+            pending_cursor = run.pending_cursor
+            cursor = pending_cursor if pending_cursor is not None or run.pending else run.last_event_id
             if cursor is None and run.owed_at is None and not run.dirty:
                 return
             path = cursor_file_path()
@@ -359,7 +369,10 @@ class SportarrSSEClient:
                     self.settle_full_sync(run)
 
                 try:
-                    self.read_frames(response, run)
+                    # A restart can stop this run while it waits for the rows.
+                    # It then gives them up without writing.
+                    with sync_state.writer_alive_while(lambda: not run.stop.is_set() and self._run is run):
+                        self.read_frames(response, run)
                 finally:
                     with self._lock:
                         if self._response is response:
@@ -377,8 +390,10 @@ class SportarrSSEClient:
                 break
             if line.startswith(':'):
                 # A keepalive comment. Sportarr sends it only when it has
-                # nothing else to send, so Bazarr is up to date.
-                run.current_at = time.time()
+                # nothing else to send, so Bazarr is up to date, unless frames
+                # still wait for a league sync.
+                if not run.pending:
+                    run.current_at = time.time()
                 self._stream_works(run)
                 self.flush_league_syncs(run)
                 self.settle_full_sync(run)
@@ -414,19 +429,22 @@ class SportarrSSEClient:
             payload = None
         if not isinstance(payload, dict):
             payload = {}
+        # Every reason asks for the same thing, so the text is only logged.
+        reason = payload.get('reason')
+        reason = reason if isinstance(reason, str) and reason else 'no reason given'
+        # The debt is saved before the cursor moves past what Sportarr could not replay.
+        self.owe_full_sync(run, f'could not replay the Sportarr event stream ({reason}), so it resyncs.')
         last_id = payload.get('lastId')
         if type(last_id) is int and last_id >= 0:
             run.last_event_id = last_id or None
             run.dirty = True
         run.pending = {}
         run.pending_cursor = None
+        with self._lock:
+            # The holds of a stopped run went with stop(). A newer run's holds stay.
+            if not run.stop.is_set() and self._run is run:
+                sync_state.release_all_stream_events()
         run.current_at = time.time()
-        reason = payload.get('reason')
-        if isinstance(reason, str) and reason.startswith('cursor ahead'):
-            self.owe_full_sync(run, 'held a cursor past the newest Sportarr change, for example after a Sportarr '
-                                    'restore.')
-        else:
-            self.owe_full_sync(run, 'missed too many Sportarr changes to replay them.')
 
     def handle_frame(self, run: _Run, frame_id: str | None, frame_name: str | None, raw: str) -> None:
         """Apply one frame, then move the cursor past it or record a debt for it."""
@@ -470,8 +488,10 @@ class SportarrSSEClient:
             event_id = None
         if event_id is not None and (run.last_event_id is None or event_id > run.last_event_id):
             run.last_event_id = event_id
-            # A replayed frame is as old as its change, not as old as now.
-            run.current_at = min(frame_time(raw) or time.time(), time.time())
+            if not run.pending:
+                # A replayed frame is as old as its change, not as old as now.
+                # Frames that wait are not handled yet, so the age stays.
+                run.current_at = min(frame_time(raw) or time.time(), time.time())
             run.dirty = True
         self._stream_works(run)
 
@@ -485,16 +505,73 @@ class SportarrSSEClient:
         """Ask for a league sync, and keep the saved cursor before the frames that wait for it."""
         if not run.pending:
             run.pending_cursor = run.last_event_id
-        run.pending.setdefault(league_id, {'queued': time.time(), 'attempts': 0})
+        entry = run.pending.setdefault(league_id, {'queued': time.time(), 'attempts': 0, 'events': set()})
+        entry['league_sync'] = True
+
+    def hold_for_league_sync(self, run: _Run, league_id: int, event_id: int) -> None:
+        """Hold back the change of an event until the league sync that reads its league now ends."""
+        if not run.pending:
+            # The saved cursor stays before this change, also for a stopped run.
+            run.pending_cursor = run.last_event_id
+        if not self.register_hold(run, league_id, event_id):
+            # stop() let go of the held changes. A newer run reads the change again.
+            return
+        entry = run.pending.setdefault(league_id, {'queued': time.time(), 'attempts': 0, 'events': set(),
+                                                   'league_sync': False})
+        entry.setdefault('resync', set()).add(event_id)
+
+    def release_holds(self, run: _Run, league_id: int, event_ids: set[int]) -> bool:
+        """Let league syncs delete the rows of these events again, while run is the current run.
+
+        The check and the release run under the lock that stop() takes, so a
+        newer run's hold on the same event stays. Returns False for a stopped run.
+        """
+        with self._lock:
+            if run.stop.is_set() or self._run is not run:
+                return False
+            sync_state.release_stream_events(league_id, event_ids)
+            return True
+
+    def register_hold(self, run: _Run, league_id: int, event_id: int) -> bool:
+        """Keep league syncs from deleting the rows of an event that the stream reads again later.
+
+        Only the current run registers, under the lock that stop() takes, so
+        no hold outlives the run. Returns False for a stopped run.
+        """
+        with self._lock:
+            if run.stop.is_set() or self._run is not run:
+                return False
+            sync_state.hold_stream_event(league_id, event_id)
+            return True
 
     def flush_league_syncs(self, run: _Run) -> None:
         """Run the league syncs that frames asked for, unless a retry must wait."""
         if not run.pending or time.time() < run.flush_due_at:
             return
+        if sync_state.busy():
+            # The full sync holds the rows. A try now would only use an attempt.
+            run.flush_due_at = time.time() + LEAGUE_RETRY_DELAY
+            return
         for league_id in list(run.pending):
             if run.stop.is_set():
                 return
+            if sync_state.league_syncing(league_id):
+                # A league sync reads or writes this league now. Its changes
+                # wait until it ends, so they are not written over.
+                continue
+            entry = run.pending[league_id]
+            # The changes held now. A change held again while the flush runs stays.
+            held_back = set(entry.get('events', set())) | set(entry.get('resync', set()))
+            if not entry.get('league_sync', True):
+                # Only held changes wait. Each is read again, so the newest wins.
+                requeued, held_again = self.sync_held_back_events(run, league_id, held_back, only_moved=False)
+                if not self.finish_entry(run, league_id, held_back - held_again, requeued):
+                    return
+                continue
             if not self.sync_league(run, league_id):
+                if run.stop.is_set() or self._run is not run:
+                    # The holds belong to a newer run now.
+                    return
                 entry = run.pending[league_id]
                 entry['attempts'] += 1
                 if entry['attempts'] < MAX_ATTEMPTS:
@@ -503,9 +580,125 @@ class SportarrSSEClient:
                     return
                 # The debt is saved before the cursor can move past the league.
                 self.owe_full_sync(run, f'could not sync Sportarr league {league_id} from the event stream.')
-            del run.pending[league_id]
-        run.pending_cursor = None
+                # The full sync covers the held changes now, so it may delete their rows.
+                if not self.release_holds(run, league_id, held_back):
+                    return
+                del run.pending[league_id]
+                continue
+            # The league sync read the league after the held changes, so only a
+            # move out of the league is left to sync.
+            requeued, held_again = self.sync_held_back_events(run, league_id, held_back)
+            if not self.finish_entry(run, league_id, held_back - held_again, requeued):
+                return
+        if not run.pending:
+            run.pending_cursor = None
         run.dirty = True
+
+    def add_held_event(self, run: _Run, entry: dict, league_id: int, event_id: int) -> None:
+        """Record an event whose frame a waiting league holds back."""
+        # A league sync covers the events it lists, so only a moved event is
+        # checked after it. Without one, every held event is read again.
+        held = 'events' if entry.get('league_sync', True) else 'resync'
+        entry.setdefault(held, set()).add(event_id)
+        if held == 'resync':
+            self.register_hold(run, league_id, event_id)
+
+    def finish_entry(self, run: _Run, league_id: int, done: set[int], requeued: dict[int, set[int]]) -> bool:
+        """Clear the held changes that a flush synced, and queue the league syncs they need.
+
+        Returns False when the run stopped, so the entry and the saved cursor stay as they are.
+        """
+        if run.stop.is_set() or self._run is not run:
+            return False
+        entry = run.pending.get(league_id)
+        # Hops count the leagues that a change passed through. Retries of a
+        # league sync are counted apart, in attempts.
+        hops = entry.get('hops', 0) + 1 if entry else 1
+        if not self.release_holds(run, league_id, done):
+            return False
+        if entry is not None:
+            for held in ('events', 'resync'):
+                entry[held] = set(entry.get(held, set())) - done
+            if entry['events'] or entry['resync']:
+                # A change was held again while the flush ran. The league sync
+                # is done, so the change is read again after the hold ends.
+                entry['league_sync'] = False
+                entry['resync'] |= entry['events']
+                entry['events'] = set()
+            else:
+                del run.pending[league_id]
+        self.requeue(run, requeued, hops)
+        return True
+
+    def requeue(self, run: _Run, leagues_to_sync: dict[int, set[int]], hops: int) -> None:
+        """Queue league syncs for held events, and keep the saved cursor before the first held frame.
+
+        The hops carry over, so a change that keeps moving on goes to a full sync in the end.
+        """
+        for league_to_sync, event_ids in leagues_to_sync.items():
+            if hops >= MAX_ATTEMPTS:
+                self.owe_full_sync(run, f'could not sync Sportarr events {sorted(event_ids)} from the event stream '
+                                        f'after {hops} league syncs.')
+                continue
+            entry = run.pending.setdefault(league_to_sync, {'queued': time.time(), 'attempts': 0, 'events': set()})
+            entry['league_sync'] = True
+            entry['hops'] = max(entry.get('hops', 0), hops)
+            entry.setdefault('events', set()).update(event_ids)
+
+    def sync_held_back_events(self, run: _Run, league_id: int, event_ids: set[int],
+                              only_moved: bool = True) -> tuple[dict[int, set[int]], set[int]]:
+        """Sync the events of frames that were held back.
+
+        With only_moved, a league sync covered the events, so only those that
+        are in another league now are synced. Without it, every event is read
+        and synced again. Returns the leagues that need a league sync for them,
+        with the events to check after each, and the events held again for
+        this same league.
+        """
+        leagues_to_sync: dict[int, set[int]] = {}
+        held_again: set[int] = set()
+        try:
+            held_with_rows = self.events_with_rows(event_ids) if only_moved else set(event_ids)
+        except Exception:
+            logging.debug(f'BAZARR could not read the rows of the events held back by league {league_id}.',
+                          exc_info=True)
+            self.owe_full_sync(run, f'could not check the events held back by the sync of Sportarr league '
+                                    f'{league_id}.')
+            return leagues_to_sync, held_again
+        for event_id in sorted(held_with_rows):
+            if run.stop.is_set() or self._run is not run:
+                break
+            try:
+                event = get_event_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey, event_id=event_id)
+                if run.stop.is_set() or self._run is not run:
+                    # A restart began during the read. The new run handles the change.
+                    break
+                syncing_league = self.league_that_syncs(event_id, None, event)
+                if syncing_league is not None:
+                    # The event is in a league that a sync reads now, so it waits again.
+                    self.hold_for_league_sync(run, syncing_league, event_id)
+                    if syncing_league == league_id:
+                        held_again.add(event_id)
+                    continue
+                if event is None:
+                    # The frame named this league, so its read tells whether the whole league left.
+                    deferred_league = self.event_gone(run, event_id, league_id)
+                    if deferred_league is not None:
+                        leagues_to_sync.setdefault(deferred_league, set()).add(event_id)
+                elif not only_moved or event.get('leagueId') != league_id:
+                    # A league sync covered the event only while it was in that league.
+                    try:
+                        with sync_state.writing(sync_state.STREAM_WRITE_WAIT):
+                            result = sync_one_event(event)
+                    except sync_state.WriterBusy:
+                        result = EVENT_NEEDS_LEAGUE_SYNC
+                    if result == EVENT_NEEDS_LEAGUE_SYNC:
+                        leagues_to_sync.setdefault(event['leagueId'], set()).add(event_id)
+            except Exception:
+                logging.debug(f'BAZARR could not sync Sportarr event {event_id} after its league sync.', exc_info=True)
+                self.owe_full_sync(run, f'could not sync Sportarr event {event_id} after the sync of league '
+                                        f'{league_id}.')
+        return leagues_to_sync, held_again
 
     def sync_league(self, run: _Run, league_id: int) -> bool:
         """Sync one league the way the full sync does. Returns False when Sportarr did not answer."""
@@ -518,15 +711,21 @@ class SportarrSSEClient:
             if not league.get('path') or (league_left_unmonitored(league_id) and not league.get('monitored')):
                 # The full sync leaves this league as it is, so the stream does too.
                 return True
-            # As in the full sync, the league row follows Sportarr first, for
-            # example its monitored flag. An unchanged row is not written.
-            update_one_league(league_id, action='updated', league_data=[league], sync_events_after_update=False,
-                              request_full_sync=lambda: self.owe_full_sync(run))
-            if not league_in_bazarr(league_id):
-                # update_one_league logged why it did not store the league.
-                return True
-            return sync_events(league_id=league_id)
-        except RequestException:
+            # The full sync can hold the rows. The stream waits briefly, and
+            # tries again later, so it keeps reading. sync_events takes the
+            # rows only after it read the league from Sportarr.
+            tags = get_tags()
+            with sync_state.wait_limit(sync_state.STREAM_WRITE_WAIT):
+                with sync_state.writing():
+                    # As in the full sync, the league row follows Sportarr first,
+                    # for example its monitored flag. An unchanged row is not written.
+                    update_one_league(league_id, action='updated', league_data=[league], tagsDict=tags,
+                                      sync_events_after_update=False, request_full_sync=lambda: self.owe_full_sync(run))
+                if not league_in_bazarr(league_id):
+                    # update_one_league logged why it did not store the league.
+                    return True
+                return sync_events(league_id=league_id)
+        except (RequestException, sync_state.WriterBusy):
             return False
         except Exception:
             logging.exception(f'BAZARR could not sync Sportarr league {league_id}.')
@@ -556,38 +755,93 @@ class SportarrSSEClient:
         if type(event_id) is not int:
             raise UnreadableFrame('it names no event')
         if type(league_id) is int and league_id in pending:
-            # The league sync that waits already covers this event.
+            # The league sync that waits covers this event, unless the event
+            # moved to another league. The event is checked after that sync.
+            # A league that only holds changes reads each one again.
+            self.add_held_event(run, pending[league_id], league_id, event_id)
             return None
 
         # Every frame names its event, so only that event is read again.
         event = get_event_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey, event_id=event_id)
-        if event is None:
-            self.event_gone(run, event_id, league_id)
+        syncing_league = self.league_that_syncs(event_id, league_id, event) if run is not None else None
+        if syncing_league is not None:
+            # A league sync that read before this change would write over it.
+            # The change waits until that sync ends, and is read again then.
+            self.hold_for_league_sync(run, syncing_league, event_id)
             return None
+        if event is None:
+            deferred_league = self.event_gone(run, event_id, league_id)
+            if deferred_league is not None and run is not None:
+                # The league sync can skip the league, so the delete is tried
+                # again after it.
+                self.queue_league_sync(run, deferred_league)
+                run.pending[deferred_league].setdefault('events', set()).add(event_id)
+                return None
+            return deferred_league
         if isinstance(event, dict) and event.get('leagueId') in pending:
+            self.add_held_event(run, pending[event['leagueId']], event['leagueId'], event_id)
             return None
 
-        if sync_one_event(event) == EVENT_NEEDS_LEAGUE_SYNC:
+        try:
+            # The full sync can hold the rows. The stream waits briefly, so it
+            # keeps reading, and else hands the event to a league sync.
+            with sync_state.writing(sync_state.STREAM_WRITE_WAIT):
+                result = sync_one_event(event)
+        except sync_state.WriterBusy:
+            if isinstance(event, dict) and type(event.get('leagueId')) is int:
+                return event['leagueId']
+            raise
+        if result == EVENT_NEEDS_LEAGUE_SYNC:
             return event['leagueId']
         return None
 
-    def event_gone(self, run: _Run | None, event_id: int, league_id: int | None) -> None:
-        """Delete the rows of an event that left Sportarr, unless its whole league left."""
+    def event_gone(self, run: _Run | None, event_id: int, league_id: int | None) -> int | None:
+        """Delete the rows of an event that left Sportarr, unless its whole league left.
+
+        Returns a league that needs a league sync instead, or None.
+        """
         if type(league_id) is not int:
             league_id = self.league_id_for_event(event_id)
         if league_id is None:
-            return
+            return None
         gone_leagues = run.gone_leagues if run else {}
         if time.time() - gone_leagues.get(league_id, 0) > LEAGUE_GONE_TTL:
             if get_league_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey, league_id=league_id):
-                delete_event_rows(event_id)
-                return
+                try:
+                    with sync_state.writing(sync_state.STREAM_WRITE_WAIT):
+                        delete_event_rows(event_id)
+                except sync_state.WriterBusy:
+                    # The league sync deletes the rows, because the event left the league.
+                    return league_id
+                return None
             gone_leagues[league_id] = time.time()
         # The whole league left Sportarr. The rows stay until the next full
         # league sync, which the stream does not hurry. If Sportarr adds the
         # league again with the same external id before then, that sync moves
         # the rows to the new league and keeps their subtitles and history.
         # Otherwise it removes them.
+        return None
+
+    def league_that_syncs(self, event_id: int, frame_league_id: int | None, event) -> int | None:
+        """A league of this change that a league sync reads or writes now, or None."""
+        syncing = sync_state.syncing_leagues()
+        if not syncing:
+            return None
+        candidates = [frame_league_id, event.get('leagueId') if isinstance(event, dict) else None]
+        if not any(type(league) is int and league in syncing for league in candidates):
+            # The rows can still be in a league that syncs, for example before a move.
+            candidates.append(self.league_id_for_event(event_id))
+        return next((league for league in candidates if type(league) is int and league in syncing), None)
+
+    @staticmethod
+    def events_with_rows(event_ids: set[int]) -> set[int]:
+        """The events that Bazarr holds rows for. Only those can wait in a league they left."""
+        if not event_ids:
+            return set()
+        return set(database.execute(
+            select(TableSportsEvents.sportarrEventId)
+            .where(TableSportsEvents.sportarrEventId.in_(sorted(event_ids)))
+            .distinct()).scalars().all())
 
     @staticmethod
     def league_id_for_event(event_id: int) -> int | None:

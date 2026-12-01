@@ -52,7 +52,7 @@ def test_repair_leads_to_the_only_head():
             Operations.context(MigrationContext.configure(connection)):
         scripts = ScriptDirectory('migrations')
         heads = scripts.get_heads()
-        upgrade_path = [step.revision.revision for step in scripts._upgrade_revs('head', migration.down_revision)]
+        upgrade_path = [script.revision for script in scripts.iterate_revisions('head', migration.down_revision)]
     assert len(heads) == 1
     assert migration.revision in upgrade_path
 

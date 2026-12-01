@@ -4,18 +4,21 @@ Every change the stream skips leaves a saved full sync debt.
 """
 import json
 import logging
+from contextlib import ExitStack
+import threading
 import time
 from threading import Event
 
 import pytest
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from sqlalchemy.exc import OperationalError
 
 from app import database as db
 from sportarr import sse_client
 from sportarr.sync import leagues as sync_leagues
 from sportarr.sync import events as sync_events_module
 from tests.bazarr.test_sportarr_sync_safety import (  # noqa: F401
-    add_event, add_league, counts, sports_db, sportarr_event, sportarr_league)
+    add_event, add_league, counts, held_writer, sports_db, sportarr_event, sportarr_league)
 
 
 class FakeResponse:
@@ -80,9 +83,13 @@ def saved(cursor_file):
 
 
 @pytest.fixture
-def stream(tmp_path, monkeypatch):
+def stream(tmp_path, monkeypatch, memory_session):
     """A client with its cursor file in tmp_path and no real Sportarr behind it."""
     calls = []
+    # The client reads rows, for example of held events. A session of its own
+    # keeps those reads out of the shared session, which init_db() begins
+    # when a later test imports the API.
+    monkeypatch.setattr(sse_client, 'database', memory_session)
     cursor_file = tmp_path / 'sportarr_stream.json'
     monkeypatch.setattr(sse_client, 'cursor_file_path', lambda: str(cursor_file))
     monkeypatch.setattr(sse_client, 'url_sportarr', lambda: 'http://sportarr:1867')
@@ -110,6 +117,7 @@ def stream(tmp_path, monkeypatch):
                         sportarr_event(kwargs['event_id'], 1))
     monkeypatch.setattr(sse_client, 'sync_one_event', lambda event: calls.append(('event sync', event['id'])))
     monkeypatch.setattr(sse_client, 'delete_event_rows', lambda event_id: calls.append(('delete event', event_id)))
+    monkeypatch.setattr(sse_client, 'get_tags', lambda: calls.append(('read tags',)) or [])
     FakeSession.scripts = []
     FakeSession.urls = []
     FakeSession.on_empty = None
@@ -876,8 +884,8 @@ def test_frame_of_another_resource_moves_the_cursor_without_a_debt(stream):
     assert saved(cursor_file)['fullSyncOwed'] is False
 
 
-@pytest.mark.parametrize('reason', ['cursor ahead', 'cursor ahead of server'])
-def test_resync_moves_a_cursor_that_is_past_the_server_back(stream, caplog, reason):
+@pytest.mark.parametrize('reason', ['cursor ahead', 'too far behind', 'a reason Sportarr adds later'])
+def test_resync_takes_a_lower_last_id_and_owes_a_full_sync_for_any_reason(stream, caplog, reason):
     client, calls, cursor_file = stream
     run = begin(client, cursor=500)
     FakeSession.scripts = [frame(None, {'reason': reason, 'lastId': 12}, name='stream.resync'), []]
@@ -885,9 +893,10 @@ def test_resync_moves_a_cursor_that_is_past_the_server_back(stream, caplog, reas
     with caplog.at_level(logging.INFO):
         client.connect(run)
 
-    # Sportarr's ids went back, so a higher cursor would never hear a live change.
+    # Sportarr goes live after lastId, even when its ids went back, so a higher cursor would never hear a change.
     assert (saved(cursor_file)['lastEventId'], saved(cursor_file)['fullSyncOwed']) == (12, True)
-    assert 'past the newest Sportarr change' in caplog.text
+    assert ('full sync',) in calls
+    assert reason in caplog.text
     client.connect(run)
     assert FakeSession.urls[-1].endswith('&since=12')
 
@@ -925,3 +934,614 @@ def test_failed_cursor_save_warns_once_and_keeps_trying(stream, monkeypatch, tmp
 
     assert saved(cursor_file)['lastEventId'] == 41
     assert 'saved the Sportarr event stream cursor again' in caplog.text
+
+
+def test_event_skipped_while_its_old_league_waits_syncs_after_that_league_sync(stream, monkeypatch,
+                                                                              sports_db):  # noqa: F811
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client, 'database', sports_db)
+    add_league(sports_db, 1)
+    add_league(sports_db, 2)
+    add_event(sports_db, 1, 2, 17)
+    monkeypatch.setattr(sse_client, 'sync_events', lambda league_id: calls.append(('league sync', league_id)) or True)
+    # Sportarr moved event 17 to league 2. The frame still names league 1, which waits for a sync.
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api',
+                        lambda **kwargs: calls.append(('read event', kwargs['event_id'])) or sportarr_event(17, 2))
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 1)
+    client.handle_frame(run, '41', None, json.dumps(
+        {'resourceType': 'event', 'action': 'updated', 'eventId': 17, 'leagueId': 1}))
+    assert calls_of(calls, 'event sync') == []
+
+    run.pending[1]['queued'] = 0
+    client.flush_league_syncs(run)
+
+    assert calls_of(calls, 'league sync', 'event sync') == [('league sync', 1), ('event sync', 17)]
+    assert run.pending == {}
+
+
+def test_frame_waits_for_a_league_sync_while_the_full_sync_holds_the_rows(stream, monkeypatch, held_writer):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, 'STREAM_WRITE_WAIT', 0.1)
+    run = begin(client, cursor=40)
+
+    client.handle_frame(run, '41', None, json.dumps({'resourceType': 'file', 'action': 'imported', 'eventId': 17}))
+
+    # The league sync that waits covers the event, and the saved cursor stays before the frame.
+    assert calls_of(calls, 'event sync') == []
+    assert list(run.pending) == [1]
+    assert run.pending_cursor == 40
+
+
+def wait_until_free():
+    deadline = time.monotonic() + 5
+    while sse_client.sync_state.busy() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_delete_held_back_by_the_full_sync_runs_after_the_league_sync(stream, monkeypatch, held_writer):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, 'STREAM_WRITE_WAIT', 0.1)
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api',
+                        lambda **kwargs: calls.append(('read event', kwargs['event_id'])))
+    monkeypatch.setattr(client, 'events_with_rows', lambda event_ids: set(event_ids))
+    # The stream leaves the league alone, as the full sync does for an unmonitored league.
+    monkeypatch.setattr(sse_client, 'league_left_unmonitored', lambda league_id: True)
+    monkeypatch.setattr(sse_client, 'get_league_from_sportarr_api',
+                        lambda **kwargs: {'id': kwargs['league_id'], 'path': '/sports/1', 'monitored': False})
+    run = begin(client, cursor=40)
+
+    client.handle_frame(run, '41', None, json.dumps(
+        {'resourceType': 'event', 'action': 'removed', 'eventId': 17, 'leagueId': 1}))
+    assert calls_of(calls, 'delete event') == []
+    held_writer.set()
+    wait_until_free()
+    run.pending[1]['queued'] = 0
+    client.flush_league_syncs(run)
+
+    assert calls_of(calls, 'delete event') == [('delete event', 17)]
+    assert run.pending == {}
+
+
+def test_league_sync_waits_while_the_full_sync_holds_the_rows_without_using_an_attempt(stream, held_writer):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 1)
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert calls_of(calls, 'league sync') == []
+    assert run.pending[1]['attempts'] == 0
+    assert ('full sync',) not in calls
+
+
+def test_held_back_event_waits_for_a_league_sync_while_the_rows_are_held(stream, monkeypatch, held_writer):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, 'STREAM_WRITE_WAIT', 0.1)
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', lambda **kwargs: sportarr_event(17, 2))
+    monkeypatch.setattr(client, 'events_with_rows', lambda event_ids: set(event_ids))
+    run = begin(client, cursor=40)
+
+    assert client.sync_held_back_events(run, 1, {17}) == ({2: {17}}, set())
+    assert calls_of(calls, 'event sync') == []
+    assert ('full sync',) not in calls
+
+
+def test_failed_read_after_a_league_sync_owes_a_full_sync(stream, monkeypatch):
+    client, calls, cursor_file = stream
+    monkeypatch.setattr(sse_client, 'sync_events', lambda league_id: True)
+
+    def locked(event_ids):
+        raise OperationalError('SELECT', {}, Exception('database is locked'))
+
+    monkeypatch.setattr(client, 'events_with_rows', locked)
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 1)
+    run.pending[1]['events'].add(17)
+    run.last_event_id = 41
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert ('full sync',) in calls
+    assert saved(cursor_file)['fullSyncOwed'] is True
+
+
+def test_stop_during_a_flush_saves_the_cursor_before_the_held_frames(stream, monkeypatch):
+    client, calls, cursor_file = stream
+    monkeypatch.setattr(sse_client, 'sync_events', lambda league_id: True)
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 1)
+    run.last_event_id = 41
+
+    def stop_now(this_run, league_id, event_ids):
+        # stop() saves the cursor from another thread while the flush runs.
+        client.save_cursor(this_run, final=True)
+        return {}, set()
+
+    monkeypatch.setattr(client, 'sync_held_back_events', stop_now)
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert saved(cursor_file)['lastEventId'] == 40
+
+
+def test_resync_records_the_debt_before_it_moves_the_cursor(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=500)
+    cursors = []
+    owe_full_sync = client.owe_full_sync
+    monkeypatch.setattr(client, 'owe_full_sync', lambda this_run, reason=None: cursors.append(
+        this_run.last_event_id) or owe_full_sync(this_run, reason))
+
+    client.handle_resync(run, json.dumps({'reason': 'too far behind', 'lastId': 12}))
+
+    assert cursors == [500]
+    assert run.last_event_id == 12
+
+
+def test_keepalive_keeps_the_cursor_age_while_frames_wait(stream):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 1)
+    run.flush_due_at = time.time() + 600
+    an_hour_ago = time.time() - 3600
+    run.current_at = an_hour_ago
+
+    client.read_frames(FakeResponse([': keepalive']), run)
+
+    # The frames that wait are not handled yet, so the cursor is as old as before.
+    assert run.current_at == an_hour_ago
+
+
+def test_full_sync_and_stream_league_sync_never_write_at_once(stream, monkeypatch, sports_db):  # noqa: F811
+    client, calls, _ = stream
+    guard = threading.Lock()
+    writing_now = []
+    most_at_once = []
+    written = []
+
+    def write(league_id, *args):
+        with guard:
+            writing_now.append(league_id)
+            most_at_once.append(len(writing_now))
+        time.sleep(0.05)
+        with guard:
+            writing_now.remove(league_id)
+            written.append(league_id)
+        return True
+
+    # The test session belongs to the main thread, so neither thread reads the database.
+    monkeypatch.setattr(sync_leagues, 'database', type('NoRows', (), {
+        'execute': staticmethod(lambda *args, **kwargs: type('Rows', (), {'all': staticmethod(lambda: [])})())})())
+    monkeypatch.setattr(sync_leagues, 'repair_stranded_child_rows', lambda: None)
+    monkeypatch.setattr(sync_events_module, '_write_league_events', write)
+    monkeypatch.setattr(sync_events_module, '_where_unlisted_events_went', lambda league_id, events: ({}, {}))
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+    monkeypatch.setattr(sync_events_module, 'league_in_bazarr', lambda league_id: True)
+    monkeypatch.setattr(sync_leagues, 'league_in_bazarr', lambda league_id: True)
+    monkeypatch.setattr(sync_leagues, 'update_one_league', lambda *args, **kwargs: None)
+    monkeypatch.setattr(sync_leagues, 'sync_events', sync_events_module.sync_events)
+    monkeypatch.setattr(sync_leagues, 'get_leagues_from_sportarr_api',
+                        lambda **kwargs: [sportarr_league(1), sportarr_league(2)])
+    monkeypatch.setattr(sse_client, 'sync_events', sync_events_module.sync_events)
+    run = begin(client, cursor=40)
+    for league_id in (3, 4):
+        client.queue_league_sync(run, league_id)
+        run.pending[league_id]['queued'] = 0
+
+    def stream_side():
+        deadline = time.monotonic() + 10
+        while run.pending and time.monotonic() < deadline:
+            run.flush_due_at = 0
+            client.flush_league_syncs(run)
+            time.sleep(0.01)
+
+    threads = [threading.Thread(target=sync_leagues.update_leagues, kwargs={'job_id': 1}),
+               threading.Thread(target=stream_side)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(15)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert sorted(written) == [1, 2, 3, 4]
+    assert max(most_at_once) == 1
+
+
+def test_cursor_stays_unset_while_frames_wait_on_a_run_without_one(stream):
+    client, calls, cursor_file = stream
+    run = begin(client)
+    client.queue_league_sync(run, 1)
+    run.last_event_id = 41
+    client.queue_league_sync(run, 2)
+    run.dirty = True
+
+    client.save_cursor(run)
+
+    # The frames that wait came before any saved cursor, so none is saved.
+    assert saved(cursor_file)['lastEventId'] is None
+
+
+@pytest.mark.parametrize('frame_league', [1, None], ids=['event-frame', 'file-frame'])
+def test_frame_for_a_league_that_a_sync_reads_waits_for_that_sync_to_end(stream, monkeypatch, frame_league):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client, 'sync_events', lambda league_id: calls.append(('league sync', league_id)) or True)
+    run = begin(client, cursor=40)
+    payload = {'resourceType': 'event', 'action': 'updated', 'eventId': 17}
+    if frame_league:
+        payload['leagueId'] = frame_league
+
+    with sse_client.sync_state.syncing_league(1):
+        client.handle_frame(run, '41', None, json.dumps(payload))
+        run.pending[1]['queued'] = 0
+        client.flush_league_syncs(run)
+        # The sync writes what it read before the frame, so the frame waits.
+        assert calls_of(calls, 'event sync', 'league sync') == []
+
+    client.flush_league_syncs(run)
+
+    # The change is read again after the sync, so the newest state wins. The sync covered the rest of the league.
+    assert calls_of(calls, 'event sync', 'league sync') == [('event sync', 17)]
+    assert run.pending == {}
+    assert run.pending_cursor is None
+
+
+def test_every_change_to_a_league_that_a_sync_reads_is_synced_after_it(stream):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+
+    with sse_client.sync_state.syncing_league(1):
+        for frame_id, payload in ((41, {'resourceType': 'event', 'action': 'updated', 'eventId': 17, 'leagueId': 1}),
+                                  (42, {'resourceType': 'event', 'action': 'updated', 'eventId': 18, 'leagueId': 1}),
+                                  (43, {'resourceType': 'file', 'action': 'imported', 'eventId': 19})):
+            client.handle_frame(run, str(frame_id), None, json.dumps(payload))
+        assert calls_of(calls, 'event sync') == []
+    run.pending[1]['queued'] = 0
+    client.flush_league_syncs(run)
+
+    assert sorted(calls_of(calls, 'event sync')) == [('event sync', 17), ('event sync', 18), ('event sync', 19)]
+    assert run.pending == {}
+
+
+def test_held_change_waits_again_when_its_event_moved_to_a_league_a_sync_reads(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', lambda **kwargs: sportarr_event(17, 2))
+
+    with sse_client.sync_state.syncing_league(2):
+        run.pending[1]['queued'] = 0
+        client.flush_league_syncs(run)
+
+        assert calls_of(calls, 'event sync') == []
+        assert run.pending[2]['resync'] == {17}
+        assert run.pending_cursor == 40
+
+
+def test_change_held_again_during_a_flush_stays_held(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    run.last_event_id = 45
+
+    def read(**kwargs):
+        if kwargs['event_id'] == 17:
+            # Another sync of league 1 starts while the flush reads, and a change to event 99 is held.
+            client.hold_for_league_sync(run, 1, 99)
+        return sportarr_event(kwargs['event_id'], 1)
+
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', read)
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert calls_of(calls, 'event sync') == [('event sync', 17)]
+    assert run.pending[1]['resync'] == {99}
+    assert run.pending_cursor == 40
+
+
+def test_requeue_keeps_the_attempts_so_a_full_sync_takes_over(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    run.pending[1]['hops'] = sse_client.MAX_ATTEMPTS - 1
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', lambda **kwargs: sportarr_event(17, 2))
+    monkeypatch.setattr(sse_client, 'sync_one_event', lambda event: sync_events_module.EVENT_NEEDS_LEAGUE_SYNC)
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert run.pending == {}
+    assert ('full sync',) in calls
+
+
+def test_frame_does_not_refresh_the_cursor_age_while_frames_wait(stream):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 5)
+    an_hour_ago = time.time() - 3600
+    run.current_at = an_hour_ago
+
+    client.handle_frame(run, '41', None, json.dumps({'resourceType': 'file', 'action': 'imported', 'eventId': 17}))
+
+    assert calls_of(calls, 'event sync') == [('event sync', 17)]
+    assert run.current_at == an_hour_ago
+
+
+def test_stopped_run_writes_no_more_held_changes(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    for event_id in (17, 18):
+        client.hold_for_league_sync(run, 1, event_id)
+
+    def read(**kwargs):
+        # restart() stops this run while it reads.
+        run.stop.set()
+        return sportarr_event(kwargs['event_id'], 1)
+
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', read)
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert calls_of(calls, 'event sync') == []
+    assert run.pending[1]['resync'] == {17, 18}
+
+
+def test_league_sync_that_starts_after_the_check_reads_the_new_change(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    league_that_syncs = client.league_that_syncs
+    markers = ExitStack()
+
+    def check_then_sync_starts(*args):
+        result = league_that_syncs(*args)
+        # The sync starts after the frame arrived, so its read already holds the change.
+        markers.enter_context(sse_client.sync_state.syncing_league(1))
+        return result
+
+    monkeypatch.setattr(client, 'league_that_syncs', check_then_sync_starts)
+    try:
+        client.handle_frame(run, '41', None, json.dumps({'resourceType': 'file', 'action': 'imported', 'eventId': 17}))
+    finally:
+        markers.close()
+
+    assert calls_of(calls, 'event sync') == [('event sync', 17)]
+
+
+def test_change_held_again_in_the_same_league_during_a_flush_stays_held(stream, monkeypatch):
+    client, calls, _ = stream
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    markers = ExitStack()
+
+    def read(**kwargs):
+        # Another sync of league 1 starts while the flush reads event 17.
+        markers.enter_context(sse_client.sync_state.syncing_league(1))
+        return sportarr_event(kwargs['event_id'], 1)
+
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', read)
+    run.pending[1]['queued'] = 0
+    try:
+        client.flush_league_syncs(run)
+    finally:
+        markers.close()
+
+    assert calls_of(calls, 'event sync') == []
+    assert run.pending[1]['resync'] == {17}
+    assert run.pending_cursor == 40
+
+
+def test_league_sync_retries_do_not_count_as_hops(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client, 'sync_events', lambda league_id: True)
+    monkeypatch.setattr(sse_client, 'get_event_from_sportarr_api', lambda **kwargs: sportarr_event(17, 2))
+    monkeypatch.setattr(sse_client, 'sync_one_event', lambda event: sync_events_module.EVENT_NEEDS_LEAGUE_SYNC)
+    monkeypatch.setattr(client, 'events_with_rows', lambda event_ids: set(event_ids))
+    run = begin(client, cursor=40)
+    client.queue_league_sync(run, 1)
+    run.pending[1]['events'].add(17)
+    # Two earlier tries of league 1 failed, and this one works.
+    run.pending[1]['attempts'] = sse_client.MAX_ATTEMPTS - 1
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert ('full sync',) not in calls
+    assert run.pending[2]['events'] == {17}
+
+
+def test_stopped_run_writes_nothing_after_it_waited_for_the_rows(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, 'STREAM_WRITE_WAIT', 10)
+    run = begin(client, cursor=40)
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        with sse_client.sync_state.writing():
+            holding.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert holding.wait(5)
+    FakeSession.scripts = [file_frame(41, 17)]
+    reader = threading.Thread(target=client.connect, args=(run,))
+    reader.start()
+    deadline = time.monotonic() + 5
+    while ('read event', 17) not in calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+
+    # A restart stops this run while it waits for the rows.
+    client.stop()
+    release.set()
+    holder.join(5)
+    reader.join(15)
+
+    assert not holder.is_alive() and not reader.is_alive()
+    assert calls_of(calls, 'event sync') == []
+
+
+def test_league_handed_to_a_full_sync_releases_its_held_events(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    monkeypatch.setattr(client, 'sync_league', lambda run, league_id: False)
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    client.queue_league_sync(run, 1)
+    run.pending[1]['attempts'] = sse_client.MAX_ATTEMPTS - 1
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    # The full sync that pays the debt may delete the rows of event 17 again.
+    assert ('full sync',) in calls
+    assert sse_client.sync_state.stream_held_events(1) == set()
+
+
+def test_stopped_run_holds_no_change_for_the_league_syncs(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    run = begin(client, cursor=40)
+    client.stop()
+
+    client.hold_for_league_sync(run, 1, 17)
+
+    assert sse_client.sync_state.stream_held_events(1) == set()
+
+
+def test_stopped_run_still_keeps_the_saved_cursor_before_a_change_it_could_not_hold(stream):
+    client, calls, cursor_file = stream
+    run = begin(client, cursor=40)
+    client.stop()
+
+    client.hold_for_league_sync(run, 1, 17)
+    run.last_event_id = 41
+    client.save_cursor(run, final=True)
+
+    assert saved(cursor_file)['lastEventId'] == 40
+
+
+def test_stopped_run_leaves_the_holds_of_the_next_run_alone(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    client.queue_league_sync(run, 1)
+    run.pending[1]['attempts'] = sse_client.MAX_ATTEMPTS - 1
+    run.pending[1]['queued'] = 0
+
+    def stopped_during_the_sync(this_run, league_id):
+        client.stop()
+        # The next run holds a change to event 17 too.
+        sse_client.sync_state.hold_stream_event(1, 17)
+        return False
+
+    monkeypatch.setattr(client, 'sync_league', stopped_during_the_sync)
+
+    client.flush_league_syncs(run)
+
+    assert sse_client.sync_state.stream_held_events(1) == {17}
+
+
+def test_change_added_to_a_held_league_is_kept_from_league_sync_deletes(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+
+    client.handle_frame(run, '41', None, json.dumps(
+        {'resourceType': 'event', 'action': 'updated', 'eventId': 18, 'leagueId': 1}))
+
+    assert sse_client.sync_state.stream_held_events(1) == {17, 18}
+
+
+def test_stream_league_sync_reads_the_tags_before_it_holds_the_rows(stream, monkeypatch):
+    client, calls, _ = stream
+    held = []
+    monkeypatch.setattr(sse_client, 'get_tags', lambda: held.append(sse_client.sync_state.busy()) or [])
+    monkeypatch.setattr(sse_client, 'update_one_league', lambda league_id, action, **kwargs: calls.append(
+        ('league insert', league_id, 'tagsDict' in kwargs)))
+    monkeypatch.setattr(sse_client, 'sync_events', lambda league_id: True)
+    run = begin(client, cursor=40)
+
+    assert client.sync_league(run, 3) is True
+
+    assert held == [False]
+    assert calls_of(calls, 'league insert') == [('league insert', 3, True)]
+
+
+def test_stopped_run_registers_no_hold_for_a_frame_of_a_held_league(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    client.stop()
+
+    client.handle_frame(run, '41', None, json.dumps(
+        {'resourceType': 'event', 'action': 'updated', 'eventId': 18, 'leagueId': 1}))
+
+    assert sse_client.sync_state.stream_held_events(1) == set()
+
+
+def test_resync_of_a_stopped_run_leaves_the_holds_of_the_next_run_alone(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    run = begin(client, cursor=40)
+    client.stop()
+    # The next run holds a change to event 99.
+    sse_client.sync_state.hold_stream_event(1, 99)
+
+    client.handle_resync(run, json.dumps({'reason': 'too far behind', 'lastId': 12}))
+
+    assert sse_client.sync_state.stream_held_events(1) == {99}
+
+
+def test_start_lets_go_of_the_holds_of_the_run_it_replaces(stream, monkeypatch):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    held_when_the_new_run_connects = []
+
+    def connect(new_run):
+        held_when_the_new_run_connects.append(sse_client.sync_state.stream_held_events(1))
+        new_run.stop.set()
+
+    monkeypatch.setattr(client, 'connect', connect)
+
+    client.start()
+
+    assert run.stop.is_set()
+    assert held_when_the_new_run_connects == [set()]
+
+
+@pytest.mark.parametrize('path', ['finished', 'handed-to-full-sync'])
+def test_holds_are_released_under_the_client_lock(stream, monkeypatch, path):
+    client, calls, _ = stream
+    monkeypatch.setattr(sse_client.sync_state, '_held_by_stream', {})
+    release = sse_client.sync_state.release_stream_events
+    under_lock = []
+
+    def release_and_record(league_id, event_ids):
+        # A stop takes this lock too, so the run cannot stop between its check and the release.
+        under_lock.append(client._lock._is_owned())
+        release(league_id, event_ids)
+
+    monkeypatch.setattr(sse_client.sync_state, 'release_stream_events', release_and_record)
+    run = begin(client, cursor=40)
+    client.hold_for_league_sync(run, 1, 17)
+    if path == 'handed-to-full-sync':
+        client.queue_league_sync(run, 1)
+        run.pending[1]['attempts'] = sse_client.MAX_ATTEMPTS - 1
+        monkeypatch.setattr(client, 'sync_league', lambda this_run, league_id: False)
+    run.pending[1]['queued'] = 0
+
+    client.flush_league_syncs(run)
+
+    assert under_lock == [True]
+    assert sse_client.sync_state.stream_held_events(1) == set()

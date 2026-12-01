@@ -10,7 +10,11 @@ from app.database import get_exclusion_clause, TableSportsEvents, TableSportsLea
 from subtitles.indexer.sports import list_missing_subtitles_sports, sports_scan_subtitles
 from subtitles.mass_download import league_download_subtitles
 from subtitles.wanted import wanted_search_missing_subtitles_sports
+from app.config import settings
+from sportarr.sync import state as sync_state
+from sportarr.sync.events import league_in_bazarr, read_league_events, write_league_events
 from sportarr.sync.leagues import update_one_league
+from sportarr.sync.utils import get_leagues_from_sportarr_api, get_tags
 from app.event_handler import event_stream
 from api.swaggerui import subtitles_language_model
 
@@ -224,6 +228,7 @@ class SportsLeagues(Resource):
     @api_ns_sports_leagues.response(204, 'Success')
     @api_ns_sports_leagues.response(400, 'Unknown action')
     @api_ns_sports_leagues.response(401, 'Not Authenticated')
+    @api_ns_sports_leagues.response(409, 'Another Sportarr sync holds the sports rows')
     @api_ns_sports_leagues.response(500, 'League directory not found. Path mapping issue?')
     def patch(self):
         """Run actions on specific sports leagues"""
@@ -244,7 +249,27 @@ class SportsLeagues(Resource):
             wanted_search_missing_subtitles_sports()
             return '', 204
         elif action == "sync":
-            update_one_league(leagueid, 'updated')
+            # Every read of Sportarr comes first, with the rows free. A full
+            # sync or the event stream can hold the rows, so the request then
+            # waits briefly to write the league and its events in one hold,
+            # and else answers busy before it wrote anything.
+            league_data = get_leagues_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey,
+                                                        sportarr_league_id=leagueid)
+            if not league_data:
+                # The read logged why Sportarr did not answer.
+                return '', 204
+            tags = get_tags()
+            with sync_state.syncing_league(leagueid):
+                read = read_league_events(leagueid)
+                try:
+                    with sync_state.wait_limit(sync_state.STREAM_WRITE_WAIT):
+                        with sync_state.writing():
+                            update_one_league(leagueid, 'updated', sync_events_after_update=False,
+                                              league_data=league_data, tagsDict=tags)
+                            if read is not None and league_in_bazarr(leagueid):
+                                write_league_events(leagueid, read)
+                except sync_state.WriterBusy:
+                    return 'Another Sportarr sync is running. Try again shortly.', 409
             return '', 204
 
         return 'Unknown action', 400

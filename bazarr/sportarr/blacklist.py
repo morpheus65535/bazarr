@@ -2,7 +2,9 @@
 
 from datetime import datetime
 
-from app.database import TableBlacklistSports, database, insert, delete, select
+from sqlalchemy import func
+
+from app.database import TableBlacklistSports, TableSportsEvents, database, insert, delete, select
 from app.event_handler import event_stream
 
 
@@ -17,7 +19,12 @@ def blacklist_log_sports(sportarr_league_id, sports_event_id, provider, subs_id,
     database.execute(
         insert(TableBlacklistSports)
         .values(
-            sportarr_league_id=sportarr_league_id,
+            # The event can move to another league after the caller read it,
+            # so the event row gives the league.
+            sportarr_league_id=func.coalesce(
+                select(TableSportsEvents.sportarrLeagueId)
+                .where(TableSportsEvents.id == sports_event_id).scalar_subquery(),
+                sportarr_league_id),
             sports_event_id=sports_event_id,
             timestamp=datetime.now(),
             provider=provider,
