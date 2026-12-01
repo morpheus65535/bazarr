@@ -378,6 +378,9 @@ def get_providers_auth():
             'cookies': settings.turkcealtyaziorg.cookies,
             'user_agent': settings.turkcealtyaziorg.user_agent,
         },
+        'altyazidb': {
+            'api_key': settings.altyazidb.api_key,
+        },
         'subsource': {
             'api_key': settings.subsource.apikey,
         },
