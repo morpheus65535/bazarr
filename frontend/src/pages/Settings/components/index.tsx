@@ -57,18 +57,29 @@ export const URLTestButton: FunctionComponent<{
 
 export const ProviderTestButton: FunctionComponent<{
   category: string;
-}> = ({ category }) => {
+  settingKey?: string;
+  checkRoot?: boolean;
+}> = ({ category, settingKey, checkRoot }) => {
   const testConnection = "Test Connection";
   const [title, setTitle] = useState(testConnection);
   const [color, setVar] = useState("primary");
 
-  const testUrl = useSettingValue<string>(`settings-${category}-endpoint`);
+  const testUrl = useSettingValue<string>(
+    settingKey ?? `settings-${category}-endpoint`,
+  );
 
   const click = useCallback(() => {
-    if (testUrl !== null) {
+    if (testUrl) {
       // Keep the scheme and any path (e.g. a reverse-proxy subpath or a
       // per-user URL) so the test calls the same base URL the provider uses.
-      const parsed = new URL(testUrl);
+      let parsed: URL;
+      try {
+        parsed = new URL(testUrl);
+      } catch {
+        setVar("danger");
+        setTitle("Invalid URL, include the scheme (http or https)");
+        return;
+      }
       const request = {
         protocol: parsed.protocol.replace(":", ""),
         url: parsed.host + parsed.pathname.replace(/\/+$/, ""),
@@ -77,25 +88,24 @@ export const ProviderTestButton: FunctionComponent<{
         request.url += "/";
       }
 
-      api.utils
-        .providerUrlTest(request.protocol, request.url)
-        .then((result) => {
-          if (result.status) {
-            setTitle(`${result.version}`);
-            setVar("success");
+      const test = checkRoot
+        ? api.utils.rootUrlTest(request.protocol, request.url)
+        : api.utils.providerUrlTest(request.protocol, request.url);
+      test.then((result) => {
+        if (result.status) {
+          setTitle(`${result.version}`);
+          setVar("success");
+        } else {
+          setVar("danger");
+          if (result.code === 404) {
+            setTitle("Connected but no version found (possibly whisper-asr?)");
           } else {
-            setVar("danger");
-            if (result.code === 404) {
-              setTitle(
-                "Connected but no version found (possibly whisper-asr?)",
-              );
-            } else {
-              setTitle(result.error);
-            }
+            setTitle(result.error);
           }
-        });
+        }
+      });
     }
-  }, [testUrl]);
+  }, [testUrl, checkRoot]);
 
   useResetOnChange(testUrl ?? "", () => setTitle(testConnection));
 

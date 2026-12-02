@@ -23,7 +23,8 @@ import app.libs  # noqa W0611
 
 from app.get_args import args  # noqa E402
 from app.check_update import apply_update, check_releases, check_if_new_update  # noqa E402
-from app.config import settings, configure_proxy_func, configure_sz_ssl_verify_func, base_url  # noqa E402
+from app.config import settings, configure_proxy_func, configure_sz_ssl_verify_func, base_url, \
+    configure_flaresolverr_func  # noqa E402
 from init import *  # noqa E402
 import logging  # noqa E402
 
@@ -62,6 +63,8 @@ else:
 configure_sz_ssl_verify_func()
 
 configure_proxy_func()
+
+configure_flaresolverr_func()
 
 get_announcements_to_file(startup=True)
 

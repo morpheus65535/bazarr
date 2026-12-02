@@ -408,6 +408,12 @@ validators = [
     # captchaai section
     Validator('captchaai.captchaai_key', must_exist=True, default='', is_type_of=str),
 
+    # flaresolverr section
+    Validator('flaresolverr.url', must_exist=True, default='', is_type_of=str, cast=str),
+    Validator('flaresolverr.timeout', must_exist=True, default=60, is_type_of=(int, float)),
+    Validator('flaresolverr.protected_providers', must_exist=True, default=[], is_type_of=list),
+    Validator('flaresolverr.max_sessions', must_exist=True, default=5, is_type_of=(int, float)),
+
     # napisy24 section
     Validator('napisy24.username', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('napisy24.password', must_exist=True, default='', is_type_of=str, cast=str),
@@ -667,6 +673,7 @@ array_keys = ['oidc_allowed_subjects',
               'language_equals',
               'blacklisted_languages',
               'blacklisted_providers',
+              'protected_providers',
               'movie_library',
               'series_library',
               'movie_library_ids',
@@ -784,6 +791,7 @@ def save_settings(settings_items):
     radarr_changed = False
     update_path_map = False
     configure_proxy = False
+    configure_flaresolverr = False
     configure_ssl_verify = False
     exclusion_updated = False
     sonarr_exclusion_updated = False
@@ -911,6 +919,9 @@ def save_settings(settings_items):
         if key in ['settings-proxy-type', 'settings-proxy-url', 'settings-proxy-port', 'settings-proxy-username',
                    'settings-proxy-password']:
             configure_proxy = True
+
+        if key.startswith('settings-flaresolverr-'):
+            configure_flaresolverr = True
 
         if key == 'settings-general-disable_all_providers_ssl_verify':
             configure_ssl_verify = True
@@ -1120,6 +1131,9 @@ def save_settings(settings_items):
         if configure_proxy:
             configure_proxy_func()
 
+        if configure_flaresolverr:
+            configure_flaresolverr_func()
+
         if configure_ssl_verify:
             configure_sz_ssl_verify_func()
 
@@ -1170,6 +1184,30 @@ def configure_proxy_func():
         os.environ['HTTPS_PROXY'] = str(proxy)
         exclude = ','.join(settings.proxy.exclude)
         os.environ['NO_PROXY'] = exclude
+
+
+def configure_flaresolverr_func() -> None:
+    """Export the FlareSolverr settings to the environment read by ``subliminal_patch.http``.
+
+    FlareSolverr is only enabled when both a URL and at least one protected provider are set. Otherwise the
+    variables are removed so no provider is routed through it.
+
+    :return: None
+    """
+    from subliminal_patch.http import reset_flaresolverr_state
+    reset_flaresolverr_state()
+
+    url = (settings.flaresolverr.url or '').strip()
+    providers = [name for name in settings.flaresolverr.protected_providers if name]
+    if url and providers:
+        os.environ['SZ_FLARESOLVERR_URL'] = url
+        os.environ['SZ_FLARESOLVERR_TIMEOUT'] = str(int(float(settings.flaresolverr.timeout or 60)))
+        os.environ['SZ_FLARESOLVERR_PROVIDERS'] = ','.join(providers)
+        os.environ['SZ_FLARESOLVERR_MAX_SESSIONS'] = str(max(int(float(settings.flaresolverr.max_sessions or 5)), 1))
+    else:
+        for name in ('SZ_FLARESOLVERR_URL', 'SZ_FLARESOLVERR_TIMEOUT', 'SZ_FLARESOLVERR_PROVIDERS',
+                     'SZ_FLARESOLVERR_MAX_SESSIONS'):
+            os.environ.pop(name, None)
 
 
 def configure_sz_ssl_verify_func():
