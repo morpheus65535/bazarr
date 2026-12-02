@@ -34,7 +34,11 @@ class GetSportarrInfo:
                 sv = f"{url_sportarr()}/api/health"
                 sportarr_json = requests.get(sv, timeout=int(settings.sportarr.http_timeout), verify=False,
                                              headers=HEADERS).json()
-                if 'version' in sportarr_json:
+                # build is the full number, for example 4.1.12.1122. version
+                # is the short one, and an older Sportarr can send only that.
+                if sportarr_json.get('build'):
+                    sportarr_version = sportarr_json['build']
+                elif 'version' in sportarr_json:
                     sportarr_version = sportarr_json['version']
                 else:
                     raise JSONDecodeError

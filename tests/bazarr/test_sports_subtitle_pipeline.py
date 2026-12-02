@@ -14,9 +14,10 @@ def _sports_subtitles_engine():
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
         connection.exec_driver_sql('CREATE TABLE table_sports_leagues ("sportarrLeagueId" INTEGER PRIMARY KEY)')
-        connection.exec_driver_sql('CREATE TABLE table_sports_events (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql(
+            'CREATE TABLE table_sports_events (id INTEGER PRIMARY KEY, "sportarrLeagueId" INTEGER)')
         connection.exec_driver_sql('INSERT INTO table_sports_leagues VALUES (1)')
-        connection.exec_driver_sql('INSERT INTO table_sports_events VALUES (2)')
+        connection.exec_driver_sql('INSERT INTO table_sports_events VALUES (2, 1)')
     TableSportsEventsSubtitles.__table__.create(engine)
     return engine
 
@@ -35,7 +36,7 @@ def test_sports_indexer_skips_a_subtitle_without_a_language(monkeypatch, tmp_pat
         def execute(statement):
             if statement.is_select:
                 return SimpleNamespace(first=lambda: SimpleNamespace(
-                    sportarrLeagueId=1, path=str(video), file_id=3, file_size=0))
+                    sportarrLeagueId=1, path=str(video), file_id=3, file_size=0, missingSince=None))
             return connection.execute(statement)
 
         found = {

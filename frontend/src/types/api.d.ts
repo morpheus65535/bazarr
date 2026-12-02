@@ -270,6 +270,8 @@ declare namespace Item {
       partName?: string | null;
       partNumber?: number | null;
       broadcastDate?: string | null;
+      // When Sportarr marked the file missing. Null while the file is on disk.
+      missingSince?: string | null;
     };
 
   type SportsEvent = CamelCaseKeys<RawSportsEvent>;
@@ -583,12 +585,21 @@ declare namespace SubtitleContents {
   // interface Contents extends Array<Line> {}
 }
 
-type ItemSearchResult = Partial<SeriesIdType> &
+type MediaSearchResult = Partial<SeriesIdType> &
   Partial<MovieIdType> & {
     title: string;
     year: string;
     poster: string;
   };
+
+// A league has no release year, so the search sends its sport instead.
+type LeagueSearchResult = LeagueIdType & {
+  title: string;
+  sport: string | null;
+  poster: string | null;
+};
+
+type ItemSearchResult = MediaSearchResult | LeagueSearchResult;
 
 type BackendError = {
   code: number;

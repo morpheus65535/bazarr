@@ -47,11 +47,14 @@ def _migrate_from(monkeypatch, engine, session, revision):
     db.migrate_db(Flask(__name__))
 
 
-def test_repair_is_the_only_head():
+def test_repair_leads_to_the_only_head():
     with db.create_engine('sqlite://').connect() as connection, \
             Operations.context(MigrationContext.configure(connection)):
-        heads = ScriptDirectory('migrations').get_heads()
-    assert heads == [migration.revision]
+        scripts = ScriptDirectory('migrations')
+        heads = scripts.get_heads()
+        upgrade_path = [script.revision for script in scripts.iterate_revisions('head', migration.down_revision)]
+    assert len(heads) == 1
+    assert migration.revision in upgrade_path
 
 
 def test_branch_era_database_gets_the_missing_column_and_indexes(monkeypatch: pytest.MonkeyPatch,

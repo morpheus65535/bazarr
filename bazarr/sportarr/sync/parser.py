@@ -3,6 +3,7 @@
 import re
 
 from app.config import settings
+from languages.get_languages import language_from_alpha2
 from utilities.path_mappings import path_mappings
 
 # A quality name, for example WEBDL-1080p or Bluray-1080p Remux.
@@ -13,6 +14,14 @@ RESOLUTION_ALIASES = {'4K': '2160p', 'UHD': '2160p'}
 # The source tokens Sportarr writes into a quality built from a file name.
 QUALITY_SOURCES = {'BLURAY', 'BD', 'BDREMUX', 'WEBDL', 'WEBRIP', 'WEB', 'HDTV', 'PDTV', 'SDTV', 'DVDRIP', 'DVD',
                    'TELECINE', 'HDCAM', 'CAM', 'TELESYNC', 'TS', 'RAWHD'}
+# Sportarr sends the plain English name of an audio language. Bazarr knows
+# these languages by another name, so the parser reads that name by the code.
+SPORTARR_LANGUAGE_CODES = {
+    'Chinese': 'zh',
+    'Malay': 'ms',
+    'Nepali': 'ne',
+    'Swahili': 'sw',
+}
 
 
 def parse_quality(quality):
@@ -40,6 +49,19 @@ def parse_quality(quality):
         elif token.upper() in QUALITY_SOURCES and not video_format:
             video_format = token
     return video_format, video_resolution
+
+
+def audio_languages(languages):
+    """Give each audio language of a Sportarr file the name that Bazarr knows it by."""
+    if not isinstance(languages, list):
+        return languages or []
+    return [_bazarr_language_name(language) for language in languages]
+
+
+def _bazarr_language_name(language):
+    code = SPORTARR_LANGUAGE_CODES.get(language) if isinstance(language, str) else None
+    # A code that the language table does not hold keeps the name Sportarr sent.
+    return (language_from_alpha2(code) if code else None) or language
 
 
 def eventParser(event, file):
@@ -84,8 +106,11 @@ def eventParser(event, file):
         # Changes when a quality upgrade replaces the file, which is how a
         # consumer knows the media changed while the path stayed the same.
         'file_id': file['id'],
-        'audio_language': str(file.get('languages') or []),
+        'audio_language': str(audio_languages(file.get('languages'))),
         'file_size': file.get('size'),
+        # A row is built only from a file on disk. A row whose file came back
+        # loses its missing mark here.
+        'missingSince': None,
     }
 
 

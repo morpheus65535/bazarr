@@ -4,9 +4,9 @@ import logging
 import os
 
 from sqlalchemy import or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
-from datetime import datetime
+from datetime import datetime, timezone
 from requests.exceptions import RequestException
 
 from constants import MINIMUM_VIDEO_SIZE
@@ -20,6 +20,9 @@ from subtitles.indexer.sports import list_missing_subtitles_sports, store_subtit
 from subtitles.wanted_state import (delete_media_and_wanted_search_state, delete_wanted_search_state,
                                     _wanted_state_transaction)
 
+# The jobs queue imports this module under a second name. The write lock must
+# be one for both, so the state module is imported by its absolute name.
+from sportarr.sync import state as sync_state
 from .parser import eventParser
 from .utils import get_event_from_sportarr_api, get_events_from_sportarr_api, get_league_from_sportarr_api
 
@@ -27,6 +30,10 @@ FEATURE_PREFIX = "SYNC_EVENTS "
 
 # Rows read in one query, below the SQLite limit on bound parameters.
 QUERY_CHUNK_SIZE = 500
+
+# Answers about an event that a league read left out.
+KEEP = 'keep'
+GONE = 'gone'
 
 # Results of sync_one_event.
 EVENT_SYNCED = 'synced'
@@ -76,6 +83,62 @@ def _media_on_disk(row):
         return os.path.isfile(path_mappings.path_replace_sports(row['path']))
     except (TypeError, ValueError, OSError):
         return False
+
+
+def _file_missing(file):
+    """True when Sportarr marks the file missing.
+
+    Sportarr lists such a file only when Bazarr asks with includeMissing. It
+    keeps the file for a grace period, so the file can come back. Sportarr
+    4.1.12 and older never list one.
+    """
+    # missingSince is null on a file that an older Sportarr marked missing,
+    # until the next disk scan stamps it. exists is false either way.
+    return file.get('exists') is False or bool(file.get('missingSince'))
+
+
+def _missing_marks(event, files, rows_by_key, event_keys):
+    """The rows of an event whose file Sportarr marks missing, and the changes to record for them.
+
+    These rows stay as they are, with their subtitles, history and
+    blacklist. A row that a file on disk takes over updates instead. Returns
+    the keys of the rows, and (row id, Sportarr event id, time, new league
+    id or None) for each row whose time or league changes.
+    """
+    by_file_id = {rows_by_key[key]['file_id']: key for key in event_keys if rows_by_key[key]['file_id']}
+    by_path = {rows_by_key[key]['path']: key for key in event_keys if not rows_by_key[key]['file_id']}
+
+    def row_key(file):
+        # The same match as the renumber in _plan_event.
+        return by_file_id.get(file.get('id')) or by_path.get(file.get('filePath')) or \
+            (event['id'], file.get('partNumber') or 0)
+
+    # A file with incomplete data keeps its part unchanged, as in _plan_event.
+    taken = {row_key(file) for file in files
+             if not _file_missing(file) and _has_usable_event_file(file) is not False}
+    kept = {}
+    for file in files:
+        if not _file_missing(file):
+            continue
+        key = row_key(file)
+        if key not in event_keys or key in taken:
+            continue
+        missing_since = file.get('missingSince')
+        if not isinstance(missing_since, str) or not missing_since:
+            missing_since = rows_by_key[key]['missingSince'] or \
+                datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        kept[key] = missing_since
+
+    marks = []
+    for key, missing_since in kept.items():
+        row = rows_by_key[key]
+        # Sportarr can move the event to another league while the file is
+        # missing. The row moves with it, so a delete of the old league
+        # cannot take its history.
+        new_league_id = event['leagueId'] if row['sportarrLeagueId'] != event['leagueId'] else None
+        if row['missingSince'] != missing_since or new_league_id is not None:
+            marks.append((row['id'], key[0], missing_since, new_league_id))
+    return list(kept), marks
 
 
 def get_events_monitored_table(league_id):
@@ -146,7 +209,8 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
     """Compare one Sportarr event with the rows Bazarr holds.
 
     Returns the keys that still exist, the rows to add, the rows to update,
-    and the rows whose part number changes, as (row id, new row).
+    the rows whose part number changes, as (row id, new row), and the
+    changes for the rows whose file went missing, as _missing_marks gives them.
     """
     seen = []
     to_add = []
@@ -161,14 +225,18 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
     if not isinstance(files, list) or not all(_has_part_number(file) for file in files):
         # The parts cannot be identified, so keep this event's rows as they are.
         seen.extend(event_keys)
-        return seen, to_add, to_update, renumbers
+        return seen, to_add, to_update, renumbers, []
+
+    missing_keys, missing_marks = _missing_marks(event, files, rows_by_key, event_keys)
+    seen.extend(missing_keys)
+    files = [file for file in files if not _file_missing(file)]
 
     if not files:
         # This applies to monitored and unmonitored events alike, because an
         # event without files has nothing to add or update either way.
         if league_files is not None:
             seen.extend(key for key in event_keys if league_files.keeps(rows_by_key[key]))
-        return seen, to_add, to_update, renumbers
+        return seen, to_add, to_update, renumbers, missing_marks
 
     # Sportarr changes a part number in place and keeps the file id, and the
     # path too. The row that holds the file moves with it and keeps its history.
@@ -197,12 +265,17 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
             # deleted from the database. A renumbered file still moves its row,
             # so the row keeps its history whatever the monitoring state.
             for index, existing_file in enumerate(files):
+                key = (event['id'], existing_file.get('partNumber') or 0)
                 if index in owners and _has_usable_event_file(existing_file):
                     seen.append(owners[index])
                     renumbers.append((rows_by_key[owners[index]]['id'], eventParser(event, existing_file)))
                 else:
-                    seen.append((event['id'], existing_file.get('partNumber') or 0))
-            return seen, to_add, to_update, renumbers
+                    seen.append(key)
+                    if key in rows_by_key and key not in owners.values() and rows_by_key[key]['missingSince'] \
+                            and _has_usable_event_file(existing_file):
+                        # The file came back, so the row loses its missing mark.
+                        to_update.append(eventParser(event, existing_file))
+            return seen, to_add, to_update, renumbers, missing_marks
 
     # One row per playable file. A card ships prelims and a main card
     # separately, and each needs its own subtitles.
@@ -230,7 +303,7 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
         else:
             to_add.append(parsed_event)
 
-    return seen, to_add, to_update, renumbers
+    return seen, to_add, to_update, renumbers, missing_marks
 
 
 def _event_league_id(event, league_id=None):
@@ -243,7 +316,8 @@ def _event_league_id(event, league_id=None):
     return event_league_id
 
 
-def _moved_rows(to_add, rows_by_key, sportarr_event_ids, fileless_events_by_external_id, league_files):
+def _moved_rows(to_add, rows_by_key, sportarr_event_ids, fileless_events_by_external_id, league_files,
+                events_listing_missing=None, missing_files_by_event=None):
     """Match rows of events that left Sportarr to their new events, by external id and part.
 
     Sportarr gives an event a new id when its league is removed and added
@@ -269,15 +343,29 @@ def _moved_rows(to_add, rows_by_key, sportarr_event_ids, fileless_events_by_exte
 
     # The new event lists no file yet, because Sportarr has not imported the
     # kept files again. The row moves to the new event id and keeps its data
-    # under the same rule as a row of a fileless event.
+    # under the same rule as a row of a fileless event. The new event can
+    # also list the file of the row as missing, for example while a share is
+    # down. The row then moves with that part and waits for its file.
     waiting = []
     for (external_id, part_number), candidates in orphans.items():
-        new_event_id = fileless_events_by_external_id.get(external_id)
-        if new_event_id is None or len(candidates) != 1 or (new_event_id, part_number) in rows_by_key:
+        if len(candidates) != 1:
             continue
-        if league_files.keeps(rows_by_key[candidates[0]]):
-            waiting.append((candidates[0], new_event_id))
+        row = rows_by_key[candidates[0]]
+        fileless_event_id = fileless_events_by_external_id.get(external_id)
+        missing_event_id = (events_listing_missing or {}).get(external_id)
+        if fileless_event_id is not None and (fileless_event_id, part_number) not in rows_by_key \
+                and league_files.keeps(row):
+            waiting.append((candidates[0], fileless_event_id))
+        elif missing_event_id is not None and (missing_event_id, part_number) not in rows_by_key \
+                and _lists_file_of_row((missing_files_by_event or {}).get(missing_event_id, set()), row):
+            waiting.append((candidates[0], missing_event_id))
     return moves, remaining, waiting
+
+
+def _lists_file_of_row(files: set, row: dict) -> bool:
+    """True when one of the (file id, path) pairs is the file of the row."""
+    return any((file_id is not None and file_id == row['file_id']) or (path and path == row['path'])
+               for file_id, path in files)
 
 
 def _delete_rows(rows_by_key, keys):
@@ -339,14 +427,46 @@ def _stranded_child_rows() -> set[tuple[int, int]]:
     return stranded
 
 
-def repair_stranded_child_rows() -> None:
+def leagues_with_stranded_child_rows() -> set[int]:
+    """The leagues that hold subtitles, history or blacklist rows of an event row in another league."""
+    leagues = set()
+    child_columns = (
+        (TableSportsEventsSubtitles.sportsEventId, TableSportsEventsSubtitles.sportarrLeagueId),
+        (TableHistorySports.sportsEventId, TableHistorySports.sportarrLeagueId),
+        (TableBlacklistSports.sports_event_id, TableBlacklistSports.sportarr_league_id),
+    )
+    for event_column, league_column in child_columns:
+        leagues.update(row[0] for row in database.execute(
+            select(league_column)
+            .join(TableSportsEvents, TableSportsEvents.id == event_column)
+            .where(league_column != TableSportsEvents.sportarrLeagueId)
+            .distinct()))
+    return leagues
+
+
+def repair_stranded_child_rows() -> bool:
     """Move child rows that an earlier league move left under the old league.
 
     The full sync runs this before it reads Sportarr, so a league that the
-    sync deletes cannot take them with it.
+    sync deletes cannot take them with it. Returns False when a row could
+    not be repaired, so no league may be deleted yet.
     """
     # Earlier builds moved only the event row. The child rows stayed in the
     # old league, so a delete of that league would delete them too.
+    try:
+        with sync_state.writing():
+            return _repair_stranded_child_rows()
+    except sync_state.WriterBusy:
+        logging.info('BAZARR skipped the repair of moved sports events, because the event stream held the rows. '
+                     'The next full sync repairs them.')
+    except SQLAlchemyError as e:
+        # The sync goes on. The next full sync tries the repair again.
+        logging.error(f"BAZARR could not look for sports event rows to repair because of {e}")
+    return False
+
+
+def _repair_stranded_child_rows() -> bool:
+    repaired = True
     for row_id in sorted({row_id for row_id, _ in _stranded_child_rows()}):
         try:
             with _wanted_state_transaction() as connection:
@@ -357,18 +477,20 @@ def repair_stranded_child_rows() -> None:
                 if league_id is None:
                     continue
                 _move_child_rows(connection, row_id, league_id)
-        except IntegrityError as e:
+        except SQLAlchemyError as e:
             logging.error(f"BAZARR cannot move the subtitles and history of sports event row {row_id} to its "
                           f"league because of {e}")
+            repaired = False
             continue
         # The new league can have another profile.
         list_missing_subtitles_sports(evno=row_id)
+    return repaired
 
 
 def _update_row(row_id, updated_event):
     previous_event_data = database.execute(
         select(TableSportsEvents.id, TableSportsEvents.file_id, TableSportsEvents.path,
-               TableSportsEvents.sportarrLeagueId)
+               TableSportsEvents.sportarrLeagueId, TableSportsEvents.missingSince)
         .where(TableSportsEvents.id == row_id)
     ).first()
     new_league_id = updated_event.get('sportarrLeagueId')
@@ -399,11 +521,13 @@ def _update_row(row_id, updated_event):
                      f"subtitles and history.")
 
     if moves_league or (previous_event_data and (previous_event_data.file_id != updated_event['file_id'] or
-                                                 previous_event_data.path != updated_event['path'])):
+                                                 previous_event_data.path != updated_event['path'] or
+                                                 previous_event_data.missingSince)):
         # Sportarr gives a new file_id when it replaces a file. The path can
         # stay the same through an upgrade, so the id is what proves the
         # media changed. A new league can have another profile, so the
-        # missing subtitles are worked out again.
+        # missing subtitles are worked out again. A file that came back can
+        # have other subtitles next to it now.
         logging.debug(f'BAZARR updating subtitles for event '
                       f'{path_mappings.path_replace_sports(updated_event["path"])}')
         store_subtitles_sports(row_id)
@@ -457,7 +581,40 @@ def _renumbers_that_fit(rows_by_key, keys_to_delete, renumbers):
             renumbers.remove((row_id, renumbered))
 
 
-def _write_changes(rows_by_key, keys_to_delete, to_add, to_update, moves=(), waiting_moves=(), renumbers=()):
+def _mark_missing(missing_marks):
+    """Record when the file of each row went missing, and move the row to the league of its event.
+
+    The subtitles, history and blacklist of the row stay.
+    """
+    for row_id, sportarr_event_id, missing_since, new_league_id in missing_marks:
+        try:
+            if new_league_id is None:
+                database.execute(
+                    update(TableSportsEvents)
+                    .values(missingSince=missing_since)
+                    .where(TableSportsEvents.id == row_id))
+            else:
+                # The row and its child rows move together, as in _update_row.
+                with _wanted_state_transaction() as connection:
+                    connection.execute(
+                        update(TableSportsEvents)
+                        .values(missingSince=missing_since, sportarrLeagueId=new_league_id)
+                        .where(TableSportsEvents.id == row_id))
+                    _move_child_rows(connection, row_id, new_league_id)
+        except SQLAlchemyError as e:
+            logging.error(f"BAZARR cannot record the missing file of sports event row {row_id} because of {e}")
+            continue
+        logging.info(f"BAZARR keeps the subtitles and history of sports event row {row_id}, because Sportarr "
+                     f"marked its file missing at {missing_since}. Its file can come back.")
+        event_stream(type='sports-event', action='update', payload=sportarr_event_id)
+        event_stream(type='sports-event-wanted', action='delete', payload=row_id)
+    if missing_marks:
+        event_stream(type='badges')
+
+
+def _write_changes(rows_by_key, keys_to_delete, to_add, to_update, moves=(), waiting_moves=(), renumbers=(),
+                   missing_marks=()):
+    _mark_missing(missing_marks)
     renumbers = _renumbers_that_fit(rows_by_key, keys_to_delete, renumbers)
     destinations = {(renumbered['sportarrEventId'], renumbered['partNumber']) for _, renumbered in renumbers}
     occupants = [key for key in keys_to_delete if key in destinations]
@@ -515,7 +672,6 @@ def sync_events(league_id):
     nothing was synced.
     """
     logging.debug(f'BAZARR Starting events sync from Sportarr for league ID {league_id}.')
-    apikey_sportarr = settings.sportarr.apikey
 
     if not league_id:
         return False
@@ -525,14 +681,94 @@ def sync_events(league_id):
         logging.debug(f'BAZARR does not hold league {league_id}, so its events are not synced.')
         return False
 
-    events = get_events_from_sportarr_api(apikey_sportarr=apikey_sportarr, league_id=league_id)
+    # The stream holds back changes to this league from the start of the read
+    # until the write ends, because the write uses what the read returned.
+    with sync_state.syncing_league(league_id):
+        read = read_league_events(league_id)
+        if read is None:
+            return False
+        return write_league_events(league_id, read)
+
+
+def read_league_events(league_id):
+    """Read the events of a league from Sportarr, and where the events it leaves out went.
+
+    Takes no lock. Returns what write_league_events needs, or None when the read failed.
+    """
+    events = get_events_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey, league_id=league_id)
     if not isinstance(events, list):
         # The walk failed partway, so nothing can be said about what still
         # exists. Returning stops a failed request being read as a league
         # that lost its events.
         logging.debug(f'BAZARR could not read every event page for league {league_id}, so nothing is removed.')
-        return False
+        return None
+    answers, league_takes = _where_unlisted_events_went(league_id, events)
+    return events, answers, league_takes
 
+
+def write_league_events(league_id, read):
+    """Write what read_league_events returned. Raises WriterBusy when the other writer holds the rows too long.
+
+    Every call to Sportarr happened in the read, so the rows are held only while they are written.
+    """
+    with sync_state.writing():
+        return _write_league_events(league_id, *read)
+
+
+def _where_unlisted_events_went(league_id: int, events: list) -> tuple[dict, dict]:
+    """Ask Sportarr about the events that the league read left out and whose rows hold data.
+
+    Returns, by event id, KEEP when Bazarr cannot tell where the event is,
+    GONE when Sportarr no longer has it, or the league that it moved to.
+    Also returns, for each new league that Bazarr does not hold, whether a
+    league sync adds it.
+    """
+    if not all(isinstance(event, dict) and type(event.get('id')) is int and event['id'] > 0 for event in events):
+        # The write deletes nothing after a read with unidentified events.
+        return {}, {}
+    listed_event_ids = _listed_event_ids(events, league_id)
+    unlisted = {key: row for key, row in _rows_by_key(TableSportsEvents.sportarrLeagueId == league_id).items()
+                if key[0] not in listed_event_ids}
+    kept_row_ids = _row_ids_with_kept_data([row['id'] for row in unlisted.values()])
+    event_ids = sorted({key[0] for key, row in unlisted.items() if row['id'] in kept_row_ids})
+    answers = {}
+    league_takes = {}
+    contradicted = []
+    for index, event_id in enumerate(event_ids):
+        try:
+            event = get_event_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey, event_id=event_id)
+        except RequestException:
+            # Sportarr did not answer. The rows of this event and of the events
+            # not read yet stay until a later sync can tell.
+            logging.debug(f'BAZARR could not read Sportarr event {event_id}, so its rows stay for now.')
+            answers.update((remaining, KEEP) for remaining in event_ids[index:])
+            break
+        if event is None:
+            answers[event_id] = GONE
+        elif type(event.get('leagueId')) is not int:
+            # leagueId is optional in the contract, and can be null. Bazarr
+            # cannot tell where the event went, so its rows stay.
+            answers[event_id] = KEEP
+        elif event['leagueId'] == league_id:
+            # Sportarr still puts the event in this league, although the
+            # league read left it out. Its rows stay until Sportarr agrees.
+            contradicted.append(event_id)
+            answers[event_id] = KEEP
+        else:
+            answers[event_id] = event['leagueId']
+            if not league_in_bazarr(event['leagueId']) and event['leagueId'] not in league_takes:
+                try:
+                    league_takes[event['leagueId']] = _league_bazarr_takes(event['leagueId'])
+                except RequestException:
+                    answers[event_id] = KEEP
+    if contradicted:
+        logging.info(f'BAZARR keeps the rows of Sportarr events {contradicted}, because Sportarr still puts them in '
+                     f'league {league_id}, although its event list of that league leaves them out.')
+    return answers, league_takes
+
+
+def _write_league_events(league_id, events, answers=None, league_takes=None):
+    """Compare a complete event list of a league with the rows, and write the changes. Returns True."""
     # Current rows for this league, keyed by the event and its part
     current_events_in_db_row_as_dict = _rows_by_key(TableSportsEvents.sportarrLeagueId == league_id)
     listed_event_ids = _listed_event_ids(events, league_id)
@@ -546,6 +782,7 @@ def sync_events(league_id):
     events_to_update = []
     events_to_add = []
     renumbers = []
+    missing_marks = []
 
     sync_monitored = settings.sportarr.sync_only_monitored_leagues and settings.sportarr.sync_only_monitored_events
     events_monitored = get_events_monitored_table(league_id) if sync_monitored else None
@@ -555,6 +792,9 @@ def sync_events(league_id):
     # Fileless events of this league by external id. An id shared by two
     # events identifies neither, so it maps to None.
     fileless_events_by_external_id = {}
+    # The same for events that list a missing file, and those files by event.
+    events_listing_missing = {}
+    missing_files_by_event = {}
 
     for event in events:
         if not isinstance(event, dict) or type(event.get('id')) is not int or event['id'] <= 0:
@@ -565,13 +805,25 @@ def sync_events(league_id):
         if _event_league_id(event, league_id) is None:
             current_events_sportarr.extend(keys_by_event.get(event['id'], []))
             continue
-        if event.get('externalId') and event.get('files') == []:
-            fileless_events_by_external_id[event['externalId']] = \
-                None if event['externalId'] in fileless_events_by_external_id else event['id']
+        files = event.get('files') if isinstance(event.get('files'), list) else []
+        if event.get('externalId'):
+            if isinstance(event.get('files'), list) and \
+                    not any(isinstance(file, dict) and not _file_missing(file) for file in files):
+                fileless_events_by_external_id[event['externalId']] = \
+                    None if event['externalId'] in fileless_events_by_external_id else event['id']
+            # A file that Sportarr lists as missing is still a file of the event.
+            listed_missing = {(file.get('id'), file.get('filePath')) for file in files
+                              if isinstance(file, dict) and _file_missing(file)}
+            if listed_missing:
+                missing_files_by_event[event['id']] = listed_missing
+                events_listing_missing[event['externalId']] = \
+                    None if event['externalId'] in events_listing_missing else event['id']
 
-        seen, to_add, to_update, renumbered = _plan_event(event, current_events_in_db_row_as_dict, keys_by_event,
-                                                          events_monitored, sync_monitored, league_files)
+        seen, to_add, to_update, renumbered, marks = _plan_event(event, current_events_in_db_row_as_dict,
+                                                                 keys_by_event, events_monitored, sync_monitored,
+                                                                 league_files)
         renumbers += renumbered
+        missing_marks += marks
         current_events_sportarr += seen
         events_to_add += to_add
         events_to_update += to_update
@@ -581,7 +833,8 @@ def sync_events(league_id):
     if complete_event_list:
         moves, events_to_add, waiting_moves = _moved_rows(events_to_add, current_events_in_db_row_as_dict,
                                                           sportarr_event_ids, fileless_events_by_external_id,
-                                                          league_files)
+                                                          league_files, events_listing_missing,
+                                                          missing_files_by_event)
         current_events_sportarr += [old_key for old_key, _ in moves + waiting_moves]
 
     # Remove old events from DB
@@ -592,10 +845,13 @@ def sync_events(league_id):
         logging.warning(f'BAZARR Skipping events deletion because Sportarr returned unidentified events for league '
                         f'{league_id}.')
     events_to_delete = _keys_without_moved_events(league_id, current_events_in_db_row_as_dict, events_to_delete,
-                                                  listed_event_ids)
+                                                  listed_event_ids, answers or {}, league_takes or {})
+    # The stream reads these events again after this sync, so this read of them can be stale.
+    held_by_stream = sync_state.stream_held_events(league_id)
+    events_to_delete = [key for key in events_to_delete if key[0] not in held_by_stream]
 
     _write_changes(current_events_in_db_row_as_dict, events_to_delete, events_to_add, events_to_update, moves,
-                   waiting_moves, renumbers)
+                   waiting_moves, renumbers, missing_marks)
 
     league_title = database.execute(
         select(TableSportsLeagues.title)
@@ -641,13 +897,14 @@ def _league_bazarr_takes(league_id: int) -> bool:
 
 
 def _keys_without_moved_events(league_id: int, rows_by_key: dict, keys_to_delete: list,
-                               listed_event_ids: set[int]) -> list:
+                               listed_event_ids: set[int], answers: dict, league_takes: dict) -> list:
     """Drop the keys of events that Sportarr moved to another league that Bazarr holds or adds.
 
     The sync of that league takes the rows over with their subtitles and
     history. A full sync can read this league first, so it must not delete
-    them. Only rows with something to keep are checked, so a large removal
-    reads Sportarr once for each event that had subtitles.
+    them. Only rows with something to keep are checked, with the answers
+    that Sportarr gave before the write. An event without an answer keeps
+    its rows.
     """
     if not keys_to_delete:
         return keys_to_delete
@@ -656,32 +913,47 @@ def _keys_without_moved_events(league_id: int, rows_by_key: dict, keys_to_delete
     event_ids = sorted({key[0] for key in keys_to_delete
                         if rows_by_key[key]['id'] in kept_row_ids and key[0] not in listed_event_ids})
     moved_event_ids = set()
-    league_takes = {}
-    for index, event_id in enumerate(event_ids):
-        try:
-            event = get_event_from_sportarr_api(apikey_sportarr=settings.sportarr.apikey, event_id=event_id)
-            if isinstance(event, dict) and 'leagueId' not in event:
-                # leagueId is optional in the contract. Without it Bazarr cannot
-                # tell where the event went, so its rows stay.
-                moved_event_ids.add(event_id)
-                continue
-            new_league_id = event.get('leagueId') if isinstance(event, dict) else None
-            moved = type(new_league_id) is int and new_league_id != league_id
-            if moved:
-                if new_league_id not in league_takes:
-                    league_takes[new_league_id] = _league_bazarr_takes(new_league_id)
-                moved = league_takes[new_league_id]
-        except RequestException:
-            # Sportarr did not answer. The rows of this event and of the events
-            # not read yet stay until a later sync can tell.
-            logging.debug(f'BAZARR could not read Sportarr event {event_id}, so its rows stay for now.')
-            moved_event_ids.update(event_ids[index:])
-            break
-        if moved:
-            logging.debug(f'BAZARR keeps Sportarr event {event_id}, because Sportarr moved it to league '
-                          f'{new_league_id}. The sync of that league takes it over.')
+    for event_id in event_ids:
+        answer = answers.get(event_id, KEEP)
+        if answer == GONE:
+            continue
+        if answer == KEEP:
             moved_event_ids.add(event_id)
+            continue
+        new_league_id = answer
+        if not league_in_bazarr(new_league_id) and not league_takes.get(new_league_id, False):
+            # Bazarr neither holds that league nor adds it, so the rows go.
+            continue
+        moved_event_ids.add(event_id)
+        if league_in_bazarr(new_league_id):
+            # The sync of that league can be skipped, for example while the
+            # league is unmonitored. The rows move now, so they do not wait
+            # in this league.
+            _move_event_rows([rows_by_key[key]['id'] for key in keys_to_delete if key[0] == event_id],
+                             event_id, new_league_id)
+        else:
+            logging.debug(f'BAZARR keeps Sportarr event {event_id}, because Sportarr moved it to league '
+                          f'{new_league_id}. The sync that adds that league takes it over.')
     return [key for key in keys_to_delete if key[0] not in moved_event_ids]
+
+
+def _move_event_rows(row_ids: list[int], sportarr_event_id: int, league_id: int) -> None:
+    """Move event rows and their subtitles, history and blacklist rows to the league that Sportarr moved them to."""
+    for row_id in row_ids:
+        try:
+            with _wanted_state_transaction() as connection:
+                connection.execute(update(TableSportsEvents)
+                                   .values(sportarrLeagueId=league_id, updated_at_timestamp=datetime.now())
+                                   .where(TableSportsEvents.id == row_id))
+                _move_child_rows(connection, row_id, league_id)
+        except SQLAlchemyError as e:
+            logging.error(f"BAZARR cannot move sports event row {row_id} to league {league_id} because of {e}")
+            continue
+        logging.info(f"BAZARR moved Sportarr event {sportarr_event_id} to league {league_id}, with its subtitles "
+                     f"and history, because Sportarr moved it there.")
+        # The new league can have another profile, as in _update_row.
+        store_subtitles_sports(row_id)
+        event_stream(type='sports-event', action='update', payload=sportarr_event_id)
 
 
 def sync_one_event(event):
@@ -690,6 +962,15 @@ def sync_one_event(event):
     Returns EVENT_NEEDS_LEAGUE_SYNC when only a league sync can apply the
     change safely, for example when the league is new to Bazarr.
     """
+    try:
+        with sync_state.writing():
+            return _sync_one_event(event)
+    except sync_state.WriterBusy:
+        # A league sync covers the event once the rows are free.
+        return EVENT_NEEDS_LEAGUE_SYNC
+
+
+def _sync_one_event(event):
     if not isinstance(event, dict) or type(event.get('id')) is not int or event['id'] <= 0:
         logging.debug('BAZARR received an unidentified event from Sportarr.')
         return EVENT_SKIPPED
@@ -700,6 +981,12 @@ def sync_one_event(event):
     if not league_in_bazarr(league_id):
         return EVENT_NEEDS_LEAGUE_SYNC
     if league_left_unmonitored(league_id):
+        # The league sync can skip this league. Rows of the event in another
+        # league move here now, as in the full sync.
+        _move_event_rows([row_id for row_id, in database.execute(
+            select(TableSportsEvents.id)
+            .where(TableSportsEvents.sportarrEventId == event['id'])
+            .where(TableSportsEvents.sportarrLeagueId != league_id)).all()], event['id'], league_id)
         # Only a league read tells whether Sportarr monitors the league now.
         return EVENT_NEEDS_LEAGUE_SYNC
 
@@ -707,9 +994,12 @@ def sync_one_event(event):
     sync_monitored = settings.sportarr.sync_only_monitored_leagues and settings.sportarr.sync_only_monitored_events
     events_monitored = {key[0]: row['monitored'] for key, row in rows_by_key.items()} if sync_monitored else None
 
-    seen, to_add, to_update, renumbers = _plan_event(event, rows_by_key, _keys_by_event(rows_by_key),
-                                                     events_monitored, sync_monitored)
-    if event.get('files') == [] and any(_media_on_disk(row) for row in rows_by_key.values()):
+    seen, to_add, to_update, renumbers, missing_marks = _plan_event(event, rows_by_key, _keys_by_event(rows_by_key),
+                                                                    events_monitored, sync_monitored)
+    files = event.get('files')
+    lists_no_file_on_disk = isinstance(files, list) and not any(
+        isinstance(file, dict) and not _file_missing(file) for file in files)
+    if lists_no_file_on_disk and any(_media_on_disk(rows_by_key[key]) for key in set(rows_by_key) - set(seen)):
         # The rule for a fileless event checks the files of the whole league.
         return EVENT_NEEDS_LEAGUE_SYNC
 
@@ -723,11 +1013,13 @@ def sync_one_event(event):
         # Sportarr. Only a complete league read can prove that.
         return EVENT_NEEDS_LEAGUE_SYNC
 
-    _write_changes(rows_by_key, list(set(rows_by_key) - set(seen)), to_add, to_update, renumbers=renumbers)
+    _write_changes(rows_by_key, list(set(rows_by_key) - set(seen)), to_add, to_update, renumbers=renumbers,
+                   missing_marks=missing_marks)
     return EVENT_SYNCED
 
 
 def delete_event_rows(sportarr_event_id):
-    """Delete every part of an event that Sportarr no longer has."""
-    rows_by_key = _rows_by_key(TableSportsEvents.sportarrEventId == sportarr_event_id)
-    _delete_rows(rows_by_key, list(rows_by_key))
+    """Delete every part of an event that Sportarr no longer has. Raises WriterBusy when the rows stay held."""
+    with sync_state.writing():
+        rows_by_key = _rows_by_key(TableSportsEvents.sportarrEventId == sportarr_event_id)
+        _delete_rows(rows_by_key, list(rows_by_key))

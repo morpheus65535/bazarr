@@ -5,11 +5,15 @@ These tests run the sync against the real models on SQLite with foreign keys on,
 deleted league or event also takes its subtitles, history and blacklist rows.
 """
 import logging
+import threading
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import JSONDecodeError as RequestsJSONDecodeError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
@@ -855,9 +859,8 @@ def test_full_sync_moves_child_rows_left_in_the_old_league_before_it_deletes_tha
     recalculated = []
     monkeypatch.setattr(sync_events_module, 'list_missing_subtitles_sports', lambda evno: recalculated.append(evno))
     before = counts(sports_db)
-    # League 1 left Sportarr, and the read of league 2 fails.
+    # League 1 left Sportarr.
     monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api', lambda **kwargs: [sportarr_league(2)])
-    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: None)
 
     sync_leagues_module.update_leagues(job_id=1)
 
@@ -983,3 +986,634 @@ def test_repair_moves_child_rows_to_the_league_the_event_is_in_when_it_runs(spor
     sync_events_module.repair_stranded_child_rows()
 
     assert league_ids_of_children(sports_db) == {'subtitles': {3}, 'history': {3}, 'blacklist': {3}}
+
+
+MISSING_SINCE = '2026-11-20T08:30:00Z'
+
+
+def missing(sportarr_event_data, part=0, since=MISSING_SINCE):
+    """Mark one file missing, as Sportarr lists it when Bazarr asks with includeMissing."""
+    for file in sportarr_event_data['files']:
+        if file['partNumber'] == part:
+            file.update(exists=False, missingSince=since)
+    return sportarr_event_data
+
+
+def present(sportarr_event_data):
+    """Give every file the state that a Sportarr with the grace period sends for a file on disk."""
+    for file in sportarr_event_data['files']:
+        # Sportarr leaves missingSince out while the file is on disk.
+        file['exists'] = True
+        file.pop('missingSince', None)
+    return sportarr_event_data
+
+
+def missing_since(session):
+    return dict(session.execute(db.select(db.TableSportsEvents.id, db.TableSportsEvents.missingSince)).all())
+
+
+def sync_through(monkeypatch, sync, events):
+    """Sync the events with a league read, or one by one as the stream does."""
+    if sync == 'league':
+        monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: events)
+        sync_events_module.sync_events(league_id=1)
+    else:
+        for sportarr_event_data in events:
+            sync_events_module.sync_one_event(sportarr_event_data)
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+@pytest.mark.parametrize('since', [MISSING_SINCE, None], ids=['stamped', 'not-stamped-yet'])
+def test_missing_file_keeps_its_row_subtitles_history_and_blacklist(sports_db, monkeypatch, sync, since):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_event(sports_db, 2, 1, 11)
+    before = counts(sports_db)
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+
+    # The share is down, so neither Sportarr nor Bazarr finds the file of event 10.
+    sync_through(monkeypatch, sync, [missing(sportarr_event(10, 1), since=since), present(sportarr_event(11, 1))])
+
+    assert counts(sports_db) == before
+    marks = missing_since(sports_db)
+    assert marks[2] is None
+    if since:
+        assert marks[1] == since
+    else:
+        # An older Sportarr can mark a file missing without a time, until its next disk scan.
+        assert marks[1] is not None
+    assert indexed == []
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_file_that_comes_back_keeps_its_row_and_is_indexed_again(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+    sync_through(monkeypatch, sync, [missing(sportarr_event(10, 1))])
+
+    sync_through(monkeypatch, sync, [present(sportarr_event(10, 1))])
+
+    assert counts(sports_db) == before
+    assert missing_since(sports_db) == {1: None}
+    # The subtitles on disk can have changed while the share was down.
+    assert indexed == [1]
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_file_that_sportarr_finally_drops_loses_its_row_as_before(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_event(sports_db, 2, 1, 11)
+    sync_through(monkeypatch, sync, [missing(sportarr_event(10, 1)), sportarr_event(11, 1)])
+    assert missing_since(sports_db)[1] == MISSING_SINCE
+
+    # The grace period ends, or the file is deleted. Sportarr then lists no file for the event.
+    sync_through(monkeypatch, sync, [fileless([sportarr_event(10, 1)])[0], sportarr_event(11, 1)])
+
+    assert counts(sports_db) == {'leagues': [1], 'events': [2], 'subtitles': 1, 'history': 1, 'blacklist': 1}
+
+
+def test_missing_file_that_bazarr_never_held_adds_no_row(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+
+    sync_through(monkeypatch, 'league', [missing(sportarr_event(10, 1, parts=(1, 2)), part=2)])
+
+    assert part_rows(sports_db) == [(10, 1)]
+    assert list(missing_since(sports_db).values()) == [None]
+
+
+def test_new_file_of_a_part_wins_over_its_missing_file(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sportarr_event_data = missing(sportarr_event(10, 1))
+    sportarr_event_data['files'].append({'id': 999, 'partNumber': 0, 'filePath': '/sports/1/10-0 new.mkv',
+                                         'size': 500 * 1024 * 1024, 'exists': True})
+
+    sync_through(monkeypatch, 'league', [sportarr_event_data])
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.id, db.TableSportsEvents.file_id,
+                                       db.TableSportsEvents.missingSince)).all() == [(1, 999, None)]
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+@pytest.mark.parametrize('exists', [True, None], ids=['exists-true', 'no-exists-field'])
+def test_sportarr_without_the_grace_period_syncs_as_before(sports_db, monkeypatch, sync, exists):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_event(sports_db, 2, 1, 11)
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+    # Sportarr 4.1.12 ignores includeMissing. It leaves a missing file out and sends no missingSince.
+    old_style = sportarr_event(11, 1)
+    if exists is not None:
+        old_style['files'][0]['exists'] = exists
+
+    sync_through(monkeypatch, sync, [fileless([sportarr_event(10, 1)])[0], old_style])
+
+    assert counts(sports_db) == {'leagues': [1], 'events': [2], 'subtitles': 1, 'history': 1, 'blacklist': 1}
+    assert missing_since(sports_db) == {2: None}
+    assert indexed == []
+
+
+def test_league_and_event_reads_ask_for_missing_files(monkeypatch):
+    requested = fake_sportarr(monkeypatch, [{'page': 1, 'totalPages': 1, 'totalRecords': 1, 'records': [{'id': 1}]}])
+    sync_utils.get_events_from_sportarr_api(apikey_sportarr='key', league_id=1)
+    urls = []
+    monkeypatch.setattr(sync_utils.requests, 'get', lambda url, **kwargs: urls.append(url) or SimpleNamespace(
+        status_code=200, json=lambda: {'id': 10}, raise_for_status=lambda: None))
+    sync_utils.get_event_from_sportarr_api(apikey_sportarr='key', event_id=10)
+
+    assert requested[0].get('includeMissing') == ['true']
+    assert parse_qs(urlparse(urls[0]).query).get('includeMissing') == ['true']
+
+
+def test_file_of_an_unmonitored_event_that_comes_back_loses_its_missing_mark(sports_db, monkeypatch):
+    monkeypatch.setattr(sync_events_module.settings.sportarr, 'sync_only_monitored_leagues', True)
+    monkeypatch.setattr(sync_events_module.settings.sportarr, 'sync_only_monitored_events', True)
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sports_db.execute(db.update(db.TableSportsEvents).values(monitored='False'))
+    indexed = []
+    monkeypatch.setattr(sync_events_module, 'store_subtitles_sports', lambda row_id: indexed.append(row_id))
+    sync_through(monkeypatch, 'league', [missing(sportarr_event(10, 1, monitored=False))])
+    assert missing_since(sports_db) == {1: MISSING_SINCE}
+
+    sync_through(monkeypatch, 'league', [present(sportarr_event(10, 1, monitored=False))])
+
+    assert missing_since(sports_db) == {1: None}
+    assert indexed == [1]
+
+
+def test_stream_leaves_an_event_with_only_missing_files_and_a_part_on_disk_to_the_league_sync(sports_db,
+                                                                                              media_on_disk):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10, part_number=1)
+    add_event(sports_db, 2, 1, 10, part_number=2)
+    media_on_disk(sports_db)
+    before = counts(sports_db)
+
+    # Part 1 is missing, and Sportarr no longer lists part 2, whose file is still on disk.
+    result = sync_events_module.sync_one_event(missing(sportarr_event(10, 1, parts=(1,)), part=1))
+
+    assert result == sync_events_module.EVENT_NEEDS_LEAGUE_SYNC
+    assert counts(sports_db) == before
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_parts_that_swap_while_one_file_is_missing_keep_both_rows(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10, part_number=1)
+    add_event(sports_db, 2, 1, 10, part_number=2)
+    before = counts(sports_db)
+    # Sportarr swaps the two parts, and the file of the old part 1 is missing.
+    swapped = sportarr_event(10, 1, parts=(1, 2))
+    swapped['files'][0].update(id=102, filePath='/sports/1/10-2.mkv')
+    swapped['files'][1].update(id=101, filePath='/sports/1/10-1.mkv', exists=False, missingSince=MISSING_SINCE)
+
+    sync_through(monkeypatch, sync, [swapped])
+
+    assert counts(sports_db) == before
+    assert missing_since(sports_db) == {1: MISSING_SINCE, 2: None}
+
+
+@pytest.mark.parametrize('sync', ['league', 'stream'])
+def test_missing_file_of_an_event_that_moved_league_moves_with_its_rows(sports_db, monkeypatch, sync):
+    add_league(sports_db, 1)
+    add_league(sports_db, 2)
+    add_event(sports_db, 1, 1, 10)
+    moved = missing(sportarr_event(10, 2))
+    moved['files'][0]['filePath'] = '/sports/1/10-0.mkv'
+
+    if sync == 'league':
+        monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [moved])
+        sync_events_module.sync_events(league_id=2)
+    else:
+        sync_events_module.sync_one_event(moved)
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.sportarrLeagueId,
+                                       db.TableSportsEvents.missingSince)).all() == [(2, MISSING_SINCE)]
+    assert league_ids_of_children(sports_db) == {'subtitles': {2}, 'history': {2}, 'blacklist': {2}}
+
+
+def test_part_with_an_incomplete_file_on_disk_is_not_marked_missing(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sportarr_event_data = missing(sportarr_event(10, 1))
+    # Sportarr also lists a file for the part, but without its size.
+    sportarr_event_data['files'].append({'id': 999, 'partNumber': 0, 'filePath': '/sports/1/10-0 new.mkv',
+                                         'exists': True})
+
+    sync_through(monkeypatch, 'league', [sportarr_event_data])
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.id, db.TableSportsEvents.file_id,
+                                       db.TableSportsEvents.missingSince)).all() == [(1, 100, None)]
+
+
+@pytest.mark.parametrize('body', [RequestsJSONDecodeError('Expecting value', '<html>', 0), ['a list'], 'text'],
+                         ids=['not-json', 'list', 'text'])
+def test_unusable_event_answer_keeps_the_rows_of_an_event_the_league_lost(sports_db, monkeypatch, body):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+
+    def read_body():
+        if isinstance(body, Exception):
+            raise body
+        return body
+
+    monkeypatch.setattr(sync_utils.requests, 'get', lambda url, **kwargs: SimpleNamespace(
+        status_code=200, raise_for_status=lambda: None, json=read_body))
+    monkeypatch.setattr(sync_utils, 'url_api_sportarr', lambda: 'http://sportarr/api/')
+    monkeypatch.setattr(sync_events_module, 'get_event_from_sportarr_api', sync_utils.get_event_from_sportarr_api)
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+
+    sync_events_module.sync_events(league_id=1)
+
+    assert counts(sports_db) == before
+
+
+def test_full_sync_goes_on_after_one_league_fails_and_deletes_nothing_for_it(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    add_league(sports_db, 2)
+    before = counts(sports_db)
+    synced = []
+
+    def sync_events(league_id):
+        synced.append(league_id)
+        if league_id == 1:
+            raise ValueError('Sportarr sent something Bazarr cannot read')
+        return True
+
+    monkeypatch.setattr(sync_leagues_module, 'sync_events', sync_events)
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api',
+                        lambda **kwargs: [sportarr_league(1), sportarr_league(2), sportarr_league(3)])
+
+    sync_leagues_module.update_leagues(job_id=1)
+
+    assert synced == [1, 2, 3]
+    assert counts(sports_db) == {**before, 'leagues': [1, 2, 3]}
+    # A league that failed leaves the sync incomplete, so a stream debt stays owed.
+    assert sync_state.last_complete_sync_started_at == 0.0
+    assert 'League 1' in sync_state.last_incomplete_sync_reason
+
+
+def test_event_that_moved_to_a_held_league_the_sync_skips_moves_its_rows_at_once(sports_db, monkeypatch):
+    monkeypatch.setattr(sync_leagues_module.settings.sportarr, 'sync_only_monitored_leagues', True)
+    moved_event_setup(sports_db, monkeypatch)
+    sports_db.execute(db.update(db.TableSportsLeagues).where(db.TableSportsLeagues.sportarrLeagueId == 2)
+                      .values(monitored='False'))
+    # League 2 is unmonitored in Sportarr and in Bazarr, so the full sync skips it.
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api',
+                        lambda **kwargs: [sportarr_league(1), {**sportarr_league(2), 'monitored': False}])
+
+    sync_leagues_module.update_leagues(job_id=1)
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.sportarrLeagueId)).scalars().all() == [2]
+    assert league_ids_of_children(sports_db) == {'subtitles': {2}, 'history': {2}, 'blacklist': {2}}
+
+
+@pytest.mark.parametrize('step', ['read', 'move'])
+def test_database_error_in_the_repair_does_not_stop_the_full_sync(sports_db, monkeypatch, caplog, step):
+    moved_event_setup(sports_db, monkeypatch)
+    # Child rows wait in league 1 while the event row is in league 2.
+    sports_db.execute(db.update(db.TableSportsEvents).values(sportarrLeagueId=2))
+    locked = OperationalError('UPDATE', {}, Exception('database is locked'))
+
+    def fail(*args):
+        raise locked
+
+    monkeypatch.setattr(sync_events_module, '_stranded_child_rows' if step == 'read' else '_move_child_rows', fail)
+    synced = []
+    monkeypatch.setattr(sync_leagues_module, 'sync_events', lambda league_id: synced.append(league_id) or True)
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api',
+                        lambda **kwargs: [sportarr_league(1), sportarr_league(2)])
+
+    with caplog.at_level(logging.ERROR):
+        sync_leagues_module.update_leagues(job_id=1)
+
+    assert synced == [1, 2]
+    assert 'database is locked' in caplog.text
+
+
+@pytest.fixture
+def held_writer(monkeypatch):
+    """Hold the sports rows in another thread, as the other writer does, until the test ends."""
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        with sync_state.writing():
+            holding.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert holding.wait(5)
+    monkeypatch.setattr(sync_state, 'WRITE_WAIT', 0.2)
+    try:
+        yield release
+    finally:
+        release.set()
+        thread.join(5)
+        assert not thread.is_alive()
+
+
+def test_league_sync_writes_nothing_while_the_other_writer_holds_the_rows(sports_db, monkeypatch, held_writer):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+
+    with pytest.raises(sync_state.WriterBusy):
+        sync_events_module.sync_events(league_id=1)
+    assert counts(sports_db) == before
+
+
+def test_stream_event_sync_hands_the_event_to_a_league_sync_while_the_rows_are_held(sports_db, held_writer):
+    add_league(sports_db, 1)
+
+    result = sync_events_module.sync_one_event(sportarr_event(10, 1))
+
+    assert result == sync_events_module.EVENT_NEEDS_LEAGUE_SYNC
+    assert part_rows(sports_db) == []
+
+
+def test_stream_event_sync_waits_for_the_other_writer_then_writes(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    holding = threading.Event()
+
+    def hold_briefly():
+        with sync_state.writing():
+            holding.set()
+            time.sleep(0.6)
+
+    thread = threading.Thread(target=hold_briefly, daemon=True)
+    thread.start()
+    assert holding.wait(5)
+    started = time.monotonic()
+
+    result = sync_events_module.sync_one_event(sportarr_event(10, 1))
+
+    thread.join(5)
+    assert not thread.is_alive()
+    assert result == sync_events_module.EVENT_SYNCED
+    assert time.monotonic() - started >= 0.3
+    assert part_rows(sports_db) == [(10, 0)]
+
+
+@pytest.mark.parametrize('error', [OperationalError('UPDATE', {}, Exception('database is locked')),
+                                   IntegrityError('UPDATE', {}, Exception('UNIQUE constraint failed'))],
+                         ids=['locked', 'integrity'])
+def test_full_sync_removes_no_league_while_a_league_failed(sports_db, monkeypatch, error):
+    seed_readded_league(sports_db)
+    before = counts(sports_db)
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api',
+                        lambda **kwargs: [sportarr_league(7, path='/sports/1', external_id='lg-4387')])
+
+    def locked(*args, **kwargs):
+        raise error
+
+    # The move of league 1 to its new id fails, so league 1 is not in the list that the sync keeps.
+    monkeypatch.setattr(sync_leagues_module, '_move_league', locked)
+
+    sync_leagues_module.update_leagues(job_id=1)
+
+    assert counts(sports_db) == before
+
+
+def test_full_sync_removes_no_league_while_a_league_was_not_read(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    # League 1 left Sportarr. Its event can have moved to league 2, whose events were not read.
+    monkeypatch.setattr(sync_leagues_module, 'sync_events', lambda league_id: False)
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api', lambda **kwargs: [sportarr_league(2)])
+
+    sync_leagues_module.update_leagues(job_id=1)
+
+    assert counts(sports_db) == {**before, 'leagues': [1, 2]}
+
+
+def test_full_sync_reports_a_league_the_stream_held_as_busy(sports_db, monkeypatch, caplog):
+    add_league(sports_db, 1)
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+
+    def held(*args):
+        raise sync_state.WriterBusy()
+
+    monkeypatch.setattr(sync_events_module, '_write_league_events', held)
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api', lambda **kwargs: [sportarr_league(1)])
+
+    with caplog.at_level(logging.INFO):
+        sync_leagues_module.update_leagues(job_id=1)
+
+    assert sync_state.last_incomplete_sync_reason == 'Bazarr could not sync League 1.'
+    assert 'held the rows' in caplog.text
+
+
+def test_failed_league_move_of_a_missing_file_leaves_the_rows_and_goes_on(sports_db, monkeypatch, caplog):
+    add_league(sports_db, 1)
+    add_league(sports_db, 2)
+    add_event(sports_db, 1, 1, 10)
+    moved = missing(sportarr_event(10, 2))
+    moved['files'][0]['filePath'] = '/sports/1/10-0.mkv'
+
+    def locked(*args):
+        raise OperationalError('UPDATE', {}, Exception('database is locked'))
+
+    monkeypatch.setattr(sync_events_module, '_move_child_rows', locked)
+
+    with caplog.at_level(logging.ERROR):
+        sync_events_module.sync_one_event(moved)
+
+    assert sports_db.execute(db.select(db.TableSportsEvents.sportarrLeagueId,
+                                       db.TableSportsEvents.missingSince)).all() == [(1, None)]
+    assert 'database is locked' in caplog.text
+
+
+def test_readded_event_that_lists_only_a_missing_file_takes_over_the_old_row(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10, external_id='ev-100')
+    before = counts(sports_db)
+    # Sportarr added the event again as event 70, and its file is missing while the share is down.
+    readded = missing(sportarr_event(70, 1, external_id='ev-100'))
+    readded['files'][0]['filePath'] = '/sports/1/10-0.mkv'
+
+    sync_through(monkeypatch, 'league', [readded])
+
+    assert counts(sports_db) == before
+    assert part_rows(sports_db) == [(70, 0)]
+
+
+def test_readded_part_that_lists_a_missing_file_takes_over_its_old_row(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10, part_number=1, external_id='ev-100')
+    add_event(sports_db, 2, 1, 10, part_number=2, external_id='ev-100')
+    before = counts(sports_db)
+    # Sportarr added the card again as event 70. Part 1 is on disk, and the file of part 2 is missing.
+    readded = missing(sportarr_event(70, 1, parts=(1, 2), external_id='ev-100'), part=2)
+    readded['files'][1]['filePath'] = '/sports/1/10-2.mkv'
+
+    sync_through(monkeypatch, 'league', [readded])
+
+    assert counts(sports_db) == before
+    assert part_rows(sports_db) == [(70, 1), (70, 2)]
+
+
+def test_league_sync_marks_its_league_as_syncing_from_the_start_of_its_read(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    during_read = []
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api',
+                        lambda **kwargs: during_read.append(sync_state.league_syncing(1)) or [])
+
+    sync_events_module.sync_events(league_id=1)
+
+    assert during_read == [True]
+    assert sync_state.league_syncing(1) is False
+
+
+def test_stream_move_into_a_held_league_the_sync_skips_moves_the_rows_at_once(sports_db, monkeypatch):
+    monkeypatch.setattr(sync_leagues_module.settings.sportarr, 'sync_only_monitored_leagues', True)
+    add_league(sports_db, 1)
+    add_league(sports_db, 2)
+    sports_db.execute(db.update(db.TableSportsLeagues).where(db.TableSportsLeagues.sportarrLeagueId == 2)
+                      .values(monitored='False'))
+    add_event(sports_db, 1, 1, 10)
+    moved = sportarr_event(10, 2)
+    moved['files'][0]['filePath'] = '/sports/1/10-0.mkv'
+
+    result = sync_events_module.sync_one_event(moved)
+
+    # A league read still decides whether Sportarr monitors league 2 now.
+    assert result == sync_events_module.EVENT_NEEDS_LEAGUE_SYNC
+    assert sports_db.execute(db.select(db.TableSportsEvents.sportarrLeagueId)).scalars().all() == [2]
+    assert league_ids_of_children(sports_db) == {'subtitles': {2}, 'history': {2}, 'blacklist': {2}}
+
+
+def test_full_sync_removes_no_league_while_the_repair_fails(sports_db, monkeypatch):
+    moved_event_setup(sports_db, monkeypatch)
+    # A job wrote history under league 1 after the event moved to league 2.
+    sports_db.execute(db.update(db.TableSportsEvents).values(sportarrLeagueId=2))
+    before = counts(sports_db)
+
+    def locked(*args):
+        raise OperationalError('UPDATE', {}, Exception('database is locked'))
+
+    monkeypatch.setattr(sync_events_module, '_move_child_rows', locked)
+    # League 1 left Sportarr.
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api', lambda **kwargs: [sportarr_league(2)])
+
+    sync_leagues_module.update_leagues(job_id=1)
+
+    assert counts(sports_db) == before
+    assert sync_state.last_incomplete_sync_reason is not None
+
+
+def test_league_sync_asks_sportarr_nothing_while_it_holds_the_rows(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+    writing_now = []
+    write_league_events = sync_events_module._write_league_events
+
+    def write(*args, **kwargs):
+        writing_now.append(True)
+        try:
+            return write_league_events(*args, **kwargs)
+        finally:
+            writing_now.pop()
+
+    reads_while_writing = []
+    monkeypatch.setattr(sync_events_module, '_write_league_events', write)
+    monkeypatch.setattr(sync_events_module, 'get_event_from_sportarr_api',
+                        lambda **kwargs: reads_while_writing.append(bool(writing_now)))
+
+    sync_events_module.sync_events(league_id=1)
+
+    assert reads_while_writing == [False]
+
+
+def test_event_that_sportarr_says_is_still_in_the_league_that_left_it_out_keeps_its_rows(sports_db, monkeypatch,
+                                                                                       caplog):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+    # The league read leaves event 10 out, but the event read says it is still in league 1.
+    monkeypatch.setattr(sync_events_module, 'get_event_from_sportarr_api', lambda **kwargs: sportarr_event(10, 1))
+
+    with caplog.at_level(logging.INFO):
+        sync_events_module.sync_events(league_id=1)
+
+    assert counts(sports_db) == before
+    assert 'still puts them in league 1' in caplog.text
+
+
+def test_failed_repair_blocks_only_the_removal_of_a_league_that_holds_stranded_rows(sports_db, monkeypatch):
+    moved_event_setup(sports_db, monkeypatch)
+    sports_db.execute(db.update(db.TableSportsEvents).values(sportarrLeagueId=2))
+    add_league(sports_db, 3)
+
+    def locked(*args):
+        raise OperationalError('UPDATE', {}, Exception('database is locked'))
+
+    monkeypatch.setattr(sync_events_module, '_move_child_rows', locked)
+    # Leagues 1 and 3 left Sportarr. Only league 1 holds child rows of a moved event.
+    monkeypatch.setattr(sync_leagues_module, 'get_leagues_from_sportarr_api', lambda **kwargs: [sportarr_league(2)])
+
+    sync_leagues_module.update_leagues(job_id=1)
+
+    assert counts(sports_db)['leagues'] == [1, 2]
+
+
+def test_history_and_blacklist_follow_the_league_of_the_event_row(sports_db, monkeypatch):
+    from sportarr import blacklist, history
+
+    for module in (history, blacklist):
+        monkeypatch.setattr(module, 'database', sports_db)
+        monkeypatch.setattr(module, 'event_stream', lambda **kwargs: None)
+    add_league(sports_db, 1)
+    add_league(sports_db, 2)
+    add_event(sports_db, 1, 1, 10)
+    # The event moved to league 2 after a job read league 1.
+    sports_db.execute(db.update(db.TableSportsEvents).values(sportarrLeagueId=2))
+    result = SimpleNamespace(message='Upgraded', path='/sports/1/10-0.mkv', language_code='en', provider='p',
+                             score=90, subs_id='s', subs_path='/sports/1/10-0.en.srt', matched=None, not_matched=None)
+
+    history.history_log_sports(1, 1, 1, result)
+    blacklist.blacklist_log_sports(1, 1, 'p', 'new', 'en')
+
+    assert set(sports_db.execute(db.select(db.TableHistorySports.sportarrLeagueId)
+                                 .where(db.TableHistorySports.description == 'Upgraded')).scalars()) == {2}
+    assert set(sports_db.execute(db.select(db.TableBlacklistSports.sportarr_league_id)
+                                 .where(db.TableBlacklistSports.subs_id == 'new')).scalars()) == {2}
+
+
+def test_league_sync_keeps_an_event_whose_change_the_stream_holds(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    monkeypatch.setattr(sync_state, '_held_by_stream', {1: {10}})
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+
+    sync_events_module.sync_events(league_id=1)
+
+    # The stream reads event 10 again after this sync, so the read here can be stale.
+    assert counts(sports_db) == before
+
+
+def test_event_with_a_null_league_keeps_its_rows(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    before = counts(sports_db)
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api', lambda **kwargs: [])
+    monkeypatch.setattr(sync_events_module, 'get_event_from_sportarr_api',
+                        lambda **kwargs: {**sportarr_event(10, 1), 'leagueId': None})
+
+    sync_events_module.sync_events(league_id=1)
+
+    assert counts(sports_db) == before

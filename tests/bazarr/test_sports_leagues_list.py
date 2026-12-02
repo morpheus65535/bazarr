@@ -99,12 +99,19 @@ def test_single_league_sync_calls_league_sync_once(monkeypatch):
 
     calls = []
     monkeypatch.setattr(module, 'update_one_league',
-                        lambda league_id, action: calls.append(('league', league_id, action)))
+                        lambda league_id, action, **kwargs: calls.append(('league', league_id, action, kwargs)))
+    monkeypatch.setattr(module, 'league_in_bazarr', lambda league_id: True)
+    monkeypatch.setattr(module, 'read_league_events', lambda league_id: ([], {}, {}))
+    monkeypatch.setattr(module, 'get_tags', lambda: [])
+    monkeypatch.setattr(module, 'write_league_events', lambda league_id, read: calls.append(('events', league_id)))
+    monkeypatch.setattr(module, 'get_leagues_from_sportarr_api', lambda **kwargs: [{'id': 12}])
     monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api',
                         lambda **kwargs: calls.append(('events', kwargs['league_id'])))
     monkeypatch.setattr(module.SportsLeagues, 'patch_request_parser',
                         SimpleNamespace(parse_args=lambda: {'leagueid': 12, 'action': 'sync'}))
 
     assert module.SportsLeagues.patch.__wrapped__(module.SportsLeagues()) == ('', 204)
-    # The league sync also syncs the events, so the route does not call it a second time.
-    assert calls == [('league', 12, 'updated')]
+    # The league row is written without its own event sync, so the events are synced once.
+    assert calls == [('league', 12, 'updated', {'sync_events_after_update': False, 'league_data': [{'id': 12}],
+                                                'tagsDict': []}),
+                     ('events', 12)]

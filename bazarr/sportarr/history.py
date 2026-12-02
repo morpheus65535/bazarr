@@ -2,9 +2,10 @@
 
 from datetime import datetime
 
+from sqlalchemy import func, select
 from subliminal_patch.score import MAX_SCORES
 
-from app.database import TableHistorySports, database, insert
+from app.database import TableHistorySports, TableSportsEvents, database, insert
 from app.event_handler import event_stream
 
 
@@ -24,7 +25,12 @@ def history_log_sports(action, sportarr_league_id, sports_event_id, result, fake
         insert(TableHistorySports)
         .values(
             action=action,
-            sportarrLeagueId=sportarr_league_id,
+            # A job reads the league before it writes. The event can move to
+            # another league meanwhile, so the event row gives the league.
+            sportarrLeagueId=func.coalesce(
+                select(TableSportsEvents.sportarrLeagueId)
+                .where(TableSportsEvents.id == sports_event_id).scalar_subquery(),
+                sportarr_league_id),
             sportsEventId=sports_event_id,
             timestamp=datetime.now(),
             description=description,

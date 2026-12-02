@@ -35,17 +35,29 @@ def get_event_from_sportarr_api(apikey_sportarr, event_id):
     """Read a single event.
 
     Returns None when Sportarr says the event does not exist. Raises
-    requests.RequestException when Sportarr cannot answer, so the caller can
-    retry the change later instead of losing it.
+    requests.RequestException when Sportarr cannot answer, or answers with
+    no event object, so the caller can retry the change later instead of
+    losing it.
     """
-    url_sportarr_api_event = f"{url_api_sportarr()}events/{event_id}?apikey={apikey_sportarr}"
+    # includeMissing lists the files that Sportarr marks missing too, so a
+    # file on a share that is down keeps its row. Older Sportarr ignores it.
+    url_sportarr_api_event = f"{url_api_sportarr()}events/{event_id}?includeMissing=true&apikey={apikey_sportarr}"
 
     r = requests.get(url_sportarr_api_event, timeout=int(settings.sportarr.http_timeout), verify=False,
                      headers=HEADERS)
     if r.status_code == 404:
         return None
     r.raise_for_status()
-    return r.json()
+    try:
+        event = r.json()
+    except ValueError:
+        event = None
+    if not isinstance(event, dict):
+        # A body that holds no event, for example a proxy page, says nothing
+        # about the event. The caller handles it as an answer that failed.
+        raise requests.exceptions.InvalidJSONError(f'Sportarr sent no event object for event {event_id}.',
+                                                   response=r)
+    return event
 
 
 def get_league_from_sportarr_api(apikey_sportarr, league_id):
@@ -79,8 +91,10 @@ def get_events_from_sportarr_api(apikey_sportarr, league_id):
     while True:
         # showAll bypasses the league monitoring filters. Without it, an event
         # that a filter hides is missing from the list and looks removed.
+        # includeMissing does the same for a file that Sportarr marks missing.
         url_sportarr_api_events = (f"{url_api_sportarr()}leagues/{league_id}/events?"
-                                   f"page={page}&pageSize=1000&showAll=true&apikey={apikey_sportarr}")
+                                   f"page={page}&pageSize=1000&showAll=true&includeMissing=true"
+                                   f"&apikey={apikey_sportarr}")
 
         try:
             r = requests.get(url_sportarr_api_events, timeout=int(settings.sportarr.http_timeout), verify=False,

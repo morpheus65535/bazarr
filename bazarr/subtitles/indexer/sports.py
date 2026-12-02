@@ -5,7 +5,7 @@ import os
 import logging
 
 from subliminal_patch import core, search_external_subtitles
-from sqlalchemy import not_, tuple_
+from sqlalchemy import func, not_, tuple_
 
 from languages.custom_lang import CustomLanguage
 from app.database import get_profiles_list, get_profile_cutoff, TableSportsEvents, TableSportsLeagues, \
@@ -31,12 +31,19 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
         select(TableSportsEvents.sportarrLeagueId,
                TableSportsEvents.path,
                TableSportsEvents.file_id,
-               TableSportsEvents.file_size)
+               TableSportsEvents.file_size,
+               TableSportsEvents.missingSince)
         .where(TableSportsEvents.id == sports_event_id)
     ).first()
 
     if not item:
         logging.warning(f"BAZARR could not find sports event with ID {sports_event_id} in the database.")
+        return
+    elif item.missingSince:
+        # The subtitles of a missing file stay as they are. The sync indexes
+        # the file again when it comes back.
+        logging.debug(f"BAZARR skipped subtitles indexing for sports event {sports_event_id}, because Sportarr "
+                      f"marked its file missing.")
         return
     else:
         original_path = item.path
@@ -45,6 +52,11 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
     logging.debug(f'BAZARR started subtitles indexing for this file: {mapped_path}')
     embedded_subtitles = []
     external_subtitles = []
+    # Reading the file takes time, and the event can move to another league
+    # meanwhile. The event row gives the league when the rows are written.
+    league_of_event = func.coalesce(select(TableSportsEvents.sportarrLeagueId)
+                                    .where(TableSportsEvents.id == sports_event_id).scalar_subquery(),
+                                    item.sportarrLeagueId)
 
     if os.path.exists(mapped_path):
         if settings.general.use_embedded_subs:
@@ -67,7 +79,7 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
                             lang = alpha2_from_alpha3(subtitle_language)
                             logging.debug(f"BAZARR embedded subtitles detected: {lang}"
                                           f"{':forced' if subtitle_forced else ''}{':hi' if subtitle_hi else ''}")
-                            embedded_subtitles.append({'sportarrLeagueId': item.sportarrLeagueId,
+                            embedded_subtitles.append({'sportarrLeagueId': league_of_event,
                                                        'sportsEventId': sports_event_id,
                                                        'language': lang,
                                                        'forced': subtitle_forced,
@@ -174,7 +186,7 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
                 custom = CustomLanguage.found_external(subtitle, subtitle_path)
                 if custom is not None:
                     logging.debug(f"BAZARR external subtitles detected: {custom}")
-                    external_subtitles.append({'sportarrLeagueId': item.sportarrLeagueId,
+                    external_subtitles.append({'sportarrLeagueId': league_of_event,
                                                'sportsEventId': sports_event_id,
                                                'language': custom.split(':')[0],
                                                'forced': custom.endswith(':forced'),
@@ -186,7 +198,7 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
                     logging.debug(f"BAZARR external subtitles detected: {language}"
                                   f"{':forced' if language.forced else ''}"
                                   f"{':hi' if language.hi else ''}")
-                    external_subtitles.append({'sportarrLeagueId': item.sportarrLeagueId,
+                    external_subtitles.append({'sportarrLeagueId': league_of_event,
                                                'sportsEventId': sports_event_id,
                                                'language': language.basename,
                                                'forced': language.forced,
@@ -210,7 +222,8 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
         logging.debug("BAZARR this file doesn't seems to exist or isn't accessible.")
         return
 
-    logging.debug(f"BAZARR has stored those languages to DB: {embedded_subtitles + external_subtitles}")
+    logging.debug(f"BAZARR has stored those languages to DB: "
+                  f"{[(x['language'], x['forced'], x['hi']) for x in embedded_subtitles + external_subtitles]}")
 
     list_missing_subtitles_sports(evno=sports_event_id)
 
