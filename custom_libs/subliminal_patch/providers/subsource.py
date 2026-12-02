@@ -333,9 +333,12 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
                 is_forced = self._is_forced(item)
                 is_hi = self._is_hi(item)
 
-                # keep the item if any requested variant of its language accepts it
+                # keep the item if any requested variant of its language accepts it: a forced item needs a forced
+                # variant and a non-forced item needs a non-forced one, and a non-HI item needs a non-HI variant
                 accepted = any(
-                    not (is_forced and not variant.forced) and not (not is_hi and variant.hi)
+                    not (is_forced and not variant.forced)
+                    and not (variant.forced and not is_forced)
+                    and not (not is_hi and variant.hi)
                     for variant in requested.get(base, [])
                 )
                 if not accepted:
