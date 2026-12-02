@@ -55,6 +55,14 @@ export const URLTestButton: FunctionComponent<{
   );
 };
 
+const parseUrl = (value: string): URL | null => {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+};
+
 export const ProviderTestButton: FunctionComponent<{
   category: string;
   settingKey?: string;
@@ -72,10 +80,8 @@ export const ProviderTestButton: FunctionComponent<{
     if (testUrl) {
       // Keep the scheme and any path (e.g. a reverse-proxy subpath or a
       // per-user URL) so the test calls the same base URL the provider uses.
-      let parsed: URL;
-      try {
-        parsed = new URL(testUrl);
-      } catch {
+      const parsed = parseUrl(testUrl);
+      if (!parsed) {
         setVar("danger");
         setTitle("Invalid URL, include the scheme (http or https)");
         return;

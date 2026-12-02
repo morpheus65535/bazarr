@@ -18,11 +18,12 @@ import { antiCaptchaOption } from "./options";
 
 // Must render inside Layout, since the settings hooks need the form context it provides.
 const FlareSolverrProviderSelector: FunctionComponent = () => {
-  const enabledProviders =
-    useSettingValue<string[]>("settings-general-enabled_providers") ?? [];
+  const enabledProviders = useSettingValue<string[]>(
+    "settings-general-enabled_providers",
+  );
   const options = useMemo(
     () =>
-      enabledProviders.map((key) => ({
+      (enabledProviders ?? []).map((key) => ({
         value: key,
         label:
           ProviderList.find((provider) => provider.key === key)?.name ?? key,
