@@ -90,6 +90,7 @@ At the request of some users, here is a way to show appreciation for the efforts
 - SubClub.eu
 - SubDL
 - subf2m.co
+- SubHD
 - Subs.sab.bz
 - Subsarr (self-hosted, requires [slimcdk/subsarr](https://github.com/slimcdk/subsarr))
 - Subsource.net
