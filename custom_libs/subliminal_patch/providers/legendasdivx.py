@@ -142,6 +142,9 @@ class LegendasdivxProvider(Provider):
         'Referer': 'https://www.legendasdivx.pt'
     }
     loginpage = site + '/forum/ucp.php?mode=login'
+    # phpBB stores the logged-in user id in a "<cookie_name>_u" cookie; it stays at the anonymous id when the login
+    # is rejected. The cookie_name prefix is set per board, so match it generically.
+    anonymous_user_id = '1'
     searchurl = site + '/modules.php?name=Downloads&file=jz&d_op={d_op}&op={op}&query={query}&temporada={season}&episodio={episode}&imdb={imdbid}'
     download_link = site + '/modules.php{link}'
 
@@ -192,21 +195,27 @@ class LegendasdivxProvider(Provider):
             data['password'] = self.password
             res = self.session.post(self.loginpage, data)
             res.raise_for_status()
-            # make sure we're logged in
-            logger.debug('Legendasdivx.pt :: Logged in successfully: PHPSESSID: %s',
-                         self.session.cookies.get_dict()['PHPSESSID'])
+            # make sure we're logged in. The board no longer issues a PHPSESSID cookie, so check the phpBB user id.
+            user_id = next((v for k, v in self.session.cookies.get_dict().items()
+                            if k.startswith("phpbb") and k.endswith("_u") and v and v != self.anonymous_user_id),
+                           None)
+            if not user_id:
+                logger.error("Legendasdivx.pt :: Login rejected, check your credentials")
+                raise AuthenticationError("Legendasdivx.pt :: Login rejected, check your credentials")
+            logger.debug('Legendasdivx.pt :: Logged in successfully as user id: %s', user_id)
             cj = self.session.cookies.copy()
-            store_cks = ("PHPSESSID", "phpbb3_2z8zs_sid", "phpbb3_2z8zs_k", "phpbb3_2z8zs_u", "lang")
             for cn in iter(self.session.cookies.keys()):
-                if cn not in store_cks:
+                if cn != "PHPSESSID" and cn != "lang" and not cn.startswith("phpbb"):
                     del cj[cn]
             # store session cookies on cache
             logger.debug("Legendasdivx.pt :: Storing legendasdivx session cookies: %r", cj)
             region.set("legendasdivx_cookies2", cj)
 
-        except KeyError:
-            logger.error("Legendasdivx.pt :: Couldn't get session ID, check your credentials")
-            raise AuthenticationError("Legendasdivx.pt :: Couldn't get session ID, check your credentials")
+        except KeyError as e:
+            logger.error("Legendasdivx.pt :: Unexpected missing key during login: %r", e)
+            raise ServiceUnavailable("Legendasdivx.pt :: Unexpected missing key during login: %r" % e)
+        except AuthenticationError:
+            raise
         except HTTPError as e:
             if "bloqueado" in res.text.lower():
                 logger.error("LegendasDivx.pt :: Your IP is blocked on this server.")
