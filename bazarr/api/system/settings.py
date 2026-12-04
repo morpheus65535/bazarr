@@ -10,6 +10,7 @@ from api.utils import None_Keys
 from app.database import TableLanguagesProfiles, TableSettingsLanguages, TableSettingsNotifier, \
     update_profile_id_list, database, insert, update, delete, select, PROFILE_TYPE_BASIC, PROFILE_TYPE_ENHANCED
 from app.event_handler import event_stream
+from app.host_check import lockout_message
 from app.config import settings, save_settings, get_settings
 from app.scheduler import scheduler
 from subtitles.indexer.series import list_missing_subtitles
@@ -127,6 +128,13 @@ class SystemSettings(Resource):
             error = validate_languages_profiles(profiles_to_save)
             if error:
                 return error, 400
+
+        if 'settings-general-allowed_hosts' in request.form:
+            lockout = lockout_message(request.form.getlist('settings-general-allowed_hosts'),
+                                      request.form.get('settings-general-ip', settings.general.ip),
+                                      request.headers.get('Host'))
+            if lockout:
+                return lockout, 400
 
         enabled_languages = request.form.getlist('languages-enabled')
         if len(enabled_languages) != 0:

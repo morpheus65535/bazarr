@@ -83,6 +83,7 @@ def oidc_app(monkeypatch):
     auth.update({'type': 'oidc', 'apikey': 'test-api-key', 'oidc_issuer': ISSUER,
                  'oidc_client_id': 'bazarr', 'oidc_redirect_uri': CALLBACK,
                  'oidc_allowed_subjects': ['allowed-subject'], 'oidc_client_secret_file': ''})
+    monkeypatch.setattr(config.settings.general, 'allowed_hosts', ['bazarr.example.test'])
     monkeypatch.setattr(config, 'base_url', '/bazarr')
     monkeypatch.setattr(ui, 'base_url', '/bazarr')
     monkeypatch.setattr(app_module, 'base_url', '/bazarr')

@@ -47,6 +47,7 @@ declare namespace Settings {
     ignore_vobsub_subs: boolean;
     instance_name: string;
     ip: string;
+    allowed_hosts: string[];
     language_equals: string[];
     multithreading: boolean;
     minimum_score: number;

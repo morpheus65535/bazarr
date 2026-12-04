@@ -5,6 +5,7 @@ from typing import TypedDict
 from sqlalchemy import func
 
 from app.config import settings
+from app.host_check import effective_allowed_hosts
 from app.database import (TableShowsRootfolder, TableMoviesRootfolder, TableLanguagesProfiles, database, select,
                           TableShows, TableMovies, parse_profile_items)
 from app.event_handler import event_stream
@@ -74,6 +75,8 @@ def get_health_issues() -> list[HealthIssue]:
     - Every languages profile that has a cutoff defined is inspected for
       duplicate language IDs among its items; profiles without a cutoff are
       ignored.
+    - When ``general.allowed_hosts`` is empty, or contains ``*``, Bazarr answers any host name and is open to
+      DNS rebinding attacks, so an issue is reported.
     - The existence of at least one languages profile is verified. If none
       exists, an issue is reported. If profiles exist but no series or
       movies are assigned to one, and the corresponding default profile
@@ -146,5 +149,11 @@ def get_health_issues() -> list[HealthIssue]:
         health_issues.append({'object': 'No assigned languages profile',
                               'issue': 'Although you have created at least one languages profile, you must assign it '
                                        'to your content.'})
+
+    if not effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip):
+        health_issues.append({'object': 'Host name checking disabled',
+                              'issue': 'general.allowed_hosts is empty, so Bazarr answers requests for any host '
+                                       'name, which leaves it open to DNS rebinding attacks. Add the host names '
+                                       'you use for Bazarr under Settings > Application > General > Allowed hosts.'})
 
     return health_issues

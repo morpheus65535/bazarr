@@ -1,4 +1,6 @@
-from subliminal_patch.core import Movie, SZProviderPool
+from urllib.parse import parse_qs, urlparse
+
+from subliminal_patch.core import Episode, Movie, SZProviderPool
 from subliminal_patch.core_persistent import download_best_subtitles
 from subliminal_patch.providers.assrt import AssrtProvider
 from subliminal_patch.score import MAX_SCORES
@@ -293,5 +295,104 @@ def test_current_schema_unresolvable_fileid_is_not_downloaded(mocker, requests_m
         assert selected_by_video[video] == []
         assert len(requests_mock.request_history) == 2
         assert requests_mock.request_history[1].qs["id"] == ["999001"]
+    finally:
+        provider.terminate()
+
+
+def _search_queries(requests_mock) -> list[str]:
+    """Return the ``q`` parameter of every /sub/search request, in order."""
+    return [
+        parse_qs(urlparse(req.url).query)["q"][0]
+        for req in requests_mock.request_history
+        if req.path_url.startswith("/v1/sub/search")
+    ]
+
+
+def test_episode_falls_back_to_alternative_series(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    requests_mock.get(
+        f"{ASSRT_BASE_URL}/sub/search",
+        [
+            {"json": {"status": 0, "sub": {"subs": {}}}},
+            {"json": {"status": 0, "sub": {"subs": {}}}},
+            {"json": {"status": 0, "sub": {"subs": [
+                {"fileid": 1, "sub_name": "x", "m_langn": ["langchs"]}]}}},
+        ],
+    )
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Episode(
+        "The.Eminence.in.Shadow.S02E09.mkv",
+        "The Eminence in Shadow",
+        2,
+        9,
+        alternative_series=["Kage no Jitsuryokusha ni Naritakute!", "Other Alt Title"],
+    )
+    try:
+        subtitles = provider.query({Language("zho", "CN")}, video)
+        assert _search_queries(requests_mock) == [
+            "The Eminence in Shadow S02E09",
+            "Kage no Jitsuryokusha ni Naritakute! S02E09",
+            "Other Alt Title S02E09",
+        ]
+        assert len(subtitles) == 1
+    finally:
+        provider.terminate()
+
+
+def test_episode_stops_at_first_alternative_with_results(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    requests_mock.get(
+        f"{ASSRT_BASE_URL}/sub/search",
+        [
+            {"json": {"status": 0, "sub": {"subs": {}}}},
+            {"json": {"status": 0, "sub": {"subs": [
+                {"fileid": 1, "sub_name": "x", "m_langn": ["langchs"]}]}}},
+            {"json": {"status": 0, "sub": {"subs": {}}}},
+        ],
+    )
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Episode(
+        "The.Eminence.in.Shadow.S02E09.mkv",
+        "The Eminence in Shadow",
+        2,
+        9,
+        alternative_series=["Kage no Jitsuryokusha ni Naritakute!", "Other Alt Title"],
+    )
+    try:
+        provider.query({Language("zho", "CN")}, video)
+        assert _search_queries(requests_mock) == [
+            "The Eminence in Shadow S02E09",
+            "Kage no Jitsuryokusha ni Naritakute! S02E09",
+        ]
+    finally:
+        provider.terminate()
+
+
+def test_movie_falls_back_to_alternative_titles(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    requests_mock.get(
+        f"{ASSRT_BASE_URL}/sub/search",
+        [
+            {"json": {"status": 0, "sub": {"subs": {}}}},
+            {"json": {"status": 0, "sub": {"subs": [
+                {"fileid": 1, "sub_name": "x", "m_langn": ["langchs"]}]}}},
+        ],
+    )
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Movie(
+        "Backrooms.2026.1080p.WEB-DL.mkv",
+        "Backrooms",
+        year=2026,
+        alternative_titles=["Hou Shi", "Backrooms"],
+    )
+    try:
+        provider.query({Language("zho", "CN")}, video)
+        assert _search_queries(requests_mock) == [
+            "Backrooms 2026",
+            "Hou Shi 2026",
+        ]
     finally:
         provider.terminate()
