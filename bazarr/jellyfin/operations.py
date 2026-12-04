@@ -108,6 +108,12 @@ def _find_item(client: JellyfinClient, is_movie: bool, library_ids: list,
             logger.debug(f"Error searching library {library_id}: {e}")
             continue
 
+    if year:
+        # Jellyfin's production year can differ from the year Bazarr knows: retry without the filter.
+        logger.debug(f"No match with year {year}, searching again without the year filter")
+        return _find_item(client, is_movie, library_ids, imdb_id=imdb_id, tmdb_id=tmdb_id,
+                          tvdb_id=tvdb_id, title=title, year=None)
+
     return None
 
 
@@ -129,12 +135,17 @@ def _year_from_db(is_movie: bool, imdb_id: str = None, tmdb_id: str = None, tvdb
     """Year of the movie or series from Bazarr's database, None if unknown."""
     try:
         from app.database import TableMovies, TableShows, database, select
-        if is_movie:
-            cond = TableMovies.tmdbId == tmdb_id if tmdb_id else TableMovies.imdbId == imdb_id
-            row = database.execute(select(TableMovies.year).where(cond)).first()
+        table = TableMovies if is_movie else TableShows
+        if is_movie and tmdb_id:
+            cond = TableMovies.tmdbId == str(tmdb_id)
+        elif not is_movie and tvdb_id:
+            cond = TableShows.tvdbId == tvdb_id
+        elif imdb_id:
+            cond = table.imdbId == imdb_id
         else:
-            cond = TableShows.tvdbId == tvdb_id if tvdb_id else TableShows.imdbId == imdb_id
-            row = database.execute(select(TableShows.year).where(cond)).first()
+            # Comparing with None would compile to IS NULL and match an unrelated row.
+            return None
+        row = database.execute(select(table.year).where(cond)).first()
         return int(str(row[0])[:4]) if row and row[0] else None
     except Exception as e:
         logger.debug(f"Could not read the year from the database: {e}")
@@ -181,10 +192,7 @@ def jellyfin_refresh_item(imdb_id: str = None, is_movie: bool = True, season: in
             item = _find_item(client, is_movie=True, library_ids=library_ids,
                               imdb_id=imdb_id, tmdb_id=tmdb_id, title=title, year=year)
             if item:
-                if immediate:
-                    client.refresh_item(item['Id'], metadata_refresh_mode='Default', image_refresh_mode='Default')
-                else:
-                    _refresh_or_report(client, immediate, item_id=item['Id'], path=item.get('Path'))
+                _refresh_or_report(client, immediate, item_id=item['Id'], path=item.get('Path'))
                 logger.info(f"Refreshed movie in Jellyfin: {item.get('Path', item['Id'])}")
                 return
         else:
@@ -199,9 +207,7 @@ def jellyfin_refresh_item(imdb_id: str = None, is_movie: bool = True, season: in
                     client.refresh_item(episode_id, metadata_refresh_mode='Default', image_refresh_mode='Default')
                     logger.info(f"Refreshed episode in Jellyfin (immediate): S{int(season):02d}E{int(episode):02d}")
                 else:
-                    client.post(f"/Items/{series['Id']}/Refresh", params={
-                        'Recursive': 'true', 'metadataRefreshMode': 'Default', 'imageRefreshMode': 'Default',
-                        'replaceAllMetadata': 'false', 'replaceAllImages': 'false'})
+                    client.refresh_item(series['Id'], metadata_refresh_mode='Default', image_refresh_mode='Default')
                     logger.info(f"Episode not matched, refreshed the series in Jellyfin: {series.get('Path')}")
                 return
             if series and season is not None and episode is not None:
