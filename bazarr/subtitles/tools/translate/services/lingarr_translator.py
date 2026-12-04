@@ -41,6 +41,7 @@ class LingarrTranslatorService:
             'zh': 'zh-CN',
             'zt': 'zh-TW',
             'pb': 'pt-BR',
+            'ea': 'es-MX',
         }
 
     def translate(self, job_id=None):
