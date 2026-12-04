@@ -27,6 +27,7 @@ def health_settings(monkeypatch):
         use_sonarr=True, use_radarr=True,
         serie_default_enabled=False, serie_default_profile="",
         movie_default_enabled=False, movie_default_profile="",
+        allowed_hosts=["localhost"], ip="*",
     ))
     monkeypatch.setattr(health, "settings", fake)
     monkeypatch.setattr(health, "path_mappings", mock.MagicMock(
@@ -184,3 +185,26 @@ def test_check_health_skips_checks_for_disabled_integrations(check_env, health_s
     check_env.sonarr.assert_not_called()
     check_env.radarr.assert_not_called()
     check_env.backup.assert_called_once()
+
+
+# get_health_issues: host name checking
+
+def test_empty_allowed_hosts_is_reported(db, health_settings):
+    health_settings.general["allowed_hosts"] = []
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_star_allowed_hosts_is_reported(db, health_settings):
+    health_settings.general["allowed_hosts"] = ["*"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_configured_allowed_hosts_is_not_reported(db, health_settings):
+    health_settings.general["allowed_hosts"] = ["bazarr.lan"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Host name checking disabled" for issue in issues)

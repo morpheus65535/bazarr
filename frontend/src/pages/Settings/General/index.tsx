@@ -50,6 +50,21 @@ const SettingsGeneralView: FunctionComponent = () => {
           settingKey="settings-general-ip"
         ></Text>
         <Message>Valid IP address or '*' for all interfaces</Message>
+        <Chips
+          label="Allowed hosts"
+          settingKey="settings-general-allowed_hosts"
+          sanitizeFn={(values: string[] | null) =>
+            values
+              ?.map((item) => item.trim().toLowerCase())
+              .filter((item) => item !== "")
+          }
+        ></Chips>
+        <Message>
+          Host names Bazarr answers to, for example bazarr.lan or .example.lan
+          for a domain and its subdomains. Requests for other host names get 400
+          Bad Request. The listen address is always included. An empty list
+          accepts any host name, which leaves Bazarr open to DNS rebinding.
+        </Message>
         <Number
           label="Port"
           placeholder="6767"

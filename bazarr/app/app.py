@@ -1,5 +1,7 @@
 # coding=utf-8
 
+import logging
+
 from flask import Flask, redirect, Request, request, has_request_context
 from flask.sessions import SecureCookieSessionInterface
 
@@ -10,6 +12,9 @@ from flask_socketio import SocketIO
 from .database import database
 from .get_args import args
 from .config import settings, base_url
+from .host_check import HostCheckMiddleware, effective_allowed_hosts
+
+logger = logging.getLogger(__name__)
 
 socketio = SocketIO()
 
@@ -19,6 +24,15 @@ class CustomRequest(Request):
         super(CustomRequest, self).__init__(*args, **kwargs)
         # required to increase form-data size before returning a 413
         self.max_form_parts = 10000
+
+
+def current_allowed_hosts() -> list[str]:
+    """
+    Return the host names Bazarr answers to, from the current settings.
+
+    :returns: Host names to accept, or an empty list when the check is disabled.
+    """
+    return effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip)
 
 
 def create_app():
@@ -47,6 +61,13 @@ def create_app():
     from engineio.async_drivers import threading  # noqa W0611  # required to prevent an import exception in engineio
     socketio.init_app(app, path=f'{base_url.rstrip("/")}/api/socket.io', cors_allowed_origins='*' if settings.cors.enabled else None,
                       async_mode='threading', allow_upgrades=False, transports='polling', engineio_logger=False)
+
+    # Outermost wrapper, so that it also covers the Socket.IO middleware installed by init_app. It reads the
+    # settings on every request, so changes made in the UI apply without a restart.
+    if not current_allowed_hosts():
+        logger.warning('Host name checking is disabled (general.allowed_hosts is empty or contains "*"), '
+                       'so Bazarr answers requests for any host name')
+    app.wsgi_app = HostCheckMiddleware(app.wsgi_app, current_allowed_hosts)
 
     socketio.on('connect')(socketio_connect)
 
