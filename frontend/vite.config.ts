@@ -148,7 +148,8 @@ export default defineConfig(({ mode, command }) => {
       proxy: {
         "^/(api|system|images|test|bazarr.log)/.*": {
           target,
-          changeOrigin: true,
+          // Keep the browser's Host so the Socket.IO origin check sees the same host as the Origin header.
+          changeOrigin: false,
           secure,
           ws,
         },

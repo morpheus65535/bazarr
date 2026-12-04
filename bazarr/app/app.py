@@ -36,7 +36,7 @@ def create_app():
 
     app.config['RESTX_MASK_SWAGGER'] = False
 
-    if settings.get('cors', 'enabled'):
+    if settings.cors.enabled:
         CORS(app)
 
     if args.dev:
@@ -45,7 +45,7 @@ def create_app():
         app.config["DEBUG"] = False
 
     from engineio.async_drivers import threading  # noqa W0611  # required to prevent an import exception in engineio
-    socketio.init_app(app, path=f'{base_url.rstrip("/")}/api/socket.io', cors_allowed_origins='*',
+    socketio.init_app(app, path=f'{base_url.rstrip("/")}/api/socket.io', cors_allowed_origins='*' if settings.cors.enabled else None,
                       async_mode='threading', allow_upgrades=False, transports='polling', engineio_logger=False)
 
     socketio.on('connect')(socketio_connect)
