@@ -249,33 +249,38 @@ class AssrtProvider(Provider):
         self.session.close()
 
     def query(self, languages, video):
-        # query the server
-        keywords = []
+        # Assrt indexes many titles under alternative (e.g. romaji or Chinese) names,
+        # so try the main title first and then each alternative title until one
+        # returns results. The suffix (year or episode tag) is appended to every title.
+        suffix_keywords = []
         if isinstance(video, Movie):
-            if video.title:
-                # title = "".join(e for e in video.title if e.isalnum())
-                title = video.title
-                keywords.append(title)
+            titles = [video.title] + list(video.alternative_titles or [])
             if video.year:
-                keywords.append(str(video.year))
+                suffix_keywords.append(str(video.year))
         elif isinstance(video, Episode):
-            if video.series:
-                # series = "".join(e for e in video.series if e.isalnum())
-                series = video.series
-                keywords.append(series)
+            titles = [video.series] + list(video.alternative_series or [])
             if video.season and video.episode:
-                keywords.append('S%02dE%02d' % (video.season, video.episode))
+                suffix_keywords.append('S%02dE%02d' % (video.season, video.episode))
             elif video.episode:
-                keywords.append('E%02d' % video.episode)
-        query = ' '.join(keywords)
+                suffix_keywords.append('E%02d' % video.episode)
+        else:
+            titles = []
 
-        params = {'token': self.token, 'q': query, 'is_file': 1}
-        logger.debug('Searching subtitles: GET /sub/search %r', params)
-        sleep(get_request_delay(self.max_request_per_minute))
-        res = self.session.get(server_url + '/sub/search', params=params, timeout=15)
-        check_status_code(res)
-        res.raise_for_status()
-        result = res.json()
+        # dict.fromkeys drops empty and duplicate titles while keeping order
+        candidate_titles = list(dict.fromkeys(t for t in titles if t)) or ['']
+
+        result = None
+        for title in candidate_titles:
+            query = ' '.join([title] + suffix_keywords) if title else ' '.join(suffix_keywords)
+            params = {'token': self.token, 'q': query, 'is_file': 1}
+            logger.debug('Searching subtitles: GET /sub/search %r', params)
+            sleep(get_request_delay(self.max_request_per_minute))
+            res = self.session.get(server_url + '/sub/search', params=params, timeout=15)
+            check_status_code(res)
+            res.raise_for_status()
+            result = res.json()
+            if result['sub']['subs']:
+                break
 
         # parse the subtitles
         pattern = re.compile(r'lang(?P<code>\w+)')
