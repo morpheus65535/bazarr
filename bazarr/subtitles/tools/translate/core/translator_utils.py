@@ -105,13 +105,15 @@ def convert_language_codes(to_lang, forced=False, hi=False):
     orig_to_lang = to_lang
     to_lang = alpha3_from_alpha2(to_lang)
 
-    try:
-        lang_obj = Language(to_lang)
-    except ValueError:
-        custom_lang_obj = CustomLanguage.from_value(to_lang, "alpha3")
-        if custom_lang_obj:
-            lang_obj = CustomLanguage.subzero_language(custom_lang_obj)
-        else:
+    # Check custom languages first: babelfish accepts some of their codes (e.g. 'spl') as-is, which would
+    # bypass the mapping to the official language and region and produce wrong subtitle filenames.
+    custom_lang_obj = CustomLanguage.from_value(to_lang, "alpha3")
+    if custom_lang_obj:
+        lang_obj = CustomLanguage.subzero_language(custom_lang_obj)
+    else:
+        try:
+            lang_obj = Language(to_lang)
+        except ValueError:
             raise ValueError(f'Unable to translate to {to_lang}')
 
     if forced:
