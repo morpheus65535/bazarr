@@ -205,6 +205,26 @@ const SettingsGeneralView: FunctionComponent = () => {
           Allow third parties to make requests towards your Bazarr installation.
           Requires a restart of Bazarr when changed
         </Message>
+        <Chips
+          label="Trusted Networks"
+          settingKey="settings-general-trusted_proxy"
+          sanitizeFn={(values: string[] | null) =>
+            values?.map((item) => item.trim()).filter((item) => item !== "")
+          }
+        ></Chips>
+        <Message>
+          IP addresses or CIDR networks of your reverse proxies, for example
+          172.17.0.0/16 for the Docker bridge network or 192.168.1.10 for a
+          single host. Use this when a proxy such as Caddy or Nginx terminates
+          HTTPS in front of Bazarr. Trusted Networks can set X-Forwarded-Proto,
+          which makes HTTPS work, and X-Forwarded-For, so login attempts are
+          throttled per real client. Requests from other addresses have their
+          forwarded headers ignored. Enter * only if the proxy address cannot be
+          pinned, since any client can then set its own X-Forwarded-For and
+          bypass login throttling. Leave empty if you do not use a reverse
+          proxy: Bazarr then accepts X-Forwarded-Proto from any client and logs
+          a warning. Changes apply without a restart.
+        </Message>
       </Section>
       <Section header="Jobs Manager">
         <Selector

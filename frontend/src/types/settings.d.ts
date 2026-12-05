@@ -48,6 +48,7 @@ declare namespace Settings {
     instance_name: string;
     ip: string;
     allowed_hosts: string[];
+    trusted_proxy: string[];
     language_equals: string[];
     multithreading: boolean;
     minimum_score: number;

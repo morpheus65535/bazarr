@@ -201,9 +201,9 @@ def check_credentials(user: str, pw: str, request: Request, log_success: bool = 
     Validate submitted credentials against the configured username and
     password.
 
-    The client IP address used for logging is resolved from the
-    ``HTTP_X_FORWARDED_FOR`` or ``HTTP_X_REAL_IP`` request headers,
-    falling back to the remote address of the request. The password is
+    The client IP address used for logging is the remote address of the
+    request, which the WSGI server resolves from ``X-Forwarded-For`` only
+    when the peer is the configured trusted reverse proxy. The password is
     verified against the stored salted hash (legacy MD5 hashes are
     upgraded on first successful login), and repeated failures from the
     same remote address for the same username are throttled. Both
@@ -219,9 +219,7 @@ def check_credentials(user: str, pw: str, request: Request, log_success: bool = 
     :return: ``True`` if the credentials match the configured ones,
         ``False`` otherwise.
     """
-    forwarded_for_ip_addr = request.environ.get('HTTP_X_FORWARDED_FOR')
-    real_ip_addr = request.environ.get('HTTP_X_REAL_IP')
-    ip_addr = forwarded_for_ip_addr or real_ip_addr or request.remote_addr
+    ip_addr = request.remote_addr
     if _verify_user_password(user, pw, client=request.remote_addr):
         if log_success:
             logging.info(f'Successful authentication from {ip_addr} for user {user}')

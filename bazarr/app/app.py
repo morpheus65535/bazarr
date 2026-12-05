@@ -13,6 +13,8 @@ from .database import database
 from .get_args import args
 from .config import settings, base_url
 from .host_check import HostCheckMiddleware, effective_allowed_hosts
+from .proxy_headers import ForwardedHeadersMiddleware
+from .proxy_monitor import ProxySchemeMonitorMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -35,13 +37,22 @@ def current_allowed_hosts() -> list[str]:
     return effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip)
 
 
+def current_trusted_proxies() -> list[str]:
+    """
+    Return the trusted reverse proxy entries from the current settings.
+
+    :returns: IP addresses and CIDR networks of the trusted proxies, and ``*`` if any peer is trusted. Empty when no proxy
+        is configured.
+    """
+    return [str(entry) for entry in (settings.general.trusted_proxy or [])]
+
+
 def create_app():
     # Flask Setup
     app = Flask(__name__)
     app.request_class = CustomRequest
     app.config['COMPRESS_ALGORITHM'] = 'gzip'
     Compress(app)
-    app.wsgi_app = ReverseProxied(app.wsgi_app)
 
     app.config["SECRET_KEY"] = settings.general.flask_secret_key
     app.session_interface = BazarrSessionInterface()
@@ -62,8 +73,15 @@ def create_app():
     socketio.init_app(app, path=f'{base_url.rstrip("/")}/api/socket.io', cors_allowed_origins='*' if settings.cors.enabled else None,
                       async_mode='threading', allow_upgrades=False, transports='polling', engineio_logger=False)
 
-    # Outermost wrapper, so that it also covers the Socket.IO middleware installed by init_app. It reads the
-    # settings on every request, so changes made in the UI apply without a restart.
+    # The wrappers below run around the Socket.IO middleware installed by init_app, so that the forwarded headers are
+    # applied before Socket.IO checks the origin. Settings are read on every request, so changes made in the UI apply
+    # without a restart. The scheme monitor sits inside the forwarded headers handling to see the resolved scheme.
+    app.wsgi_app = ProxySchemeMonitorMiddleware(app.wsgi_app)
+    app.wsgi_app = ForwardedHeadersMiddleware(app.wsgi_app, current_trusted_proxies)
+    if not current_trusted_proxies():
+        logger.warning('general.trusted_proxy is empty, so X-Forwarded-Proto is accepted from any client. Add the '
+                       'IP address or CIDR network of your reverse proxy under Settings > General > Security > Trusted Networks to also '
+                       'trust X-Forwarded-For.')
     if not current_allowed_hosts():
         logger.warning('Host name checking is disabled (general.allowed_hosts is empty or contains "*"), '
                        'so Bazarr answers requests for any host name')
@@ -113,12 +131,3 @@ class BazarrSessionInterface(SecureCookieSessionInterface):
         return True if self._embedding_allowed() else super().get_cookie_secure(app)
 
 
-class ReverseProxied(object):
-    def __init__(self, app):
-        self.app = app
-
-    def __call__(self, environ, start_response):
-        scheme = environ.get('HTTP_X_FORWARDED_PROTO')
-        if scheme:
-            environ['wsgi.url_scheme'] = scheme
-        return self.app(environ, start_response)

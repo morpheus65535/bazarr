@@ -11,6 +11,7 @@ from app.database import TableLanguagesProfiles, TableSettingsLanguages, TableSe
     update_profile_id_list, database, insert, update, delete, select, PROFILE_TYPE_BASIC, PROFILE_TYPE_ENHANCED
 from app.event_handler import event_stream
 from app.host_check import lockout_message
+from app.proxy_headers import trusted_proxy_error
 from app.config import settings, save_settings, get_settings
 from app.scheduler import scheduler
 from subtitles.indexer.series import list_missing_subtitles
@@ -135,6 +136,11 @@ class SystemSettings(Resource):
                                       request.headers.get('Host'))
             if lockout:
                 return lockout, 400
+
+        for trusted_proxy in request.form.getlist('settings-general-trusted_proxy'):
+            proxy_error = trusted_proxy_error(trusted_proxy)
+            if proxy_error:
+                return proxy_error, 400
 
         enabled_languages = request.form.getlist('languages-enabled')
         if len(enabled_languages) != 0:

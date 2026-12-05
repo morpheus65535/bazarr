@@ -347,6 +347,31 @@ describe("SettingsGeneralView", () => {
     expect(screen.getByRole("textbox", { name: "Host" })).toBeInTheDocument();
   });
 
+  it("should submit the trusted proxy addresses and networks", async () => {
+    renderPage();
+
+    const proxyInput = screen.getByRole("combobox", {
+      name: "Trusted Networks",
+    });
+
+    await userEvent.type(proxyInput, "172.17.0.0/16");
+    await userEvent.keyboard("{Enter}");
+
+    await userEvent.click(screen.getByRole("button", { name: /^Save/ }));
+
+    const mutate =
+      mockedUseSettingsMutation.mock.results[
+        mockedUseSettingsMutation.mock.results.length - 1
+      ].value.mutate;
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "settings-general-trusted_proxy": ["172.17.0.0/16"],
+      }),
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    );
+  });
+
   it("should submit the base URL with a leading slash", async () => {
     renderPage();
 

@@ -180,6 +180,7 @@ validators = [
     Validator('general.concurrent_jobs', must_exist=True, default=4 if os.cpu_count() >= 4 else os.cpu_count(),
               is_type_of=int),
     Validator('general.disable_all_providers_ssl_verify', must_exist=True, default=False, is_type_of=bool),
+    Validator('general.trusted_proxy', must_exist=True, default=[], is_type_of=list),
 
     # log section
     Validator('log.include_filter', must_exist=True, default='', is_type_of=str, cast=str),
@@ -658,6 +659,7 @@ ignore_keys = ['flask_secret_key']
 
 array_keys = ['oidc_allowed_subjects',
               'allowed_hosts',
+              'trusted_proxy',
               'excluded_tags',
               'exclude',
               'included_codecs',
