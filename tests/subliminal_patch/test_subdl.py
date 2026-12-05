@@ -1,7 +1,7 @@
 import os
 
 import pytest
-from subliminal.exceptions import ServiceUnavailable
+from subliminal.exceptions import AuthenticationError, DownloadLimitExceeded, ServiceUnavailable
 from subliminal_patch.providers.subdl import SubdlProvider
 from subliminal_patch.providers.subdl import SubdlSubtitle
 from subliminal_patch.core import Episode
@@ -10,7 +10,12 @@ from subzero.language import Language
 
 @pytest.fixture(scope="session")
 def provider():
-    with SubdlProvider(os.environ["SUBDL_TOKEN"]) as provider:
+    # Only the two live-API tests use this; the mocked tests must still run
+    # without a real key.
+    token = os.environ.get("SUBDL_TOKEN")
+    if not token:
+        pytest.skip("SUBDL_TOKEN env var not provided")
+    with SubdlProvider(token) as provider:
         yield provider
 
 
@@ -827,3 +832,150 @@ def test_is_forced_glued_or_separated_iso3_code(text):
 def test_is_forced_negative_text(text):
     # Words merely ending in 'forced', and non-forced text, are not forced markers.
     assert SubdlProvider._FORCED_RE.search(text) is None
+
+
+# --- 2026-12 dl.subdl.com download tokens: key header, token refusal, -------
+# anonymous per-network cap
+
+
+DL_BASE = "https://dl.subdl.com"
+SRT = b"1\n00:00:01,000 --> 00:00:02,000\nhello\n"
+
+
+def direct_file_subtitle(download_link):
+    return SubdlSubtitle(
+        language=Language("eng"),
+        forced=False,
+        hearing_impaired=False,
+        page_link="https://subdl.com/s/info/abc123",
+        download_link=download_link,
+        file_id="dune-en.zip/file1",
+        release_names=[MATCHING_RELEASE],
+        uploader="someone",
+        is_direct_file=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "download_link",
+    [
+        # The search result url, with the key the API stamps into it.
+        "/subtitle/1234567-890123.zip?api_key=fake-key",
+        # An unpack_files entry url, also stamped.
+        "/subtitle/abc123/file1?api_key=fake-key",
+        # A url without the key must still authenticate.
+        "/subtitle/abc123/file1",
+    ],
+)
+def test_download_sends_api_key_header(requests_mock, download_link):
+    requests_mock.get(DL_BASE + download_link.split("?")[0], content=SRT)
+
+    sub = direct_file_subtitle(download_link)
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert requests_mock.last_request.headers["x-api-key"] == "fake-key"
+    assert b"hello" in sub.content
+
+
+def test_download_keeps_api_key_off_other_hosts(requests_mock):
+    requests_mock.get("https://example.com/sub.srt", content=SRT)
+
+    sub = direct_file_subtitle("https://example.com/sub.srt")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert "x-api-key" not in requests_mock.last_request.headers
+
+
+DOWNLOAD_TOKEN_REQUIRED = {
+    "status": False,
+    "error": "download_token_required",
+    "message": "Download this subtitle from its page, or with an API key.",
+    "page": "https://subdl.com/s/info/abc123",
+    "api": "https://subdl.com/api-doc",
+    "pro": "https://subdl.com/pro?from=dl-token",
+}
+
+
+def test_download_token_required_is_authentication_error(requests_mock):
+    # dl.subdl.com only asks for a page token when the key it got was not
+    # accepted; a 10-minute APIThrottled would just repeat the refusal.
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=403,
+        json=DOWNLOAD_TOKEN_REQUIRED,
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1?api_key=deleted-key")
+    with SubdlProvider("deleted-key") as provider:
+        with pytest.raises(AuthenticationError) as excinfo:
+            provider.download_subtitle(sub)
+
+    message = str(excinfo.value)
+    assert "check the SubDL API key" in message
+    assert DOWNLOAD_TOKEN_REQUIRED["message"] in message
+    assert "deleted-key" not in message
+    assert sub.content is None
+
+
+def test_download_token_required_without_message(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=403,
+        json={"status": False, "error": "download_token_required"},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(
+            AuthenticationError,
+            match="check the SubDL API key in the provider settings$",
+        ):
+            provider.download_subtitle(sub)
+
+
+ANONYMOUS_DOWNLOAD_LIMIT = {
+    "error": "download_limit_exceeded",
+    "limit": 300,
+    "retryAfterSeconds": 7200,
+    "resetAt": "2026-12-06T00:00:00.000Z",
+    "message": "This network has used today's 300 free downloads. "
+    "The limit resets in about 2 hours.",
+    "pro": "https://subdl.com/pro",
+    "api": "https://subdl.com/api-doc",
+}
+
+
+def test_anonymous_download_limit_is_download_limit_exceeded(requests_mock, mocker):
+    sleep = mocker.patch("time.sleep")
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=429,
+        json=ANONYMOUS_DOWNLOAD_LIMIT,
+        headers={"Retry-After": "7200"},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded) as excinfo:
+            provider.download_subtitle(sub)
+
+    assert ANONYMOUS_DOWNLOAD_LIMIT["message"] in str(excinfo.value)
+    # A daily cap is not retried in-process.
+    sleep.assert_not_called()
+    assert requests_mock.call_count == 1
+
+
+def test_api_key_download_limit_prefers_server_message(requests_mock):
+    message = "Free daily download limit reached. Upgrade to SubDL Pro to remove this limit."
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=429,
+        json={"error": "api_download_limit_exceeded", "message": message},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded, match=message):
+            provider.download_subtitle(sub)

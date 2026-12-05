@@ -9,7 +9,7 @@ from typing import Callable
 
 from zipfile import ZipFile, is_zipfile
 from rarfile import RarFile, is_rarfile
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from requests import Session, Response
 from requests.exceptions import RequestException
 from guessit import guessit
@@ -945,6 +945,12 @@ class SubdlProvider(Provider):
         """
         return re.sub(r'(api_key=)[^&\s]+', r'\1<redacted>', str(url))
 
+    @staticmethod
+    def _is_subdl_url(url):
+        """True for subdl.com and its subdomains: the only hosts given the key."""
+        host = (urlparse(url).hostname or '').lower()
+        return host == 'subdl.com' or host.endswith('.subdl.com')
+
     # AI translation jobs normally finish in well under a minute; poll with a
     # generous ceiling so a slow job still lands in the same download call.
     AI_TRANSLATE_POLL_INTERVAL = 4
@@ -999,11 +1005,18 @@ class SubdlProvider(Provider):
 
         download_link = urljoin("https://dl.subdl.com", subtitle.download_link)
         safe_link = self._redact(download_link)
+        # Search results already carry api_key= in the url (unpack_files urls
+        # too), but send the key as a header as well. dl.subdl.com reads the
+        # query first and the header second, so a link that lost its key still
+        # downloads as this account. Without a key it counts as anonymous, and
+        # anonymous downloads of older subtitles need a token from the
+        # subtitle's web page.
+        headers = {'x-api-key': self.api_key} if self._is_subdl_url(download_link) else None
 
         subtitle.content = None
         try:
             r = self.checked(
-                lambda: self.session.get(download_link, timeout=30)
+                lambda: self.session.get(download_link, headers=headers, timeout=30)
             )
         except SubdlRequestRejected as error:
             # A subtitle that no longer exists fails this download only; bazarr
@@ -1071,6 +1084,20 @@ class SubdlProvider(Provider):
         except Exception:
             return {}
         return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _server_message(payload, default):
+        """The human-readable `message` of a JSON error, or `default`."""
+        message = payload.get('message') if isinstance(payload, dict) else None
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+        return default
+
+    @classmethod
+    def _explained(cls, explanation, payload):
+        """Our explanation, followed by the server's message when it sent one."""
+        message = cls._server_message(payload, None)
+        return f'{explanation}: {message}' if message else explanation
 
     def _download_ai_translation(self, subtitle):
         """Submit a translation job for the chosen source subtitle, wait for it
@@ -1229,8 +1256,10 @@ class SubdlProvider(Provider):
         :return: The HTTP response object returned by the callable upon success.
         :rtype: Response
         :raises ProviderError: If a non-recoverable error or unhandled exception occurs.
-        :raises AuthenticationError: If the API key is invalid with a 403 response code.
-        :raises DownloadLimitExceeded: If the daily download limit is exceeded.
+        :raises AuthenticationError: If the API key is invalid with a 403 response code, including a download
+            refused with ``download_token_required`` (the key sent was not accepted).
+        :raises DownloadLimitExceeded: If the account's or the anonymous per-network daily download limit is
+            exceeded.
         :raises APIThrottled: If the API request rate limit is hit and retries are exhausted.
         """
         response = None
@@ -1244,50 +1273,64 @@ class SubdlProvider(Provider):
             if status_code == 402:
                 # Payment required: this request needs an active paid SubDL
                 # subscription. Retrying won't help until the user upgrades.
-                message = "Active paid SubDL subscription required"
                 payload = self._safe_json(response)
-                if payload.get('message'):
-                    message = payload['message']
-                raise ProviderError(message)
+                raise ProviderError(
+                    self._server_message(payload, "Active paid SubDL subscription required"))
             elif status_code == 403:
-                # Only an auth verdict from the API itself should disable the
-                # provider for 12 hours; an edge/WAF 403 is transient.
                 payload = self._safe_json(response)
+                if payload.get('error') == 'download_token_required':
+                    # dl.subdl.com asks for a subtitle-page token only when the
+                    # request carried no API key it accepts (unknown, blocked or
+                    # deleted) and the subtitle is an older one: an accepted key
+                    # is always exempt. This provider always sends its key, so
+                    # the key is what needs fixing, and retrying in 10 minutes
+                    # (APIThrottled) would only repeat the refusal.
+                    raise AuthenticationError(self._explained(
+                        'SubDL did not accept the API key for this download; '
+                        'check the SubDL API key in the provider settings', payload))
                 error = str(payload.get('error') or payload.get('message') or '').lower()
                 # Only a JSON verdict from our own API may disable the provider
                 # for 12 hours. A 403 with no parseable body is an edge/WAF
                 # challenge — transient, and not a statement about the key.
                 if payload and ('key' in error or 'auth' in error or 'forbidden' in error):
-                    raise AuthenticationError("Invalid API key")
-                raise APIThrottled(f"Request rejected with 403: {error or 'no reason given'}")
+                    raise AuthenticationError(self._server_message(payload, "Invalid API key"))
+                raise APIThrottled(
+                    f"Request rejected with 403: {self._server_message(payload, error or 'no reason given')}")
             elif status_code == 404:
                 raise SubdlRequestRejected("Resource not found")
             elif status_code == 429:
                 payload = self._safe_json(response)
-                if isinstance(payload, dict) and 'error' in payload:
-                    if payload['error'] in ['daily_limit', 'api_download_limit_exceeded']:
-                        raise DownloadLimitExceeded("Daily download limit exceeded")
-                    elif payload['error'] == 'rate_limit':
-                        if attempts < self.MAX_RETRY_ATTEMPTS:
-                            logger.debug("API request rate limit hit, waiting and trying again.")
-                            self._sleep_for_retry(response, default=15, label='Rate limit')
-                            return self.checked(fn, is_retry=True, retry_attempt=retry_attempt,
-                                                attempts=attempts + 1)
-                        raise APIThrottled("API request limit hit")
-                    elif payload['error'] == 'service_busy':
-                        if retry_attempt < 5 and attempts < self.MAX_RETRY_ATTEMPTS:
-                            logger.debug("API service is busy, waiting and trying again.")
-                            self._sleep_for_retry(response, default=5, label='Service busy')
-                            return self.checked(fn, is_retry=is_retry,
-                                                retry_attempt=retry_attempt + 1,
-                                                attempts=attempts + 1)
-                        raise ProviderError("API service is busy")
+                error = payload.get('error')
+                if error in ('daily_limit', 'api_download_limit_exceeded'):
+                    raise DownloadLimitExceeded(
+                        self._server_message(payload, "Daily download limit exceeded"))
+                elif error == 'download_limit_exceeded':
+                    # dl.subdl.com's per-network daily cap for downloads it
+                    # does not meter on an account: no key, an unknown or
+                    # blocked one, or a key whose plan has no download quota.
+                    raise DownloadLimitExceeded(self._explained(
+                        'SubDL daily limit for downloads without a usable API key reached', payload))
+                elif error == 'rate_limit':
+                    if attempts < self.MAX_RETRY_ATTEMPTS:
+                        logger.debug("API request rate limit hit, waiting and trying again.")
+                        self._sleep_for_retry(response, default=15, label='Rate limit')
+                        return self.checked(fn, is_retry=True, retry_attempt=retry_attempt,
+                                            attempts=attempts + 1)
+                    raise APIThrottled(self._server_message(payload, "API request limit hit"))
+                elif error == 'service_busy':
+                    if retry_attempt < 5 and attempts < self.MAX_RETRY_ATTEMPTS:
+                        logger.debug("API service is busy, waiting and trying again.")
+                        self._sleep_for_retry(response, default=5, label='Service busy')
+                        return self.checked(fn, is_retry=is_retry,
+                                            retry_attempt=retry_attempt + 1,
+                                            attempts=attempts + 1)
+                    raise ProviderError(self._server_message(payload, "API service is busy"))
                 raise APIThrottled(f'Rate limited without a usable error field: {payload}')
             elif 400 <= status_code < 500:
                 # A client error is about this one request (a rejected title, a
                 # malformed parameter) and says nothing about provider health.
                 payload = self._safe_json(response)
-                message = payload.get('error') or payload.get('message') or f'HTTP {status_code}'
+                message = payload.get('message') or payload.get('error') or f'HTTP {status_code}'
                 raise SubdlRequestRejected(f'Request rejected ({status_code}): {message}')
             elif status_code != 200:
                 payload = self._safe_json(response)
