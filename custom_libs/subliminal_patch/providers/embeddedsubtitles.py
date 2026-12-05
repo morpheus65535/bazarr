@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import timedelta
 from typing import List
 
 from babelfish import language_converters
@@ -29,6 +30,10 @@ logger = logging.getLogger(__name__)
 
 # Replace Babelfish's Language with Subzero's Language
 tags.Language = Language
+
+# A subtitle track is considered complete when its last timestamp covers at least
+# this fraction of the container duration.
+_SUBTITLE_DURATION_TOLERANCE = 0.8
 
 
 class EmbeddedSubtitle(Subtitle):
@@ -520,27 +525,61 @@ def _get_chinese_language_from_tags(stream):
     return None
 
 
-def _discard_possible_incomplete_subtitles(streams):
-    """Check frame properties from subtitle streams in order to find
-    supposedly incomplete subtitles"""
-    try:
-        max_frames = max(stream.tags.frames for stream in streams)
-    except ValueError:
-        return []
+def _discard_possible_incomplete_subtitles(
+    streams: list[FFprobeSubtitleStream],
+) -> list[FFprobeSubtitleStream]:
+    """Discard subtitle streams that appear to be incomplete.
 
-    # Blatantly assume there's nothing to discard as some ffprobe streams don't
-    # have number_of_frames tags
-    if not max_frames:
-        logger.debug("No max frames. Assuming good subtitles.")
-        return streams
+    Streams are only compared with streams of the same language, and forced
+    streams are never discarded nor used as a reference.
 
-    logger.debug("Checking possible incomplete subtitles (max frames: %d)", max_frames)
+    When both the track duration and the container duration are known, a
+    stream is kept if its track duration covers at least
+    ``_SUBTITLE_DURATION_TOLERANCE`` of the container duration. Otherwise, the
+    stream falls back to its frame count, which is kept if it is at least a
+    third of the largest frame count among same-language streams. Frame counts
+    are a poor proxy for completeness (dialogue-only tracks have far fewer
+    entries than typeset or signs tracks), so duration is preferred.
 
-    valid_streams = []
+    :param streams: Subtitle streams of a single container.
+    :return: Subtitle streams considered complete, in their original order.
+    """
+    max_frames_by_language: dict[str, int] = {}
+    for stream in streams:
+        if stream.language.forced:
+            continue
+        language_key = stream.language.alpha3
+        max_frames_by_language[language_key] = max(
+            max_frames_by_language.get(language_key, 0), stream.tags.frames
+        )
+
+    valid_streams: list[FFprobeSubtitleStream] = []
 
     for stream in streams:
-        # 500 < 1200
-        if not stream.language.forced and stream.tags.frames < max_frames // 3:
+        if stream.language.forced:
+            valid_streams.append(stream)
+            continue
+
+        track_duration = _get_track_duration(stream)
+        container_duration = stream.duration
+        if track_duration and container_duration:
+            minimum_duration = container_duration * _SUBTITLE_DURATION_TOLERANCE
+            if track_duration < minimum_duration:
+                logger.debug(
+                    "Possible bad subtitle found: %s (%s track duration - %s container)",
+                    stream,
+                    track_duration,
+                    container_duration,
+                )
+                continue
+
+            valid_streams.append(stream)
+            continue
+
+        max_frames = max_frames_by_language.get(stream.language.alpha3, 0)
+        # Blatantly assume there's nothing to discard as some ffprobe streams don't
+        # have number_of_frames tags
+        if max_frames and stream.tags.frames < max_frames // 3:
             logger.debug(
                 "Possible bad subtitle found: %s (%s frames - %s frames)",
                 stream,
@@ -559,16 +598,27 @@ def _get_pretty_release_name(stream, container):
     return f"{os.path.splitext(bname)[0]}.{stream.suffix}"
 
 
-def _get_extra_release_info(stream):
-    info = []
-    # stream.duration reflects the whole container's duration for every subtitle
-    # stream, so it can't tell same-language tracks apart. The per-track MKV
-    # DURATION tag (when present) actually differs between tracks. For same-language
-    # tracks mkvmerge/ffprobe often reports the tag language-suffixed (DURATION-eng),
-    # which fese exposes as duration_eng, so fall back to that before the container.
+def _get_track_duration(stream: FFprobeSubtitleStream) -> timedelta | None:
+    """Return the per-track duration tag of a subtitle stream.
+
+    ``stream.duration`` reflects the whole container's duration for every
+    subtitle stream, so it can't tell same-language tracks apart. The per-track
+    MKV ``DURATION`` tag (when present) actually differs between tracks. For
+    same-language tracks mkvmerge/ffprobe often reports the tag language-suffixed
+    (``DURATION-eng``), which fese exposes as ``duration_eng``.
+
+    :param stream: Subtitle stream to inspect.
+    :return: The track duration, or ``None`` if the container does not provide one.
+    """
     duration = getattr(stream.tags, "duration", None)
     if duration is None:
         duration = getattr(stream.tags, "duration_eng", None)
+    return duration
+
+
+def _get_extra_release_info(stream):
+    info = []
+    duration = _get_track_duration(stream)
     if duration is None:
         duration = stream.duration
     if duration:

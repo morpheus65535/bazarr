@@ -577,6 +577,206 @@ def test_discard_possible_incomplete_subtitles(number_of_frames, expected_len):
     assert len(new_list) == expected_len
 
 
+def _make_mkv_subtitle(
+    index,
+    language,
+    *,
+    track_duration=None,
+    frames=None,
+    container_seconds=None,
+    forced=False,
+):
+    tags = {"language": language}
+    if track_duration is not None:
+        tags["DURATION"] = track_duration
+    if frames is not None:
+        tags["NUMBER_OF_FRAMES"] = frames
+    data = {
+        "index": index,
+        "codec_name": "ass",
+        "codec_long_name": "SubStation Alpha",
+        "disposition": {"forced": 1} if forced else {},
+        "tags": tags,
+    }
+    if container_seconds is not None:
+        data["duration"] = str(container_seconds)
+    return FFprobeSubtitleStream(data)
+
+
+def test_discard_incomplete_subtitles_keeps_full_tracks_despite_frame_gap():
+    # Reproduces the report where a dialogue-only Spanish track (447 entries) was
+    # discarded because a same-file English signs track had 11909 entries. Both
+    # tracks cover the whole episode, so both must be kept.
+    container_seconds = 1421.101
+    streams = [
+        _make_mkv_subtitle(
+            3,
+            "spa",
+            track_duration="00:23:35.310000000",
+            frames=447,
+            container_seconds=container_seconds,
+        ),
+        _make_mkv_subtitle(
+            4,
+            "spa",
+            track_duration="00:23:23.900000000",
+            frames=467,
+            container_seconds=container_seconds,
+        ),
+        _make_mkv_subtitle(
+            6,
+            "eng",
+            track_duration="00:23:24.640000000",
+            frames=11909,
+            container_seconds=container_seconds,
+        ),
+    ]
+
+    result = _discard_possible_incomplete_subtitles(streams)
+
+    assert [stream.index for stream in result] == [3, 4, 6]
+
+
+@pytest.mark.parametrize(
+    "track_seconds,expected_kept",
+    [(800, True), (801, True), (799, False)],
+)
+def test_discard_incomplete_subtitles_duration_tolerance_boundary(
+    track_seconds, expected_kept
+):
+    # Container is 1000 seconds, so the tolerance (0.8) boundary is 800 seconds.
+    # Frame counts are equal, so only the duration check can discard the candidate.
+    track_duration = f"00:{track_seconds // 60:02d}:{track_seconds % 60:02d}.000000000"
+    full = _make_mkv_subtitle(
+        1,
+        "eng",
+        track_duration="00:16:40.000000000",
+        frames=500,
+        container_seconds=1000,
+    )
+    candidate = _make_mkv_subtitle(
+        2,
+        "eng",
+        track_duration=track_duration,
+        frames=500,
+        container_seconds=1000,
+    )
+
+    result = _discard_possible_incomplete_subtitles([full, candidate])
+
+    assert (candidate in result) is expected_kept
+    assert full in result
+
+
+def test_discard_incomplete_subtitles_drops_truncated_track_with_matching_frames():
+    # Frame counts alone cannot see that the second track stops after 10 minutes.
+    container_seconds = 1421.101
+    complete = _make_mkv_subtitle(
+        1,
+        "spa",
+        track_duration="00:23:35.310000000",
+        frames=900,
+        container_seconds=container_seconds,
+    )
+    truncated = _make_mkv_subtitle(
+        2,
+        "spa",
+        track_duration="00:10:00.000000000",
+        frames=900,
+        container_seconds=container_seconds,
+    )
+
+    result = _discard_possible_incomplete_subtitles([complete, truncated])
+
+    assert [stream.index for stream in result] == [1]
+
+
+def test_discard_incomplete_subtitles_uses_language_suffixed_duration_tag():
+    # mkvmerge often writes the per-track tag with a language suffix.
+    container_seconds = 1421.101
+    complete = FFprobeSubtitleStream(
+        {
+            "index": 1,
+            "codec_name": "ass",
+            "disposition": {},
+            "duration": str(container_seconds),
+            "tags": {
+                "language": "eng",
+                "DURATION-eng": "00:23:35.310000000",
+                "NUMBER_OF_FRAMES": 900,
+            },
+        }
+    )
+    truncated = FFprobeSubtitleStream(
+        {
+            "index": 2,
+            "codec_name": "ass",
+            "disposition": {},
+            "duration": str(container_seconds),
+            "tags": {
+                "language": "eng",
+                "DURATION-eng": "00:05:00.000000000",
+                "NUMBER_OF_FRAMES": 900,
+            },
+        }
+    )
+
+    result = _discard_possible_incomplete_subtitles([complete, truncated])
+
+    assert [stream.index for stream in result] == [1]
+
+
+def test_discard_incomplete_subtitles_compares_only_same_language():
+    # With no duration info, a Spanish track must not be compared against the
+    # much larger English track in the same container.
+    streams = [
+        _make_mkv_subtitle(1, "eng", frames=11909),
+        _make_mkv_subtitle(2, "spa", frames=447),
+    ]
+
+    result = _discard_possible_incomplete_subtitles(streams)
+
+    assert [stream.index for stream in result] == [1, 2]
+
+
+def test_discard_incomplete_subtitles_frame_fallback_within_language():
+    streams = [
+        _make_mkv_subtitle(1, "spa", frames=11909),
+        _make_mkv_subtitle(2, "spa", frames=447),
+        _make_mkv_subtitle(3, "eng", frames=447),
+    ]
+
+    result = _discard_possible_incomplete_subtitles(streams)
+
+    assert [stream.index for stream in result] == [1, 3]
+
+
+def test_discard_incomplete_subtitles_forced_is_kept_and_not_a_reference():
+    streams = [
+        _make_mkv_subtitle(1, "eng", frames=11909, forced=True),
+        _make_mkv_subtitle(2, "eng", frames=1000),
+    ]
+    # The provider rebuilds languages from dispositions before discarding.
+    _rebuild_langs(streams)
+
+    result = _discard_possible_incomplete_subtitles(streams)
+
+    assert [stream.index for stream in result] == [1, 2]
+
+
+def test_discard_incomplete_subtitles_falls_back_to_frames_without_container_duration():
+    # Track duration exists but the container duration is unknown, so the
+    # duration check cannot run and frame counts decide instead.
+    streams = [
+        _make_mkv_subtitle(1, "eng", track_duration="00:05:00.000000000", frames=1000),
+        _make_mkv_subtitle(2, "eng", track_duration="00:05:00.000000000", frames=1000),
+    ]
+
+    result = _discard_possible_incomplete_subtitles(streams)
+
+    assert [stream.index for stream in result] == [1, 2]
+
+
 @pytest.mark.parametrize(
     "language_ietf,title",
     [
