@@ -29,12 +29,13 @@ class _Section(dict):
 @pytest.fixture
 def sched_settings(monkeypatch):
     fake = SimpleNamespace(
-        general=_Section(use_sonarr=True, use_radarr=True, auto_update=False,
+        general=_Section(use_sonarr=True, use_radarr=True, use_sportarr=False, auto_update=False,
                          wanted_search_frequency=6, wanted_search_frequency_movie=6, upgrade_frequency=12),
         sonarr=_Section(series_sync=15, full_update="Manually", full_update_hour=4, full_update_day=6,
                         series_sync_on_live=False, defer_search_signalr=False),
         radarr=_Section(movies_sync=15, full_update="Manually", full_update_hour=4, full_update_day=6,
                         movies_sync_on_live=False, defer_search_signalr=False),
+        sportarr=_Section(leagues_sync=60, full_update="Manually", full_update_hour=4, full_update_day=6),
         backup=_Section(frequency="Manually", hour=3, day=6),
     )
     monkeypatch.setattr(scheduler_module, "settings", fake)
@@ -126,6 +127,14 @@ def test_upgrade_job_is_skipped_when_no_provider_is_enabled(sched_settings, buil
     sched_settings.general["use_radarr"] = False
 
     assert "upgrade_subtitles" not in _job_ids(build_scheduler())
+
+
+def test_upgrade_job_is_registered_when_only_sportarr_is_enabled(sched_settings, build_scheduler):
+    sched_settings.general["use_sonarr"] = False
+    sched_settings.general["use_radarr"] = False
+    sched_settings.general["use_sportarr"] = True
+
+    assert "upgrade_subtitles" in _job_ids(build_scheduler())
 
 
 @pytest.mark.parametrize("frequency", ["Daily", "Weekly"])
