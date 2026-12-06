@@ -106,10 +106,13 @@ class SubdlSubtitle(Subtitle):
             # series — only when the result is tied to the series by id. A
             # film_name search is fuzzy server-side and can return a different
             # show, and 'series' alone satisfies bazarr's series/episode guard.
-            if self.matched_id and video.series_imdb_id:
+            if self.matched_id:
                 matches.add('series')
-                matches.add('series_imdb_id')
-                # An IMDB match also confirms the year.
+                # The search was keyed on the IMDb id when there is one, and on
+                # the TMDB id otherwise (bazarr scores no series TMDB match).
+                if video.series_imdb_id:
+                    matches.add('series_imdb_id')
+                # An id match also confirms the year.
                 if video.year:
                     matches.add('year')
             elif self.matched_title:
@@ -169,6 +172,9 @@ class SubdlProvider(Provider):
     video_types = (Episode, Movie)
 
     def __init__(self, api_key=None, ai_translate=False, include_ai_translated=False):
+        # A key pasted with a trailing space or newline is sent as-is, refused
+        # as invalid and gets the provider disabled for 12 hours.
+        api_key = api_key.strip() if isinstance(api_key, str) else api_key
         if not api_key:
             raise ConfigurationError('Api_key must be specified')
 
@@ -357,8 +363,14 @@ class SubdlProvider(Provider):
 
         imdb_id = None
         tmdb_id = None
-        if isinstance(video, Episode) and video.series_imdb_id:
-            imdb_id = video.series_imdb_id
+        series_tmdb_id = None
+        if isinstance(video, Episode):
+            if video.series_imdb_id:
+                imdb_id = video.series_imdb_id
+            else:
+                # Only without an IMDb id, and never both: the API refuses a
+                # request whose two ids resolve to different titles.
+                series_tmdb_id = getattr(video, 'series_tmdb_id', None)
         elif isinstance(video, Movie):
             if video.imdb_id:
                imdb_id = video.imdb_id
@@ -382,13 +394,17 @@ class SubdlProvider(Provider):
         }
         if imdb_id:
             base_params['imdb_id'] = imdb_id
+        elif series_tmdb_id:
+            # A series with no IMDb id used to go straight to the fuzzy
+            # film_name search, which can resolve to another show.
+            base_params['tmdb_id'] = series_tmdb_id
         else:
             base_params['film_name'] = title
 
         # Results found via an id-based search may claim the id matches; results
         # found only by (fuzzy, server-side) film_name may not.
-        matched_id = bool(imdb_id)
-        matched_title = not imdb_id
+        matched_id = bool(imdb_id or series_tmdb_id)
+        matched_title = not matched_id
 
         all_items = []
         seen_ids = set()
@@ -439,6 +455,17 @@ class SubdlProvider(Provider):
             if not all_items and self._bazarr_policy['title_fallback_enabled']:
                 logger.debug('All season-filtered searches returned 0 results, falling back to title-only search')
                 merge(self._search(dict(base_params, type='tv'), 'title-only')[0], 'title-only')
+
+            # SubDL may not know the series under this TMDB id. Search by name
+            # as before, so the id is never worse than no id.
+            if not all_items and series_tmdb_id and title:
+                logger.debug('No subtitles found via TMDB id. Search instead with the series name')
+                name_params = dict(base_params, type='tv', film_name=title,
+                                   episode_number=video.episode, season_number=video.season)
+                name_params.pop('tmdb_id', None)
+                if merge(self._search(name_params, 'series name', paginate=True)[0], 'series name'):
+                    matched_id = False
+                    matched_title = True
         else:
             movie_items, first_payload = self._search(dict(base_params, type='movie'), 'movie', paginate=True)
             merge(movie_items, 'movie')
@@ -1111,6 +1138,27 @@ class SubdlProvider(Provider):
             return message.strip()
         return default
 
+    PLANS_URL = 'https://subdl.com/pro?ref=bazarr'
+
+    @classmethod
+    def _limit_message(cls, explanation, payload):
+        """Say which limit was hit, when it resets and where the limits are.
+
+        Bazarr writes this text to its log when it throttles the provider. The
+        server's own message for a search limit is just "Daily Limit".
+        """
+        message = cls._server_message(payload, '')
+        if len(message.split()) > 2:
+            explanation = message
+        parts = [explanation.rstrip('.')]
+        reset_at = payload.get('resetAt') if isinstance(payload, dict) else None
+        if isinstance(reset_at, (str, int)) and not isinstance(reset_at, bool) and reset_at:
+            parts.append(f'resets at {reset_at}')
+        text = '; '.join(parts)
+        if 'subdl.com/' not in text:
+            text = f'{text}. Limits per plan: {cls.PLANS_URL}'
+        return text
+
     @staticmethod
     def _explained(explanation, payload):
         """Our explanation, followed by the server's message when it sent one."""
@@ -1320,8 +1368,10 @@ class SubdlProvider(Provider):
                 payload = self._safe_json(response)
                 error = payload.get('error')
                 if error in ('daily_limit', 'api_download_limit_exceeded'):
-                    raise DownloadLimitExceeded(
-                        self._server_message(payload, "Daily download limit exceeded"))
+                    raise DownloadLimitExceeded(self._limit_message(
+                        'SubDL daily request limit reached for this API key'
+                        if error == 'daily_limit' else
+                        'SubDL daily download limit reached for this API key', payload))
                 elif error == 'download_limit_exceeded':
                     # dl.subdl.com's per-network daily cap for downloads it
                     # does not meter on an account: no key, an unknown or
