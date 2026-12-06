@@ -396,3 +396,88 @@ def test_movie_falls_back_to_alternative_titles(mocker, requests_mock):
         ]
     finally:
         provider.terminate()
+
+
+def _search_result(*langs):
+    return {"status": 0, "sub": {"subs": [
+        {"id": 7, "videoname": "Some.Movie.2024.1080p.WEB-DL",
+         "lang": {"langlist": {lang: True for lang in langs}}}]}}
+
+
+def test_traditional_does_not_satisfy_plain_chinese(mocker, requests_mock):
+    """Bazarr's Simplified Chinese is plain zho; Assrt's cht (zho-TW) must not match it."""
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/search", json=_search_result("langcht"))
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Movie("Some.Movie.2024.mkv", "Some Movie", year=2024)
+    try:
+        assert provider.list_subtitles(video, {Language("zho")}) == []
+        subtitles = provider.list_subtitles(video, {Language("zho"), Language("zho", "TW")})
+        assert [s.language for s in subtitles] == [Language("zho", "TW")]
+    finally:
+        provider.terminate()
+
+
+def _detail_with_files(*names, archive_url="https://file0.assrt.net/download/7/pack.zip"):
+    return {"status": 0, "sub": {"subs": [{
+        "url": archive_url,
+        "filelist": [{"f": name, "url": f"https://file0.assrt.net/onthefly/7/-/{i}/{name}"}
+                     for i, name in enumerate(names)],
+    }]}}
+
+
+def test_detail_picks_file_by_script_keyword_and_prefers_single_language(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    names = ("CHS-ENG.Some.Movie.2024.srt", "CHT.Some.Movie.2024.srt",
+             "CHT-ENG.Some.Movie.2024.srt", "CHS.Some.Movie.2024.srt")
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/detail", json=_detail_with_files(*names))
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Movie("Some.Movie.2024.mkv", "Some Movie", year=2024)
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/search",
+                      json=_search_result("langchs", "langcht", "langeng"))
+    try:
+        picked = {s.language: s._get_detail()["f"]
+                  for s in provider.list_subtitles(video, {Language("zho"), Language("zho", "TW")})}
+        assert picked == {Language("zho"): "CHS.Some.Movie.2024.srt",
+                          Language("zho", "TW"): "CHT.Some.Movie.2024.srt"}
+    finally:
+        provider.terminate()
+
+
+def test_per_file_download_error_falls_back_to_archive(mocker, requests_mock):
+    """/onthefly/ answers 493 for some archives; the whole archive still downloads."""
+    import io
+    import zipfile
+
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    member = "简体.Some.Movie.2024.srt"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        # no UTF-8 flag: the name is stored as GBK bytes and read back as cp437
+        archive.writestr(zipfile.ZipInfo(member.encode("gbk").decode("cp437")), AUTO_VALID_SRT)
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/search", json=_search_result("langchs"))
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/detail", json=_detail_with_files(member))
+    requests_mock.get(f"https://file0.assrt.net/onthefly/7/-/0/{member}", status_code=493)
+    requests_mock.get("https://file0.assrt.net/download/7/pack.zip", content=buf.getvalue())
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    try:
+        subtitle = provider.list_subtitles(Movie("Some.Movie.2024.mkv", "Some Movie", year=2024),
+                                           {Language("zho")})[0]
+        provider.download_subtitle(subtitle)
+        assert b"Hello subtitle" in subtitle.content
+    finally:
+        provider.terminate()
+
+
+def test_request_pacing_is_shared_between_provider_instances(mocker):
+    """Series and movie searches run in parallel with separate provider instances."""
+    from subliminal_patch.providers import assrt
+
+    sleep = mocker.patch("subliminal_patch.providers.assrt.sleep")
+    mocker.patch("subliminal_patch.providers.assrt.monotonic", return_value=1000.0)
+    mocker.patch.object(assrt, "_last_request", [995.0])  # another instance asked 5 s ago
+    assrt.throttle(5)  # quota 5/min -> 12 s between requests
+    sleep.assert_called_once_with(7.0)

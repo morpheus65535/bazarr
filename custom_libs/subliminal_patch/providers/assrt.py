@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
+import io
 import logging
 import os
 import re
+import threading
+import zipfile
 
+import rarfile
 from babelfish import language_converters
 from guessit import guessit
 from requests import Session
 from requests.exceptions import JSONDecodeError
-from time import sleep
+from time import monotonic, sleep
 from math import ceil
 
 from subliminal import Movie, Episode
@@ -31,8 +35,27 @@ def get_request_delay(max_request_per_minute):
     return ceil(60 / max_request_per_minute)
 
 
+# The Assrt quota is per account, but Bazarr runs wanted searches for series and
+# movies in parallel threads, each with its own provider instance. Pace every
+# request through one process-wide clock so the instances together stay under it.
+_request_lock = threading.Lock()
+_last_request = [0.0]
+
+
+def throttle(max_request_per_minute):
+    with _request_lock:
+        wait = _last_request[0] + get_request_delay(max_request_per_minute) - monotonic()
+        if wait > 0:
+            sleep(wait)
+        _last_request[0] = monotonic()
+
+
 def language_contains(subset, superset):
     if subset.alpha3 != superset.alpha3:
+        return False
+    # Bazarr's "Chinese Simplified" is plain zho, while Assrt's cht is zho-TW.
+    # A regional variant other than CN must not satisfy plain zho.
+    if superset.country is None and subset.country is not None and str(subset.country) != 'CN':
         return False
     if superset.country is not None and subset.country != superset.country:
         return False
@@ -124,7 +147,7 @@ class AssrtSubtitle(Subtitle):
             return self._detail
         params = {'token': self.token, 'id': self.id}
         logger.info('Get subtitle detail: GET /sub/detail %r', params)
-        sleep(get_request_delay(self.max_request_per_minute))
+        throttle(self.max_request_per_minute)
         r = self.session.get(server_url + '/sub/detail', params=params, timeout=15)
         check_status_code(r)
         r.raise_for_status()
@@ -142,6 +165,7 @@ class AssrtSubtitle(Subtitle):
             logger.error('Can\'t get filelist from subtitle details')
             return False
         files = sub['filelist']
+        self._archive_url = sub.get('url')
 
         # zero pass: for season packs, narrow down to files matching the
         # target episode before language selection, so the language passes
@@ -154,7 +178,21 @@ class AssrtSubtitle(Subtitle):
             if episode_files:
                 files = episode_files
 
-        # first pass: guessit
+        # first pass: language keywords (chs/cht/简体/繁体...). They are unambiguous,
+        # whereas guessit maps both chs and cht to plain zho. Prefer single-language
+        # files over bilingual ones such as "chs&eng" or "CHS-ENG".
+        codes = language_converters['assrt'].codes
+        keyword_matches = [
+            f for f in files
+            if any(language_contains(Language.fromassrt(code), self.language)
+                   for code in codes if code in f['f'].lower())
+        ]
+        if keyword_matches:
+            keyword_matches.sort(key=lambda f: bool(re.search(r'eng|英|双语|雙語|&', f['f'], re.I)))
+            self._detail = keyword_matches[0]
+            return self._detail
+
+        # second pass: guessit
         for f in files:
             guess = guessit(f['f'], self.guessit_options)
             langs = set()
@@ -166,15 +204,8 @@ class AssrtSubtitle(Subtitle):
                 self._detail = f
                 return f
 
-        # second pass: keyword matching
-        codes = language_converters['assrt'].codes
-        for f in files:
-            langs = set([Language.fromassrt(k) for k in codes if k in f['f']])
-            if self.language in langs:
-                self._detail = f
-                return f
-
         # fallback: pick up first file if nothing matches
+        self._detail = files[0]
         return files[0]
 
     @property
@@ -274,7 +305,7 @@ class AssrtProvider(Provider):
             query = ' '.join([title] + suffix_keywords) if title else ' '.join(suffix_keywords)
             params = {'token': self.token, 'q': query, 'is_file': 1}
             logger.debug('Searching subtitles: GET /sub/search %r', params)
-            sleep(get_request_delay(self.max_request_per_minute))
+            throttle(self.max_request_per_minute)
             res = self.session.get(server_url + '/sub/search', params=params, timeout=15)
             check_status_code(res)
             res.raise_for_status()
@@ -321,9 +352,39 @@ class AssrtProvider(Provider):
             logger.warning('No download link available for subtitle %s, skipping', subtitle.subtitle_id)
             subtitle.content = None
             return
-        sleep(get_request_delay(self.max_request_per_minute))
+        throttle(self.max_request_per_minute)
         r = self.session.get(subtitle.download_link, timeout=15)
         check_status_code(r)
+        if not r.ok and getattr(subtitle, '_archive_url', None):
+            # Assrt's per-file extraction (/onthefly/...) redirects to /download/error/
+            # with HTTP 493 for some archives, while the whole archive downloads fine.
+            logger.info('Assrt per-file download failed (%s), extracting from the archive', r.status_code)
+            subtitle.content = fix_line_ending(self._extract_from_archive(subtitle))
+            return
         r.raise_for_status()
 
         subtitle.content = fix_line_ending(r.content)
+
+    def _extract_from_archive(self, subtitle):
+        throttle(self.max_request_per_minute)
+        r = self.session.get(subtitle._archive_url, timeout=30)
+        r.raise_for_status()
+        stream = io.BytesIO(r.content)
+        if zipfile.is_zipfile(stream):
+            archive = zipfile.ZipFile(stream)
+        elif rarfile.is_rarfile(stream):
+            archive = rarfile.RarFile(stream)
+        else:
+            raise ProviderError('Assrt archive is neither zip nor rar')
+
+        wanted = subtitle._detail['f']
+        for name in archive.namelist():
+            base = name.replace('\\', '/').rsplit('/', 1)[-1]
+            try:
+                # zip entries without the UTF-8 flag come back as cp437; on Assrt they are usually GBK
+                alt = base.encode('cp437').decode('gbk')
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                alt = base
+            if wanted in (base, alt):
+                return archive.read(name)
+        raise ProviderError(f'{wanted} not found in Assrt archive')
