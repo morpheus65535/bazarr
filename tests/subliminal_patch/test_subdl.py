@@ -888,6 +888,72 @@ def test_download_keeps_api_key_off_other_hosts(requests_mock):
     assert "x-api-key" not in requests_mock.last_request.headers
 
 
+def test_download_drops_api_key_on_redirect_to_another_host(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": "https://example.com/files/file1.srt"},
+    )
+    requests_mock.get("https://example.com/files/file1.srt", content=SRT)
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    first, second = requests_mock.request_history
+    assert first.headers["x-api-key"] == "fake-key"
+    assert second.hostname == "example.com"
+    assert "x-api-key" not in second.headers
+    assert "fake-key" not in second.url
+    assert b"hello" in sub.content
+
+
+def test_download_keeps_api_key_on_redirect_within_subdl(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": "https://files.subdl.com/abc123/file1.srt"},
+    )
+    requests_mock.get("https://files.subdl.com/abc123/file1.srt", content=SRT)
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert requests_mock.last_request.headers["x-api-key"] == "fake-key"
+    assert b"hello" in sub.content
+
+
+def test_download_drops_api_key_on_redirect_to_plain_http(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": "http://dl.subdl.com/subtitle/abc123/file1"},
+    )
+    requests_mock.get("http://dl.subdl.com/subtitle/abc123/file1", content=SRT)
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert "x-api-key" not in requests_mock.last_request.headers
+
+
+def test_download_stops_following_a_redirect_loop(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": DL_BASE + "/subtitle/abc123/file1"},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(ServiceUnavailable):
+            provider.download_subtitle(sub)
+
+    assert requests_mock.call_count == SubdlProvider.MAX_DOWNLOAD_REDIRECTS + 1
+
+
 DOWNLOAD_TOKEN_REQUIRED = {
     "status": False,
     "error": "download_token_required",

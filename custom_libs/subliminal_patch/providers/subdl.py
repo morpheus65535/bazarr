@@ -947,9 +947,31 @@ class SubdlProvider(Provider):
 
     @staticmethod
     def _is_subdl_url(url):
-        """True for subdl.com and its subdomains: the only hosts given the key."""
-        host = (urlparse(url).hostname or '').lower()
-        return host == 'subdl.com' or host.endswith('.subdl.com')
+        """True for https subdl.com and its subdomains: the only hosts given the key."""
+        parsed = urlparse(url)
+        host = (parsed.hostname or '').lower()
+        return parsed.scheme == 'https' and (host == 'subdl.com' or host.endswith('.subdl.com'))
+
+    MAX_DOWNLOAD_REDIRECTS = 5
+
+    def _get_download(self, url):
+        """GET a download url, sending the API key header to subdl.com only.
+
+        Redirects are followed here, one hop at a time, instead of by requests:
+        on a redirect to another host requests drops only ``Authorization`` and
+        would carry a custom ``x-api-key`` header along. Each hop decides again
+        from its own url, so the key never leaves subdl.com over https.
+        """
+        response = None
+        for _ in range(self.MAX_DOWNLOAD_REDIRECTS + 1):
+            headers = {'x-api-key': self.api_key} if self._is_subdl_url(url) else None
+            response = self.session.get(url, headers=headers, timeout=30, allow_redirects=False)
+            location = response.headers.get('location')
+            if not response.is_redirect or not location:
+                return response
+            url = urljoin(url, location)
+        # Still redirecting: checked() reports the 3xx as an unavailable service.
+        return response
 
     # AI translation jobs normally finish in well under a minute; poll with a
     # generous ceiling so a slow job still lands in the same download call.
@@ -1011,13 +1033,9 @@ class SubdlProvider(Provider):
         # downloads as this account. Without a key it counts as anonymous, and
         # anonymous downloads of older subtitles need a token from the
         # subtitle's web page.
-        headers = {'x-api-key': self.api_key} if self._is_subdl_url(download_link) else None
-
         subtitle.content = None
         try:
-            r = self.checked(
-                lambda: self.session.get(download_link, headers=headers, timeout=30)
-            )
+            r = self.checked(lambda: self._get_download(download_link))
         except SubdlRequestRejected as error:
             # A subtitle that no longer exists fails this download only; bazarr
             # falls through to the next candidate.
@@ -1093,10 +1111,10 @@ class SubdlProvider(Provider):
             return message.strip()
         return default
 
-    @classmethod
-    def _explained(cls, explanation, payload):
+    @staticmethod
+    def _explained(explanation, payload):
         """Our explanation, followed by the server's message when it sent one."""
-        message = cls._server_message(payload, None)
+        message = SubdlProvider._server_message(payload, None)
         return f'{explanation}: {message}' if message else explanation
 
     def _download_ai_translation(self, subtitle):
