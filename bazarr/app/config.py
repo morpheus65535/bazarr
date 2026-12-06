@@ -88,6 +88,7 @@ validators = [
     Validator('general.flask_secret_key', must_exist=True, default=hexlify(os.urandom(16)).decode(),
               is_type_of=str),
     Validator('general.ip', must_exist=True, default='*', is_type_of=str, condition=validate_ip_address),
+    Validator('general.allowed_hosts', must_exist=True, default=[], is_type_of=list),
     Validator('general.port', must_exist=True, default=6767, is_type_of=int, gte=1, lte=65535),
     Validator('general.hostname', must_exist=True, default=platform.node(), is_type_of=str),
     Validator('general.base_url', must_exist=True, default='', is_type_of=str),
@@ -179,6 +180,7 @@ validators = [
     Validator('general.concurrent_jobs', must_exist=True, default=4 if os.cpu_count() >= 4 else os.cpu_count(),
               is_type_of=int),
     Validator('general.disable_all_providers_ssl_verify', must_exist=True, default=False, is_type_of=bool),
+    Validator('general.trusted_proxy', must_exist=True, default=[], is_type_of=list),
 
     # log section
     Validator('log.include_filter', must_exist=True, default='', is_type_of=str, cast=str),
@@ -530,6 +532,9 @@ validators = [
 
     # subtitlecat section
     Validator('subtitlecat.include_machine_translated', must_exist=True, default=False, is_type_of=bool),
+
+    # subhd section
+    Validator('subhd.base_url', must_exist=True, default='https://subhd.tv', is_type_of=str),
 ]
 
 
@@ -659,6 +664,8 @@ base_url = settings.general.base_url.rstrip('/')
 ignore_keys = ['flask_secret_key']
 
 array_keys = ['oidc_allowed_subjects',
+              'allowed_hosts',
+              'trusted_proxy',
               'excluded_tags',
               'exclude',
               'included_codecs',

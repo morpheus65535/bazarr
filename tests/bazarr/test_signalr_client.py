@@ -12,9 +12,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+import requests
 from requests.exceptions import ConnectionError
 
 from app import signalr_client as sr
+from signalrcore.transport.websockets import websocket_transport as wt
 
 
 class _Section(dict):
@@ -187,14 +189,34 @@ def test_restart_stops_active_connection_then_starts(client_cls, name, job_id, l
 
 
 @pytest.mark.parametrize("client_cls, name, job_id, live_flag", CLIENTS)
-def test_restart_skips_stop_when_connection_already_down(client_cls, name, job_id, live_flag, sr_settings):
+def test_restart_stops_previous_connection_even_when_already_down(client_cls, name, job_id, live_flag,
+                                                                  sr_settings):
+    # A connection that lost its link (state 4) keeps a keep-alive checker that reconnects with the
+    # old API key, so it must be stopped as well.
     client = client_cls()
-    client.connection = _connection(state=4)
+    previous = _connection(state=4)
+    client.connection = previous
 
-    with mock.patch.object(client, "stop") as stop, mock.patch.object(client, "start") as start:
+    with mock.patch.object(client, "start") as start:
         client.restart()
 
-    stop.assert_not_called()
+    previous.stop.assert_called_once()
+    assert client.connected is False
+    start.assert_called_once()
+
+
+@pytest.mark.parametrize("client_cls, name, job_id, live_flag", CLIENTS)
+def test_restart_starts_even_when_stopping_previous_connection_fails(client_cls, name, job_id, live_flag,
+                                                                     sr_settings):
+    client = client_cls()
+    previous = _connection(state=4)
+    previous.stop.side_effect = RuntimeError("socket already gone")
+    client.connection = previous
+
+    with mock.patch.object(client, "start") as start:
+        client.restart()
+
+    previous.stop.assert_called_once()
     start.assert_called_once()
 
 
@@ -245,6 +267,31 @@ def test_stop_marks_client_disconnected(client_cls, name, job_id, live_flag, sr_
     client.stop()
 
     assert client.connected is False
+
+
+# WebsocketTransport.negotiate (vendored signalrcore)
+
+@pytest.fixture
+def transport():
+    return wt.WebsocketTransport(url="http://sonarr:8989/signalr/messages?access_token=key")
+
+
+def test_negotiate_sends_bounded_timeout(transport):
+    response = mock.MagicMock(status_code=200)
+    response.json.return_value = {}
+
+    with mock.patch.object(wt.requests, "post", return_value=response) as post:
+        transport.negotiate()
+
+    assert post.call_args.kwargs["timeout"] == wt.NEGOTIATE_TIMEOUT
+
+
+@pytest.mark.parametrize("error", [requests.exceptions.ReadTimeout, requests.exceptions.ConnectTimeout])
+def test_negotiate_timeout_raises_connection_error(transport, error):
+    # Callers retry on requests' ConnectionError, so a timed-out hub must surface as that type.
+    with mock.patch.object(wt.requests, "post", side_effect=error("hub silent")):
+        with pytest.raises(ConnectionError, match="timed out"):
+            transport.negotiate()
 
 
 # Legacy Sonarr client (Sonarr v2/v3 with the old SignalR protocol)

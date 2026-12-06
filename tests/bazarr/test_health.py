@@ -27,6 +27,7 @@ def health_settings(monkeypatch):
         use_sonarr=True, use_radarr=True,
         serie_default_enabled=False, serie_default_profile="",
         movie_default_enabled=False, movie_default_profile="",
+        allowed_hosts=["localhost"], ip="*",
     ))
     monkeypatch.setattr(health, "settings", fake)
     monkeypatch.setattr(health, "path_mappings", mock.MagicMock(
@@ -184,3 +185,58 @@ def test_check_health_skips_checks_for_disabled_integrations(check_env, health_s
     check_env.sonarr.assert_not_called()
     check_env.radarr.assert_not_called()
     check_env.backup.assert_called_once()
+
+
+# get_health_issues: host name checking
+
+def test_empty_allowed_hosts_is_reported(db, health_settings):
+    health_settings.general["allowed_hosts"] = []
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_star_allowed_hosts_is_reported(db, health_settings):
+    health_settings.general["allowed_hosts"] = ["*"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_configured_allowed_hosts_is_not_reported(db, health_settings):
+    health_settings.general["allowed_hosts"] = ["bazarr.lan"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+# get_health_issues: reverse proxy scheme
+
+@pytest.fixture
+def clean_scheme_mismatches():
+    """Reset the process-wide mismatch counter before and after a test."""
+    from app import proxy_monitor
+    proxy_monitor.reset_scheme_mismatch_count()
+    yield
+    proxy_monitor.reset_scheme_mismatch_count()
+
+
+def test_scheme_mismatch_is_reported(db, health_settings, clean_scheme_mismatches):
+    from app.proxy_monitor import ProxySchemeMonitorMiddleware
+    health_settings.general["allowed_hosts"] = ["bazarr.lan"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    middleware = ProxySchemeMonitorMiddleware(lambda environ, start_response: [b''])
+    mismatch = {'PATH_INFO': '/api/socket.io/', 'HTTP_HOST': 'bazarr.lan', 'HTTP_ORIGIN': 'https://bazarr.lan',
+                'wsgi.url_scheme': 'http'}
+    for _ in range(3):
+        middleware(mismatch, lambda *args: None)
+    issues = health.get_health_issues()
+    assert any(issue["object"] == "Reverse proxy scheme not applied" and "3 Socket.IO" in issue["issue"]
+               for issue in issues)
+
+
+def test_no_scheme_mismatch_is_not_reported(db, health_settings, clean_scheme_mismatches):
+    health_settings.general["allowed_hosts"] = ["bazarr.lan"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Reverse proxy scheme not applied" for issue in issues)

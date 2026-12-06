@@ -187,6 +187,37 @@ def test_query_requests_a_language_once_when_its_variants_are_requested(_query_p
     assert sorted(subtitle.id for subtitle in subtitles) == [1, 2]
 
 
+@pytest.fixture
+def _forced_query_provider(monkeypatch):
+    # English has one normal and one forced subtitle, so both directions of the forced filter can be checked
+    provider = SubsourceProvider(api_key="key")
+    provider.search_titles = lambda *args, **kwargs: 99
+    forced = _subsource_item(3, "english", "BluRay")
+    forced["foreignParts"] = True
+    data = {"english": [_subsource_item(1, "english", "BluRay"), forced]}
+    _fake_subtitles_api(monkeypatch, provider, data)
+    return provider
+
+
+def test_query_forced_request_drops_normal_subtitles(_forced_query_provider):
+    # a forced variant must not be satisfied by a normal subtitle, otherwise the forced search repeats forever
+    video = Movie("Movie.2020.1080p.mkv", "Movie", year=2020, imdb_id="tt1234567")
+    languages = {SubzeroLanguage.rebuild(SubzeroLanguage("eng"), forced=True)}
+
+    subtitles = SubsourceProvider.query.original(_forced_query_provider, languages, video)
+
+    assert [subtitle.id for subtitle in subtitles] == [3]
+
+
+def test_query_normal_request_drops_forced_subtitles(_forced_query_provider):
+    video = Movie("Movie.2020.1080p.mkv", "Movie", year=2020, imdb_id="tt1234567")
+    languages = {SubzeroLanguage("eng")}
+
+    subtitles = SubsourceProvider.query.original(_forced_query_provider, languages, video)
+
+    assert [subtitle.id for subtitle in subtitles] == [1]
+
+
 def test_query_follows_pages_until_the_last_one(monkeypatch):
     # 150 results at 100 per page need a second page, and no page beyond the reported count
     provider = SubsourceProvider(api_key="key")

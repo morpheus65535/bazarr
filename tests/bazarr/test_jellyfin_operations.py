@@ -160,6 +160,8 @@ def test_refresh_episode_immediate(fake, settings):
     jellyfin_refresh_item(imdb_id="tt456", is_movie=False, season=2, episode=6)
 
     assert fake.refresh_item_calls == ["ep6"]
+    # Unlike ValidationOnly, Default makes Jellyfin pick up the new external subtitle file.
+    assert fake.refresh_item_modes == [("ep6", "Default", "Default")]
 
 
 def test_refresh_episode_async(fake, settings):
@@ -228,7 +230,7 @@ def test_refresh_movie_not_found_falls_back(fake, settings):
 
 
 def test_refresh_episode_not_found_in_season(fake, settings):
-    """Series found but episode not in that season — falls back to library update."""
+    """Series found but episode not in that season — refreshes the series, not the whole library."""
     settings.jellyfin.series_library_ids = ["lib-shows"]
     settings.jellyfin.get.return_value = "immediate"
     fake.items = [make_series(id="s1", imdb_id="tt456")]
@@ -236,8 +238,88 @@ def test_refresh_episode_not_found_in_season(fake, settings):
 
     jellyfin_refresh_item(imdb_id="tt456", is_movie=False, season=1, episode=99)
 
-    # Episode 99 not found, falls back
-    assert fake.refresh_item_calls == ["lib-shows"]
+    assert fake.refresh_item_modes == [("s1", "Default", "Default")]
+
+
+def test_refresh_series_without_episode_number(fake, settings):
+    """Series found but no episode given — refreshes the series, not the whole library."""
+    settings.jellyfin.series_library_ids = ["lib-shows"]
+    settings.jellyfin.get.return_value = "immediate"
+    fake.items = [make_series(id="s1", imdb_id="tt456")]
+
+    jellyfin_refresh_item(imdb_id="tt456", is_movie=False)
+
+    assert fake.refresh_item_modes == [("s1", "Default", "Default")]
+
+
+def test_refresh_searches_with_year_from_database(fake, settings, monkeypatch):
+    """Callers pass no year, so it comes from Bazarr's database and narrows the Jellyfin query."""
+    settings.jellyfin.series_library_ids = ["lib-shows"]
+    settings.jellyfin.get.return_value = "immediate"
+    monkeypatch.setattr("bazarr.jellyfin.operations._year_from_db", lambda *args, **kwargs: 2019)
+    fake.items = [make_series(id="s1", imdb_id="tt456", year=2019)]
+    fake.episodes = {"s1": {2: [make_episode(id="ep7", index=7)]}}
+
+    jellyfin_refresh_item(imdb_id="tt456", is_movie=False, season=2, episode=7)
+
+    assert [c.get("years") for c in fake.get_items_calls] == ["2019"]
+    assert fake.refresh_item_calls == ["ep7"]
+
+
+def test_refresh_retries_without_year_when_years_differ(fake, settings, monkeypatch):
+    """Jellyfin's production year differs from Bazarr's year — the unfiltered search still finds the item."""
+    settings.jellyfin.series_library_ids = ["lib-shows"]
+    settings.jellyfin.get.return_value = "immediate"
+    monkeypatch.setattr("bazarr.jellyfin.operations._year_from_db", lambda *args, **kwargs: 2019)
+    fake.items = [make_series(id="s1", imdb_id="tt456", year=2020)]
+    fake.episodes = {"s1": {1: [make_episode(id="ep1", index=1)]}}
+
+    jellyfin_refresh_item(imdb_id="tt456", is_movie=False, season=1, episode=1)
+
+    assert [c.get("years") for c in fake.get_items_calls] == ["2019", None]
+    assert fake.refresh_item_calls == ["ep1"]
+
+
+def test_year_from_db_series(memory_session, monkeypatch):
+    import app.database as app_database
+    from app.database import TableShows
+    from bazarr.jellyfin.operations import _year_from_db
+
+    monkeypatch.setattr(app_database, "database", memory_session)
+    memory_session.add(TableShows(path="/tv/a", sonarrSeriesId=1, title="A", tvdbId=100, imdbId="tt1", year="2019"))
+    memory_session.add(TableShows(path="/tv/b", sonarrSeriesId=2, title="B", tvdbId=200, imdbId="tt2", year="2005"))
+    memory_session.commit()
+
+    assert _year_from_db(False, tvdb_id=200) == 2005
+    assert _year_from_db(False, imdb_id="tt1") == 2019
+    assert _year_from_db(False, imdb_id="tt9") is None
+
+
+def test_year_from_db_movie(memory_session, monkeypatch):
+    import app.database as app_database
+    from app.database import TableMovies
+    from bazarr.jellyfin.operations import _year_from_db
+
+    monkeypatch.setattr(app_database, "database", memory_session)
+    memory_session.add(TableMovies(path="/movies/a.mkv", radarrId=1, title="A", tmdbId="555", imdbId="tt5", year="2012"))
+    memory_session.commit()
+
+    assert _year_from_db(True, tmdb_id="555") == 2012
+    assert _year_from_db(True, imdb_id="tt5") == 2012
+
+
+def test_year_from_db_without_ids_does_not_match_null(memory_session, monkeypatch):
+    """No id must not turn into an IS NULL query that returns the year of an unrelated row."""
+    import app.database as app_database
+    from app.database import TableShows
+    from bazarr.jellyfin.operations import _year_from_db
+
+    monkeypatch.setattr(app_database, "database", memory_session)
+    memory_session.add(TableShows(path="/tv/a", sonarrSeriesId=1, title="A", tvdbId=None, imdbId=None, year="1999"))
+    memory_session.commit()
+
+    assert _year_from_db(False) is None
+    assert _year_from_db(True) is None
 
 
 def test_update_library_refreshes_each_configured(fake, settings):

@@ -108,6 +108,12 @@ def _find_item(client: JellyfinClient, is_movie: bool, library_ids: list,
             logger.debug(f"Error searching library {library_id}: {e}")
             continue
 
+    if year:
+        # Jellyfin's production year can differ from the year Bazarr knows: retry without the filter.
+        logger.debug(f"No match with year {year}, searching again without the year filter")
+        return _find_item(client, is_movie, library_ids, imdb_id=imdb_id, tmdb_id=tmdb_id,
+                          tvdb_id=tvdb_id, title=title, year=None)
+
     return None
 
 
@@ -123,6 +129,27 @@ def _find_episode(client: JellyfinClient, series_id: str, season: int,
         logger.debug(f"Error finding episode S{season:02d}E{episode:02d} in series {series_id}: {e}")
 
     return None
+
+
+def _year_from_db(is_movie: bool, imdb_id: str = None, tmdb_id: str = None, tvdb_id: int = None) -> int | None:
+    """Year of the movie or series from Bazarr's database, None if unknown."""
+    try:
+        from app.database import TableMovies, TableShows, database, select
+        table = TableMovies if is_movie else TableShows
+        if is_movie and tmdb_id:
+            cond = TableMovies.tmdbId == str(tmdb_id)
+        elif not is_movie and tvdb_id:
+            cond = TableShows.tvdbId == tvdb_id
+        elif imdb_id:
+            cond = table.imdbId == imdb_id
+        else:
+            # Comparing with None would compile to IS NULL and match an unrelated row.
+            return None
+        row = database.execute(select(table.year).where(cond)).first()
+        return int(str(row[0])[:4]) if row and row[0] else None
+    except Exception as e:
+        logger.debug(f"Could not read the year from the database: {e}")
+        return None
 
 
 def jellyfin_refresh_item(imdb_id: str = None, is_movie: bool = True, season: int = None,
@@ -156,6 +183,11 @@ def jellyfin_refresh_item(imdb_id: str = None, is_movie: bool = True, season: in
 
         immediate = settings.jellyfin.get('refresh_method', 'immediate') == 'immediate'
 
+        # Without a year filter Jellyfin may return the whole library with provider ids on only a few items
+        # (Jellyfin 12: 1,110 items, 20 with ids), so the id match misses. Callers pass no year: use the database.
+        if not year:
+            year = _year_from_db(is_movie, imdb_id, tmdb_id, tvdb_id)
+
         if is_movie:
             item = _find_item(client, is_movie=True, library_ids=library_ids,
                               imdb_id=imdb_id, tmdb_id=tmdb_id, title=title, year=year)
@@ -166,19 +198,23 @@ def jellyfin_refresh_item(imdb_id: str = None, is_movie: bool = True, season: in
         else:
             series = _find_item(client, is_movie=False, library_ids=library_ids,
                                 imdb_id=imdb_id, tvdb_id=tvdb_id, title=title, year=year)
-            if series and season is not None and episode is not None:
-                if immediate:
-                    episode_id = _find_episode(client, series['Id'], season, episode)
-                    if episode_id:
-                        client.refresh_item(episode_id)
-                        logger.info(f"Refreshed episode in Jellyfin (immediate): "
-                                    f"S{season:02d}E{episode:02d}")
-                        return
+            if series and immediate:
+                # A found series is never given up for a full library update: refresh the episode, or the
+                # whole series when the episode cannot be matched. "Default" picks up new external subtitles.
+                episode_id = (_find_episode(client, series['Id'], int(season), int(episode))
+                              if season is not None and episode is not None else None)
+                if episode_id:
+                    client.refresh_item(episode_id, metadata_refresh_mode='Default', image_refresh_mode='Default')
+                    logger.info(f"Refreshed episode in Jellyfin (immediate): S{int(season):02d}E{int(episode):02d}")
                 else:
-                    _refresh_or_report(client, immediate, path=series.get('Path'))
-                    logger.info(f"Reported series update to Jellyfin (async): "
-                                f"{series.get('Path')} S{season:02d}E{episode:02d}")
-                    return
+                    client.refresh_item(series['Id'], metadata_refresh_mode='Default', image_refresh_mode='Default')
+                    logger.info(f"Episode not matched, refreshed the series in Jellyfin: {series.get('Path')}")
+                return
+            if series and season is not None and episode is not None:
+                _refresh_or_report(client, immediate, path=series.get('Path'))
+                logger.info(f"Reported series update to Jellyfin (async): "
+                            f"{series.get('Path')} S{season:02d}E{episode:02d}")
+                return
 
         # Fallback: full library update
         logger.warning(f"Item not found in Jellyfin (IMDB: {imdb_id}, TMDB: {tmdb_id}, TVDB: {tvdb_id}), "

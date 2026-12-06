@@ -82,6 +82,21 @@ def test_run_reserved_job_does_not_duplicate_running_entry(queue, monkeypatch):
     assert queue.jobs_completed_queue[-1].job_id == job_id
 
 
+def test_run_job_moves_job_to_failed_queue_when_job_failed_is_raised(queue, monkeypatch):
+    def fail(**kwargs):
+        raise jobs_queue_module.JobFailed("download failed")
+
+    monkeypatch.setattr(jobs_queue_module.importlib, "import_module",
+                        lambda name: type("M", (), {"update_series": staticmethod(fail)}))
+    job_id = _add_other(queue, "series")
+    job = queue._reserve_next_runnable_job()
+
+    assert queue._run_job(job_instance=job, reserved=True) is False
+    assert len(queue.jobs_running_queue) == 0
+    assert queue.jobs_failed_queue[-1].job_id == job_id
+    assert queue.jobs_failed_queue[-1].status == "failed"
+
+
 def _cancel(queue, job_id):
     job = next(job for job in queue.jobs_pending_queue if job.job_id == job_id)
     queue.jobs_pending_queue.remove(job)

@@ -13,6 +13,11 @@ from ...protocol.json_hub_protocol import JsonHubProtocol
 from ..base_transport import BaseTransport
 from ...helpers import Helpers
 
+# (connect, read) timeouts in seconds for the negotiate request, so a hub that accepts the TCP
+# connection but never answers cannot block the keep-alive or start thread forever.
+NEGOTIATE_TIMEOUT = (10, 30)
+
+
 class WebsocketTransport(BaseTransport):
     def __init__(self,
             url="",
@@ -102,8 +107,12 @@ class WebsocketTransport(BaseTransport):
         negotiate_url = Helpers.get_negotiate_url(self.url)
         self.logger.debug("Negotiate url:{0}".format(negotiate_url))
 
-        response = requests.post(
-            negotiate_url, headers=self.headers, verify=self.verify_ssl)
+        try:
+            response = requests.post(
+                negotiate_url, headers=self.headers, verify=self.verify_ssl, timeout=NEGOTIATE_TIMEOUT)
+        except requests.exceptions.Timeout as ex:
+            # Raised as a ConnectionError so callers that retry on connection failures keep retrying.
+            raise requests.exceptions.ConnectionError(f"SignalR negotiate timed out: {ex}") from ex
         self.logger.debug(
             "Response status code{0}".format(response.status_code))
 

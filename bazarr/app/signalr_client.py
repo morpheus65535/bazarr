@@ -145,8 +145,12 @@ class SonarrSignalrClient:
 
     def restart(self):
         if self.connection:
-            if self.connection.transport.state.value in [0, 1, 2]:
+            # Stop the previous connection whatever its state: one that already lost its link still has a
+            # keep-alive checker that would keep reconnecting with the old API key.
+            try:
                 self.stop()
+            except Exception:
+                logging.debug('BAZARR could not cleanly stop the previous Sonarr SignalR connection.', exc_info=True)
         if settings.general.use_sonarr and not args.no_signalr:
             self.start()
         else:
@@ -218,8 +222,12 @@ class RadarrSignalrClient:
 
     def restart(self):
         if self.connection:
-            if self.connection.transport.state.value in [0, 1, 2]:
+            # Stop the previous connection whatever its state: one that already lost its link still has a
+            # keep-alive checker that would keep reconnecting with the old API key.
+            try:
                 self.stop()
+            except Exception:
+                logging.debug('BAZARR could not cleanly stop the previous Radarr SignalR connection.', exc_info=True)
         if settings.general.use_radarr and not args.no_signalr:
             self.start()
         else:
