@@ -6,6 +6,7 @@ from languages import get_languages
 import subtitles.manual as manual
 import subtitles.pool as subtitle_pool
 import subtitles.utils as subtitle_utils
+from app.jobs_queue import JobFailed
 from constants import HI_EXCLUDED
 
 
@@ -37,6 +38,15 @@ def manual_module(bind_wanted_database, monkeypatch):
     monkeypatch.setattr(manual, "send_notifications_movie", _no_op)
     monkeypatch.setattr(manual.jobs_queue, "update_job_name", _no_op)
     return manual
+
+
+@pytest.fixture
+def job_name_updates(manual_module, monkeypatch):
+    updates = []
+    monkeypatch.setattr(
+        manual_module.jobs_queue, "update_job_name", lambda **kwargs: updates.append(kwargs["new_job_name"])
+    )
+    return updates
 
 
 @pytest.fixture
@@ -131,7 +141,7 @@ def test_manual_search_accepts_empty_profile_fallback(monkeypatch, profile_id):
 
 
 def test_episode_manual_download_handles_none_audio_list_and_message_less_result(
-    manual_module, show_row_factory, episode_row_factory, monkeypatch
+    manual_module, show_row_factory, episode_row_factory, job_name_updates, monkeypatch
 ):
     show_row_factory(sonarrSeriesId=5, title="Series", profileId=44)
     episode_row_factory(sonarrSeriesId=5, sonarrEpisodeId=11, title="Pilot", season=1, episode=2)
@@ -155,10 +165,14 @@ def test_episode_manual_download_handles_none_audio_list_and_message_less_result
 
     assert result == ("", 204)
     assert notifications == []
+    assert job_name_updates == [
+        "Manually downloading Subtitles for Series - S01E02 - Pilot",
+        "Manually downloaded Subtitles for Series - S01E02 - Pilot",
+    ]
 
 
 def test_movie_manual_download_handles_none_audio_list_and_message_less_result(
-    manual_module, movie_row_factory, monkeypatch
+    manual_module, movie_row_factory, job_name_updates, monkeypatch
 ):
     movie_row_factory(radarrId=7)
     notifications = []
@@ -180,6 +194,66 @@ def test_movie_manual_download_handles_none_audio_list_and_message_less_result(
 
     assert result == ("", 204)
     assert notifications == []
+    assert job_name_updates == [
+        "Manually downloading Subtitles for Movie (2024)",
+        "Manually downloaded Subtitles for Movie (2024)",
+    ]
+
+
+def test_episode_manual_download_marks_job_as_failed_when_download_is_invalid(
+    manual_module, show_row_factory, episode_row_factory, job_name_updates, monkeypatch
+):
+    show_row_factory(sonarrSeriesId=5, title="Series", profileId=44)
+    episode_row_factory(sonarrSeriesId=5, sonarrEpisodeId=11, title="Pilot", season=1, episode=2)
+    monkeypatch.setattr(manual_module, "get_audio_profile_languages", _no_op)
+    monkeypatch.setattr(
+        manual_module, "manual_download_subtitle",
+        lambda *args, **kwargs: "Downloaded subtitles isn't valid. Check log.",
+    )
+
+    with pytest.raises(JobFailed, match="Downloaded subtitles isn't valid"):
+        manual_module.episode_manually_download_specific_subtitle(
+            sonarr_series_id=5,
+            sonarr_episode_id=11,
+            hi="False",
+            forced="False",
+            use_original_format="False",
+            selected_provider="provider",
+            subtitle="sub-id",
+            job_id="job",
+        )
+
+    assert job_name_updates[-1] == (
+        "Failed to manually download Subtitles for Series - S01E02 - Pilot: "
+        "Downloaded subtitles isn't valid. Check log."
+    )
+
+
+def test_movie_manual_download_marks_job_as_failed_when_download_is_invalid(
+    manual_module, movie_row_factory, job_name_updates, monkeypatch
+):
+    movie_row_factory(radarrId=7)
+    monkeypatch.setattr(manual_module, "get_audio_profile_languages", _no_op)
+    monkeypatch.setattr(
+        manual_module, "manual_download_subtitle",
+        lambda *args, **kwargs: "Downloaded subtitles isn't valid. Check log.",
+    )
+
+    with pytest.raises(JobFailed, match="Downloaded subtitles isn't valid"):
+        manual_module.movie_manually_download_specific_subtitle(
+            radarr_id=7,
+            hi="False",
+            forced="False",
+            use_original_format="False",
+            selected_provider="provider",
+            subtitle="sub-id",
+            job_id="job",
+        )
+
+    assert job_name_updates[-1] == (
+        "Failed to manually download Subtitles for Movie (2024): "
+        "Downloaded subtitles isn't valid. Check log."
+    )
 
 
 def test_get_video_skips_scene_name_refinement_for_none(monkeypatch):

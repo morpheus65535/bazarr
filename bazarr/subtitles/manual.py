@@ -18,7 +18,7 @@ from utilities.helper import get_target_folder, force_unicode
 from utilities.path_mappings import path_mappings
 from app.database import (database, get_profiles_list, select, TableEpisodes, TableShows, get_audio_profile_languages,
                           get_profile_id, TableMovies)
-from app.jobs_queue import jobs_queue
+from app.jobs_queue import JobFailed, jobs_queue
 from app.notifier import send_notifications, send_notifications_movie
 from sonarr.history import history_log
 from radarr.history import history_log_movie
@@ -255,6 +255,12 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
     logging.debug(f'BAZARR Ended manually downloading Subtitles for file: {path}')
 
 
+def _fail_manual_download_job(job_id, job_details, error_message):
+    jobs_queue.update_job_name(job_id=job_id,
+                               new_job_name=f"Failed to manually download Subtitles for {job_details}: {error_message}")
+    raise JobFailed(error_message)
+
+
 def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode_id, hi, forced, use_original_format,
                                                 selected_provider, subtitle, job_id=None):
     if not job_id:
@@ -280,9 +286,8 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
     title = episodeInfo.title
     season_part = format_episode_part(episodeInfo.season)
     episode_part = format_episode_part(episodeInfo.episode)
-    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {title} - "
-                                                           f"S{season_part}E{episode_part} - "
-                                                           f"{episodeInfo.episodeTitle}")
+    job_details = f"{title} - S{season_part}E{episode_part} - {episodeInfo.episodeTitle}"
+    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {job_details}")
     episodePath = path_mappings.path_replace(episodeInfo.path)
     sceneName = episodeInfo.sceneName or None
 
@@ -293,20 +298,22 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
                                           sceneName, title, 'series', use_original_format,
                                           profile_id=get_profile_id(episode_id=sonarr_episode_id), job_id=job_id)
     except OSError:
-        return 'Unable to save subtitles file', 500
+        _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                  error_message='Unable to save subtitles file')
     else:
         if isinstance(result, str):
-            return result, 500
+            _fail_manual_download_job(job_id=job_id, job_details=job_details, error_message=result)
         elif result:
             store_subtitles(sonarr_episode_id)
             history_log(2, sonarr_series_id, sonarr_episode_id, result)
             if not settings.general.dont_notify_manual_actions and hasattr(result, 'message'):
                 send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
+            jobs_queue.update_job_name(job_id=job_id,
+                                       new_job_name=f"Manually downloaded Subtitles for {job_details}")
             return '', 204
-    finally:
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloaded Subtitles for {title} - "
-                                                               f"S{season_part}E{episode_part} - "
-                                                               f"{episodeInfo.episodeTitle}")
+        else:
+            _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                      error_message='Something went wrong, check the logs for error')
 
 
 def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_original_format, selected_provider, subtitle,
@@ -327,8 +334,8 @@ def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_origina
         return 'Movie not found', 404
 
     title = movieInfo.title
-    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {title} "
-                                                           f"({movieInfo.year})")
+    job_details = f"{title} ({movieInfo.year})"
+    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {job_details}")
     moviePath = path_mappings.path_replace_movie(movieInfo.path)
     sceneName = movieInfo.sceneName or None
 
@@ -339,19 +346,22 @@ def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_origina
                                           sceneName, title, 'movie', use_original_format,
                                           profile_id=get_profile_id(movie_id=radarr_id), job_id=job_id)
     except OSError:
-        return 'Unable to save subtitles file', 500
+        _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                  error_message='Unable to save subtitles file')
     else:
         if isinstance(result, str):
-            return result, 500
+            _fail_manual_download_job(job_id=job_id, job_details=job_details, error_message=result)
         elif result:
             store_subtitles_movie(radarr_id)
             history_log_movie(2, radarr_id, result)
             if not settings.general.dont_notify_manual_actions and hasattr(result, 'message'):
                 send_notifications_movie(radarr_id, result.message)
+            jobs_queue.update_job_name(job_id=job_id,
+                                       new_job_name=f"Manually downloaded Subtitles for {job_details}")
             return '', 204
-    finally:
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloaded Subtitles for {title} "
-                                                               f"({movieInfo.year})")
+        else:
+            _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                      error_message='Something went wrong, check the logs for error')
 
 
 def _get_language_obj(profile_id):
