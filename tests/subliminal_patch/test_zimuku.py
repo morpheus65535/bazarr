@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import pytest
 from PIL import Image
@@ -12,25 +13,35 @@ from subliminal_patch.providers.zimuku import (
 )
 
 
-@pytest.fixture
-def sample_7z_bytes():
+def _make_7z(entries):
+    """Build a 7z archive from an ordered list of (archive name, content) pairs."""
     buf = io.BytesIO()
-    with tempfile.NamedTemporaryFile(suffix=".srt") as f1, \
-         tempfile.NamedTemporaryFile(suffix=".ass") as f2, \
-         tempfile.NamedTemporaryFile(suffix=".txt") as f3:
-        f1.write(b"1\n00:00:01,000 --> 00:00:04,000\nHello Simplified\n")
-        f1.flush()
-        f2.write(b"[Script Info]\nTitle: Traditional\n")
-        f2.flush()
-        f3.write(b"Visit zimuku.org for more subtitles\n")
-        f3.flush()
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        paths = []
+        for index, (arcname, content) in enumerate(entries):
+            # TemporaryDirectory keeps this working on Windows, where an open
+            # NamedTemporaryFile cannot be reopened for reading.
+            path = os.path.join(tmp_dir, "entry{}".format(index))
+            with open(path, "wb") as f:
+                f.write(content)
+            paths.append((path, arcname))
 
         with SevenZipFile(buf, "w") as z:
-            z.write(f1.name, "Test.Show.S01E01.1080p.简英.srt")
-            z.write(f2.name, "Test.Show.S01E01.1080p.繁体.ass")
-            z.write(f3.name, "readme.txt")
+            for path, arcname in paths:
+                z.write(path, arcname)
 
     return buf.getvalue()
+
+
+@pytest.fixture
+def sample_7z_bytes():
+    return _make_7z([
+        ("Test.Show.S01E01.1080p.简英.srt",
+         b"1\n00:00:01,000 --> 00:00:04,000\nHello Simplified\n"),
+        ("Test.Show.S01E01.1080p.繁体.ass",
+         b"[Script Info]\nTitle: Traditional\n"),
+        ("readme.txt", b"Visit zimuku.org for more subtitles\n"),
+    ])
 
 
 def test_seven_zip_archive_namelist_and_read(sample_7z_bytes):
@@ -52,12 +63,83 @@ def test_seven_zip_archive_namelist_and_read(sample_7z_bytes):
         assert archive.read("nonexistent.srt") is None
 
 
+_TXT_INSTRUCTIONS = (
+    "ass为特效字幕\n"
+    "本字幕由 XX 字幕组制作，仅供学习交流，禁止商用。\n"
+    "更多字幕请访问 zimuku.org\n"
+).encode("utf-8")
+
+_VALID_SRT = b"1\n00:00:01,000 --> 00:00:04,000\nGenuine subtitle\n"
+
+_VALID_ASS = (
+    "[Script Info]\n"
+    "ScriptType: v4.00+\n"
+    "\n"
+    "[Events]\n"
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Genuine ASS subtitle\n"
+).encode("utf-8")
+
+
 def test_get_subtitle_from_7z_archive(sample_7z_bytes):
     with SevenZipArchive(sample_7z_bytes) as archive:
         content = _get_subtitle_from_archive(archive)
         assert content is not None
-        # Should prefer bilingual '简英' (score: ass/srt (1) + 简英 (4) = 5) over '繁体' (score 3)
+        # Should prefer bilingual '简英' (score 4) over '繁体' (score 2)
         assert b"Hello Simplified" in content
+
+
+def test_get_subtitle_from_7z_archive_prefers_subtitles_over_txt_instructions():
+    archive_bytes = _make_7z([
+        ("ass为特效字幕.txt", _TXT_INSTRUCTIONS),
+        ("srt无特效.txt", _TXT_INSTRUCTIONS),
+        ("Test.Movie.2026.2160p.zh-en.srt", _VALID_SRT),
+        ("Test.Movie.2026.2160p.typeset.ass", _VALID_ASS),
+    ])
+
+    with SevenZipArchive(archive_bytes) as archive:
+        content = _get_subtitle_from_archive(archive)
+
+    assert content == _VALID_SRT
+
+
+def test_get_subtitle_from_7z_archive_prefers_bilingual_release_suffix():
+    plain = b"1\n00:00:01,000 --> 00:00:04,000\nPlain\n"
+    bilingual = b"1\n00:00:01,000 --> 00:00:04,000\nBilingual\n"
+    archive_bytes = _make_7z([
+        ("Test.Movie.2026.1080p.srt", plain),
+        ("Test.Movie.2026.1080p.zh-en.srt", bilingual),
+    ])
+
+    with SevenZipArchive(archive_bytes) as archive:
+        content = _get_subtitle_from_archive(archive)
+
+    assert content == bilingual
+
+
+def test_get_subtitle_from_7z_archive_falls_back_to_next_valid_candidate():
+    archive_bytes = _make_7z([
+        ("empty.srt", b""),
+        ("instructions.ass", _TXT_INSTRUCTIONS),
+        ("valid.ass", _VALID_ASS),
+    ])
+
+    with SevenZipArchive(archive_bytes) as archive:
+        content = _get_subtitle_from_archive(archive)
+
+    assert content == _VALID_ASS
+
+
+def test_get_subtitle_from_7z_archive_keeps_valid_txt_subtitles():
+    archive_bytes = _make_7z([
+        ("instructions.txt", _TXT_INSTRUCTIONS),
+        ("subtitle.txt", _VALID_SRT),
+    ])
+
+    with SevenZipArchive(archive_bytes) as archive:
+        content = _get_subtitle_from_archive(archive)
+
+    assert content == _VALID_SRT
 
 
 def test_seven_zip_archive_from_stream(sample_7z_bytes):

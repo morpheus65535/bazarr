@@ -15,6 +15,7 @@ try:
 except ImportError:
     from urllib.parse import urljoin
 
+import pysubs2
 import rarfile
 from babelfish import language_converters
 from subzero.language import Language
@@ -645,10 +646,34 @@ class ZimukuProvider(Provider):
             logger.debug("Could not extract subtitle from %r", archive)
 
 
-def _get_subtitle_from_archive(archive):
-    extract_subname, max_score = "", -1
+def _is_valid_subtitle_content(content):
+    """Return True when content can be parsed as a supported subtitle format."""
+    if not content or not content.strip():
+        return False
 
-    for subname in archive.namelist():
+    for encoding in ("utf-8-sig", "utf-16", "gb18030", "big5", "cp1252"):
+        try:
+            text = content.decode(encoding)
+        except (LookupError, UnicodeError):
+            continue
+
+        # Autodetection handles most formats, but fails on minimal ASS files
+        # without a styles section and on MicroDVD files without an FPS header.
+        for format_, kwargs in ((None, {}), ("ass", {}), ("microdvd", {"fps": 25})):
+            try:
+                if len(pysubs2.SSAFile.from_string(text, format_=format_, **kwargs)) > 0:
+                    return True
+            except Exception:
+                continue
+
+    return False
+
+
+def _get_subtitle_from_archive(archive):
+    candidates = []
+    namelist = archive.namelist()
+
+    for subname in namelist:
         # discard hidden files
         if os.path.split(subname)[-1].startswith("."):
             continue
@@ -664,25 +689,41 @@ def _get_subtitle_from_archive(archive):
         except Exception:
             decoded_name = name_lower
 
+        # .txt files are often release instructions, so rank them below files
+        # with an unambiguous subtitle extension while keeping them eligible.
+        extension_priority = 0 if name_lower.endswith(".txt") else 1
+
         # prefer ass/ssa/srt subtitles with double languages or simplified/traditional chinese
-        score = ("ass" in name_lower or "ssa" in name_lower or "srt" in name_lower) * 1
+        score = 0
         if "简体" in decoded_name or "chs" in name_lower or ".gb." in name_lower:
             score += 2
         if "繁体" in decoded_name or "cht" in name_lower or ".big5." in name_lower:
             score += 2
-        if "chs.eng" in name_lower or "chs&eng" in name_lower or "cht.eng" in name_lower or "cht&eng" in name_lower:
+        if any(w in name_lower for w in ("chs.eng", "chs&eng", "cht.eng", "cht&eng", "zh-en")):
             score += 2
         if any(w in decoded_name for w in ["中英", "简英", "繁英", "双语", "简体&英文", "繁体&英文"]):
             score += 4
-        logger.debug("subtitle {}, score: {}".format(subname, score))
-        if score > max_score:
-            max_score = score
-            extract_subname = subname
+        logger.debug(
+            "subtitle {}, score: {}, extension priority: {}".format(
+                subname, score, extension_priority
+            )
+        )
+        candidates.append((extension_priority, score, subname))
 
-    if max_score != -1:
-        return archive.read(extract_subname)
+    for _, _, subname in sorted(candidates, key=lambda candidate: candidate[:2], reverse=True):
+        try:
+            content = archive.read(subname)
+        except Exception as e:
+            logger.debug("Unable to read subtitle %r from archive: %s", subname, e)
+            continue
 
-    sup_files = [subname for subname in archive.namelist() if subname.lower().endswith(".sup")]
+        if _is_valid_subtitle_content(content):
+            logger.debug("Selected subtitle %r from archive", subname)
+            return content
+
+        logger.debug("Invalid subtitle candidate %r in archive", subname)
+
+    sup_files = [subname for subname in namelist if subname.lower().endswith(".sup")]
     if sup_files:
         logger.debug("Zimuku archive only contains unsupported SUP/PGS files: %r", sup_files)
     return None
