@@ -103,6 +103,10 @@ class JobCanceled(Exception):
     pass
 
 
+class JobFailed(Exception):
+    """Raised by a job function to mark the job as failed without an unexpected error traceback."""
+
+
 class JobsQueue:
     """
     Manages a queue of jobs, tracks their states, and processes them.
@@ -754,6 +758,12 @@ class JobsQueue:
             self.jobs_running_queue.remove(job)
             self.jobs_canceled_queue.append(job)
             return True
+        except JobFailed as e:
+            logging.error(f"Job {job.job_name} ({job.job_id}) failed: {e}")
+            job.status = 'failed'
+            self.jobs_running_queue.remove(job)
+            self.jobs_failed_queue.append(job)
+            return False
         except Exception as e:
             logging.exception(f"Exception raised while running function: {e}")
             job.status = 'failed'
