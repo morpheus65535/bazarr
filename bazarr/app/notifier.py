@@ -1,7 +1,6 @@
 # coding=utf-8
 
 from apprise import Apprise, AppriseAsset, NotifyFormat
-from html import escape
 import logging
 import re
 from urllib.parse import quote
@@ -143,30 +142,31 @@ _RESULT_RE = re.compile(r'^(?P<language>.+) subtitles (?P<action>upgraded|manual
 def _send(providers, media_variables, media_title, message, links):
     asset = AppriseAsset(async_mode=False)
     apobj = Apprise(asset=asset)
-    telegram = Apprise(asset=asset)
+    enhanced = Apprise(asset=asset)
 
     for provider in providers:
-        if provider.name == "Telegram" and settings.general.enhanced_telegram_notifications:
-            telegram.add(provider.url)
-        elif provider.name in {"Form", "XML", "JSON"}:
+        if provider.name in {"Form", "XML", "JSON"}:
+            # Machine-readable endpoints always get the legacy message
             apobj.add(_expand_notifier_url(provider.url, media_variables))
+        elif settings.general.enhanced_notifications:
+            enhanced.add(provider.url)
         else:
             apobj.add(provider.url)
 
     if len(apobj):
         apobj.notify(title='Bazarr notification', body=f"{media_title} : {message}")
 
-    if len(telegram):
-        # Radarr/Sonarr layout: bold title, media, details, then one link per line
+    if len(enhanced):
+        # Radarr/Sonarr layout: title, media, details, one link per line. Plain text: Apprise applies the
+        # native formatting (bold title, escaping) of each service.
         title = 'Bazarr notification'
         lines = [media_title, message]
         if m := _RESULT_RE.match(message):
             title = f"Bazarr - Subtitle {m['action'].title()}"
             lines = [media_title, f"Language: {m['language']}", f"Provider: {m['provider']}",
                      f"Score: {m['score']}%"]
-        html_body = '\n'.join(escape(line, quote=False) for line in lines) + ''.join(
-            f'\n<a href="{escape(url)}">{label}</a>' for label, url in links)
-        telegram.notify(title=title, body=html_body, body_format=NotifyFormat.HTML)
+        lines += [f"{label}: {url}" for label, url in links]
+        enhanced.notify(title=title, body='\n'.join(lines), body_format=NotifyFormat.TEXT)
 
 
 def _build_media_variables(record, prefix):

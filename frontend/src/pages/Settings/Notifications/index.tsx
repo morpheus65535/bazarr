@@ -56,15 +56,16 @@ const SettingsNotificationsView: FunctionComponent = () => {
           movie synced by a LIVE event.
         </Message>
         <Check
-          label="Enhanced Telegram notifications"
-          settingKey="settings-general-enhanced_telegram_notifications"
+          label="Enhanced notifications"
+          settingKey="settings-general-enhanced_notifications"
         ></Check>
         <Message>
-          Format Telegram notifications like Radarr and Sonarr: event title,
-          language, provider, score and links to IMDb, TMDb, TVDb and Trakt.
+          Format notifications like Radarr and Sonarr: event title, language,
+          provider, score and links to IMDb, TMDb, TVDb and Trakt. Form, XML
+          and JSON providers are not affected.
         </Message>
         <Alert color="yellow" variant="light" mt="xs">
-          This changes the content of the Telegram message. Third-party
+          This changes the title and content of your notifications. Third-party
           software that parses Bazarr notifications (such as Notifiarr) may stop
           working. Disabled by default.
         </Alert>
