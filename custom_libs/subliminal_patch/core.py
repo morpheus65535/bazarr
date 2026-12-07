@@ -392,8 +392,9 @@ class SZProviderPool(ProviderPool):
                     continue
 
                 # Providers can expose multiple language variants of one archive
-                # under the same persistent subtitle ID.
-                key = (s.id, s.language.basename)
+                # under the same persistent subtitle ID. Language equality includes
+                # the country, script, forced and hearing-impaired flags.
+                key = (s.id, s.language)
                 if key in seen:
                     continue
 
