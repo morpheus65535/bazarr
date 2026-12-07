@@ -115,11 +115,17 @@ def test_send_enhanced_applies_to_all_providers_except_webhooks(monkeypatch):
     assert sent['json://x'] == {'title': 'Bazarr notification', 'body': f'A & B (2020) : {RESULT}'}
 
 
-def test_send_enhanced_unrecognised_message_keeps_generic_title(monkeypatch):
+def test_send_enhanced_no_missing_subtitles_title(monkeypatch):
     sent = _run(monkeypatch, True, ['Telegram'], 'There are no missing subtitles in this movie.')
 
-    assert sent['telegram://x']['title'] == 'Bazarr notification'
+    assert sent['telegram://x']['title'] == 'Bazarr - No Missing Subtitles'
     assert sent['telegram://x']['body'].startswith('A & B (2020)\nThere are no missing subtitles')
+
+
+def test_send_enhanced_unrecognised_message_uses_generic_title(monkeypatch):
+    sent = _run(monkeypatch, True, ['Telegram'], 'Something else happened.')
+
+    assert sent['telegram://x']['title'] == 'Bazarr - Notification'
 
 
 def test_send_unchanged_when_enhanced_disabled(monkeypatch):

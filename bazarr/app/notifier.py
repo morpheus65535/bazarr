@@ -159,9 +159,11 @@ def _send(providers, media_variables, media_title, message, links):
     if len(enhanced):
         # Radarr/Sonarr layout: title, media, details, one link per line. Plain text: Apprise applies the
         # native formatting (bold title, escaping) of each service.
-        title = 'Bazarr notification'
+        title = 'Bazarr - Notification'
         lines = [media_title, message]
-        if m := _RESULT_RE.match(message):
+        if message.startswith('There are no missing subtitles'):
+            title = 'Bazarr - No Missing Subtitles'
+        elif m := _RESULT_RE.match(message):
             title = f"Bazarr - Subtitle {m['action'].title()}"
             lines = [media_title, f"Language: {m['language']}", f"Provider: {m['provider']}",
                      f"Score: {m['score']}%"]
