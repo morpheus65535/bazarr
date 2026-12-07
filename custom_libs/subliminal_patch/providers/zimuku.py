@@ -50,7 +50,7 @@ class ZimukuSubtitle(Subtitle):
 
     provider_name = "zimuku"
 
-    def __init__(self, language, page_link, version, session, year):
+    def __init__(self, language, page_link, version, session, year, mixed_chinese=False):
         super(ZimukuSubtitle, self).__init__(language, page_link=page_link)
         self.version = version
         self.release_info = version
@@ -58,6 +58,7 @@ class ZimukuSubtitle(Subtitle):
         self.encoding = "utf-8"
         self.session = session
         self.year = year
+        self.mixed_chinese = mixed_chinese
         self.matches = set()
 
     @property
@@ -451,7 +452,8 @@ class ZimukuProvider(Provider):
             # but will have its own file when downloaded and extracted.
             for language in language_list:
                 subs.append(
-                    self.subtitle_class(language, sub_page_link, name, backup_session, year)
+                    self.subtitle_class(language, sub_page_link, name, backup_session, year,
+                                        mixed_chinese=has_china and has_hk)
                 )
 
         return subs
@@ -607,17 +609,20 @@ class ZimukuProvider(Provider):
         if rarfile.is_rarfile(archive_stream):
             logger.debug("Identified rar archive")
             archive = rarfile.RarFile(archive_stream)
-            subtitle_content = _get_subtitle_from_archive(archive)
+            subtitle_content = _get_subtitle_from_archive(
+                archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False))
         elif zipfile.is_zipfile(archive_stream):
             logger.debug("Identified zip archive")
             archive = zipfile.ZipFile(archive_stream)
-            subtitle_content = _get_subtitle_from_archive(archive)
+            subtitle_content = _get_subtitle_from_archive(
+                archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False))
         elif archive_stream.seek(0) == 0 and is_7zfile(archive_stream) or ".7z" in filename:
             logger.debug("Identified 7z archive")
             try:
                 archive = SevenZipArchive(archive_stream)
                 try:
-                    subtitle_content = _get_subtitle_from_archive(archive)
+                    subtitle_content = _get_subtitle_from_archive(
+                        archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False))
                 finally:
                     archive.close()
             except Exception as e:
@@ -669,8 +674,51 @@ def _is_valid_subtitle_content(content):
     return False
 
 
-def _get_subtitle_from_archive(archive):
+# Archive member labels are not ISO language codes. In particular, "cht"
+# is a release-name convention, not the ISO 639-3 code for Chinese.
+_CHINESE_VARIANT_LABELS = {
+    "chs": (
+        r"(?<![a-z0-9])(?:chs|chn|zh[-_.](?:cn|sg|hans)|gb(?:2312|k|18030)?)(?![a-z0-9])",
+        ("简体", "簡體", "简中", "簡中", "简英", "簡英", "简日", "簡日"),
+    ),
+    "cht": (
+        r"(?<![a-z0-9])(?:cht|twn|zh[-_.](?:tw|hk|mo|hant)|big5)(?![a-z0-9])",
+        ("繁体", "繁體", "繁中", "繁英", "繁日"),
+    ),
+}
+
+
+def _chinese_variant_labels(name):
+    """Return explicit script labels, checking the filename before its folders."""
+    for part in reversed(name.replace("\\", "/").lower().split("/")):
+        names = [part]
+        try:
+            names.append(part.encode("cp437").decode("gbk"))
+        except (UnicodeError, LookupError):
+            pass
+        labels = {
+            variant
+            for variant, (pattern, markers) in _CHINESE_VARIANT_LABELS.items()
+            if any(re.search(pattern, n) or any(marker in n for marker in markers) for n in names)
+        }
+        if labels:
+            return labels
+    return set()
+
+
+def _requested_chinese_variant(language):
+    if language is None or language.alpha3 != "zho":
+        return None
+    if str(language.script) == "Hant":
+        return "cht"
+    if str(language.script) == "Hans":
+        return "chs"
+    return "cht" if str(language.country) in ("TW", "HK", "MO") else "chs"
+
+
+def _get_subtitle_from_archive(archive, language=None, *, mixed_chinese=False):
     candidates = []
+    requested_variant = _requested_chinese_variant(language)
     namelist = archive.namelist()
 
     for subname in namelist:
@@ -708,9 +756,24 @@ def _get_subtitle_from_archive(archive):
                 subname, score, extension_priority
             )
         )
-        candidates.append((extension_priority, score, subname))
+        labels = _chinese_variant_labels(subname) if requested_variant else set()
+        candidates.append((extension_priority, score, subname, labels))
 
-    for _, _, subname in sorted(candidates, key=lambda candidate: candidate[:2], reverse=True):
+    if requested_variant:
+        # Never return a known opposite variant. With an explicitly labelled
+        # archive or a page advertising both Chinese variants, an unlabelled
+        # member is ambiguous. Retain legacy selection for entirely unlabelled
+        # archives advertised as a single Chinese variant.
+        labelled = any(candidate[3] for candidate in candidates)
+        if labelled or mixed_chinese:
+            candidates = [
+                candidate for candidate in candidates
+                if candidate[3] == {requested_variant}
+            ]
+            if not candidates:
+                logger.debug("No unambiguous %s member in Zimuku archive", requested_variant)
+
+    for _, _, subname, _ in sorted(candidates, key=lambda candidate: candidate[:2], reverse=True):
         try:
             content = archive.read(subname)
         except Exception as e:

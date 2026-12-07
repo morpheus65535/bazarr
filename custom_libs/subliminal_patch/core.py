@@ -391,7 +391,11 @@ class SZProviderPool(ProviderPool):
                 if not self.ban_list.is_valid(s):
                     continue
 
-                if s.id in seen:
+                # Providers can expose multiple language variants of one archive
+                # under the same persistent subtitle ID. Language equality includes
+                # the country, script, forced and hearing-impaired flags.
+                key = (s.id, s.language)
+                if key in seen:
                     continue
 
                 s.radarrId = video.radarrId if hasattr(video, 'radarrId') else None
@@ -400,7 +404,7 @@ class SZProviderPool(ProviderPool):
 
                 s.plex_media_fps = float(video.fps) if video.fps else None
                 out.append(s)
-                seen.append(s.id)
+                seen.append(key)
 
             return out
 
