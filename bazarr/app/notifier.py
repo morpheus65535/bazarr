@@ -83,7 +83,8 @@ def send_notifications(sonarr_series_id, sonarr_episode_id, message):
     media_variables.update(_build_media_variables(series, 'series'))
     media_variables.update(_build_media_variables(episode, 'episode'))
 
-    _send(providers, media_variables, f"{series_title}{series_year} - S{episode.season:02d}E{episode.episode:02d} - {episode.title} : {message}",
+    _send(providers, media_variables,
+          f"{series_title}{series_year} - S{episode.season:02d}E{episode.episode:02d} - {episode.title}", message,
           _series_links(series))
 
 
@@ -107,7 +108,7 @@ def send_notifications_movie(radarr_id, message):
 
     media_variables = _build_media_variables(movie, 'movie')
 
-    _send(providers, media_variables, f"{movie_title}{movie_year} : {message}",
+    _send(providers, media_variables, f"{movie_title}{movie_year}", message,
           _movie_links(movie))
 
 
@@ -133,7 +134,12 @@ def _series_links(series):
     return links
 
 
-def _send(providers, media_variables, body, links):
+# Matches the message built in subtitles/processing.py (process_subtitle)
+_RESULT_RE = re.compile(r'^(?P<language>.+) subtitles (?P<action>upgraded|manually downloaded|downloaded) '
+                        r'from (?P<provider>.+) with a score of (?P<score>[\d.]+)%\.$')
+
+
+def _send(providers, media_variables, media_title, message, links):
     asset = AppriseAsset(async_mode=False)
     apobj = Apprise(asset=asset)
     telegram = Apprise(asset=asset)
@@ -146,13 +152,18 @@ def _send(providers, media_variables, body, links):
         else:
             apobj.add(provider.url)
 
-    title = 'Bazarr notification'
     if len(apobj):
-        apobj.notify(title=title, body=body)
+        apobj.notify(title='Bazarr notification', body=f"{media_title} : {message}")
 
     if len(telegram):
-        # Radarr/Sonarr layout: bold title, message, then one link per line
-        html_body = escape(body, quote=False) + ''.join(
+        # Radarr/Sonarr layout: bold title, media, details, then one link per line
+        title = 'Bazarr notification'
+        lines = [media_title, message]
+        if m := _RESULT_RE.match(message):
+            title = f"Bazarr - Subtitle {m['action'].title()}"
+            lines = [media_title, f"Language: {m['language']}", f"Provider: {m['provider']}",
+                     f"Score: {m['score']}%"]
+        html_body = '\n'.join(escape(line, quote=False) for line in lines) + ''.join(
             f'\n<a href="{escape(url)}">{label}</a>' for label, url in links)
         telegram.notify(title=title, body=html_body, body_format=NotifyFormat.HTML)
 

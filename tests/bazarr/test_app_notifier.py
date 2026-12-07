@@ -97,10 +97,40 @@ def test_send_telegram_uses_html_with_links(monkeypatch):
     providers = [type('P', (), {'name': 'Telegram', 'url': 'tgram://t/c'})(),
                  type('P', (), {'name': 'Discord', 'url': 'discord://x/y'})()]
 
-    notifier._send(providers, {}, 'A & B (2020) : done', [('IMDb', 'https://www.imdb.com/title/tt1')])
+    notifier._send(providers, {}, 'A & B (2020)',
+                   'Portuguese subtitles upgraded from OpenSubtitles with a score of 92.5%.',
+                   [('IMDb', 'https://www.imdb.com/title/tt1')])
 
     plain = next(s for s in sent if s[0] == ['discord://x/y'])
     tg = next(s for s in sent if s[0] == ['tgram://t/c'])
-    assert plain[1]['body'] == 'A & B (2020) : done'
-    assert tg[1]['body'] == 'A &amp; B (2020) : done\n<a href="https://www.imdb.com/title/tt1">IMDb</a>'
+    assert plain[1]['body'] == ('A & B (2020) : Portuguese subtitles upgraded from OpenSubtitles '
+                                'with a score of 92.5%.')
+    assert tg[1]['title'] == 'Bazarr - Subtitle Upgraded'
+    assert tg[1]['body'] == ('A &amp; B (2020)\nLanguage: Portuguese\nProvider: OpenSubtitles\nScore: 92.5%\n'
+                             '<a href="https://www.imdb.com/title/tt1">IMDb</a>')
     assert tg[1]['body_format'] == notifier.NotifyFormat.HTML
+
+
+def test_send_telegram_unrecognised_message_keeps_generic_title(monkeypatch):
+    sent = []
+
+    class FakeApprise:
+        def __init__(self, asset=None):
+            self.n = 0
+
+        def add(self, url):
+            self.n += 1
+
+        def __len__(self):
+            return self.n
+
+        def notify(self, **kwargs):
+            sent.append(kwargs)
+
+    monkeypatch.setattr(notifier, 'Apprise', FakeApprise)
+    provider = type('P', (), {'name': 'Telegram', 'url': 'tgram://t/c'})()
+
+    notifier._send([provider], {}, 'Movie (2020)', 'There are no missing subtitles in this movie.', [])
+
+    assert sent[0]['title'] == 'Bazarr notification'
+    assert sent[0]['body'] == 'Movie (2020)\nThere are no missing subtitles in this movie.'
