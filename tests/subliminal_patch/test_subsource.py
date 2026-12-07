@@ -33,7 +33,7 @@ def test_convert_brazilian_portuguese():
     # stored under the two-tuple key ('por', 'BR'), so convert() must look it up.
     converter = SubsourceConverter()
     language = Language("por", "BR")
-    assert converter.convert(language.alpha3, language.country, language.script) == "Brazillian Portuguese"
+    assert converter.convert(language.alpha3, language.country, language.script) == "Brazilian_portuguese"
 
 
 def test_convert_plain_portuguese_still_works():
@@ -43,7 +43,7 @@ def test_convert_plain_portuguese_still_works():
 
 def test_convert_brazilian_portuguese_round_trip():
     converter = SubsourceConverter()
-    assert converter.convert(*converter.reverse("Brazillian Portuguese")) == "Brazillian Portuguese"
+    assert converter.convert(*converter.reverse("Brazilian_portuguese")) == "Brazilian_portuguese"
 
 
 def _rate_limited(body=b"", reset_in=None):
