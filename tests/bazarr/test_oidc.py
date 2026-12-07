@@ -357,6 +357,34 @@ def test_symmetric_algorithm_is_rejected(oidc_app, provider):
     assert 'oidcError=failed' in finish(client, provider).location
 
 
+def test_hs256_forgery_with_public_key_der_is_rejected(oidc_app, provider, signing_key):
+    """Reject an HS256 ID token signed with the provider's RSA public key in DER form.
+
+    Regression test for the HMAC key confusion advisory against python-jose. A verifier that accepts
+    HS256 and uses the public key bytes as the HMAC secret lets anyone holding the public key (which
+    is published in the JWKS) forge tokens for any subject. Advisory identifiers, as cited by the
+    python-jose fix PR https://github.com/mpdavis/python-jose/pull/422 and its PyPI metadata:
+
+    * CVE-2024-33663: original HMAC key confusion report against python-jose.
+    * CVE-2026-85394 / GHSA-6c5p-j8vq-pqhj: DER-encoded asymmetric keys accepted as HMAC secrets.
+
+    Bazarr is protected by ``_SIGNING_ALGORITHMS`` in ``app/oidc.py``, which only allows RS* and ES*.
+    This test fails if that allowlist is relaxed or if a DER key is ever routed to an HMAC verifier.
+    """
+    public_pem, _ = signing_key
+    # save_pkcs1() defaults to PEM, which python-jose already refuses as an HMAC secret. The attack uses DER.
+    public_der = rsa.PublicKey.load_pkcs1(public_pem).save_pkcs1(format='DER')
+    provider.algorithm = 'HS256'
+    provider.private = public_der
+    provider.metadata['id_token_signing_alg_values_supported'].append('HS256')
+    client = oidc_app.test_client()
+    start(client, provider)
+    response = finish(client, provider)
+    assert response.location.startswith('/bazarr/login?oidcError=')
+    assert client.get('/protected', base_url=BASE_URL).status_code == 401
+    assert 'apiKey' not in injected(client)
+
+
 def test_ecdsa_signatures_are_supported(oidc_app, provider):
     from ecdsa import SigningKey, NIST256p
     key = SigningKey.generate(curve=NIST256p)
