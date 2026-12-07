@@ -23,6 +23,9 @@ from requests_oauthlib import OAuth2Session
 from .form_sessions import end_form_session, is_form_session_active, start_form_session
 
 oidc_bp = Blueprint('oidc', __name__)
+# Asymmetric algorithms only. Never add HS* here: python-jose 3.5.0 accepts a DER-encoded RSA public key as an
+# HMAC secret (CVE-2024-33663 and CVE-2026-85394 / GHSA-6c5p-j8vq-pqhj), so an HS* token could be forged with
+# the public key from the JWKS. Regression test: test_hs256_forgery_with_public_key_der_is_rejected.
 _SIGNING_ALGORITHMS = ('RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512')
 _LOGIN_MAX_AGE = 600
 _PROVIDER_MAX_AGE = 300

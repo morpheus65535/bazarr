@@ -4,6 +4,7 @@ import tempfile
 import pytest
 from PIL import Image
 from py7zr import SevenZipFile
+from subzero.language import Language
 from subliminal_patch.providers.zimuku import (
     SevenZipArchive,
     _CAPTCHA_SLOT_WIDTH,
@@ -291,3 +292,155 @@ def test_accepted_paid_answer_does_not_pause_paid_solving(monkeypatch):
     provider.yunsuo_bypass("https://zimuku.org/x")
     assert FakePitcher.decodes == 1
     assert zimuku.get_solve_cooldown("DeathByCaptchaImageToText").is_available() is True
+
+
+# The requested Chinese variant must take precedence over archive order,
+# bilingual bonuses and file extension preferences.
+_CHS_SRT = "1\n00:00:01,000 --> 00:00:04,000\n这是一段简体中文字幕。\n".encode("utf-8")
+_CHT_SRT = "1\n00:00:01,000 --> 00:00:04,000\n這是一段繁體中文字幕。\n".encode("utf-8")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("country,expected", [(None, _CHS_SRT), ("TW", _CHT_SRT)])
+def test_archive_selection_respects_requested_chinese_variant(reverse, country, expected):
+    entries = [("Movie.chs.srt", _CHS_SRT), ("Movie.cht.srt", _CHT_SRT)]
+    if reverse:
+        entries.reverse()
+    with SevenZipArchive(_make_7z(entries)) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", country)) == expected
+
+
+@pytest.mark.parametrize("name", ["Movie.chs.eng.srt", "Movie.简英.srt", "Movie.zh-Hans.srt"])
+def test_archive_never_substitutes_known_simplified_for_traditional(name):
+    with SevenZipArchive(_make_7z([(name, _CHS_SRT)])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) is None
+
+
+def test_archive_requested_variant_wins_over_bilingual_bonus():
+    with SevenZipArchive(_make_7z([
+        ("Movie.简英.srt", _CHS_SRT),
+        ("Movie.繁體.srt", _CHT_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) == _CHT_SRT
+
+
+def test_archive_does_not_fallback_to_wrong_variant_when_matching_file_invalid():
+    with SevenZipArchive(_make_7z([
+        ("Movie.cht.ass", b""),
+        ("Movie.chs.srt", _CHS_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) is None
+
+
+@pytest.mark.parametrize("name", [
+    "Movie.CHT.srt", "Movie.zh-Hant.srt", "Movie.zh-TW.srt",
+    "Movie.BIG5.srt", "Movie.繁體.srt", "Movie.繁英.srt",
+    "繁中/Movie.srt", "Movie." + "繁体".encode("gbk").decode("cp437") + ".srt",
+])
+def test_archive_recognizes_traditional_release_labels(name):
+    with SevenZipArchive(_make_7z([
+        ("Movie.CHS.srt", _CHS_SRT), (name, _CHT_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) == _CHT_SRT
+
+
+@pytest.mark.parametrize("name", ["Movie.CHS.srt", "Movie.zh-Hans.srt", "Movie.GB2312.srt",
+                                 "Movie.簡體.srt", "简中/Movie.srt"])
+def test_archive_recognizes_simplified_release_labels(name):
+    with SevenZipArchive(_make_7z([
+        ("Movie.CHT.srt", _CHT_SRT), (name, _CHS_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho")) == _CHS_SRT
+
+
+@pytest.mark.parametrize("mixed_chinese", [False, True])
+def test_archive_unlabelled_members_keep_single_variant_compatibility(mixed_chinese):
+    with SevenZipArchive(_make_7z([("Movie.zh-en.srt", _CHT_SRT)])) as archive:
+        result = _get_subtitle_from_archive(archive, Language("zho", "TW"),
+                                           mixed_chinese=mixed_chinese)
+        assert result == (None if mixed_chinese else _CHT_SRT)
+
+
+def test_archive_unlabelled_member_is_ambiguous_next_to_explicit_opposite():
+    with SevenZipArchive(_make_7z([
+        ("Movie.chs.srt", _CHS_SRT),
+        ("Movie.zh-en.srt", _CHT_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) is None
+
+
+def test_archive_conflicting_labels_are_ambiguous():
+    with SevenZipArchive(_make_7z([("Movie.chs.cht.srt", _CHS_SRT)])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) is None
+
+
+def test_archive_fallback_remains_within_requested_variant():
+    with SevenZipArchive(_make_7z([
+        ("Movie.cht.eng.srt", b""),
+        ("Movie.chs.eng.srt", _CHS_SRT),
+        ("Movie.cht.srt", _CHT_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) == _CHT_SRT
+
+
+def test_archive_does_not_match_language_code_inside_word():
+    with SevenZipArchive(_make_7z([
+        ("Movie.Licht.srt", _CHS_SRT),
+        ("Movie.cht.srt", _CHT_SRT),
+    ])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho", "TW")) == _CHT_SRT
+
+
+@pytest.mark.parametrize("archive_format", ["zip", "7z"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_provider_download_uses_requested_variant_from_search(monkeypatch, archive_format, reverse):
+    import zipfile
+    from requests import Session, Response
+    from subliminal.subtitle import fix_line_ending
+    from subliminal_patch.providers.zimuku import ZimukuProvider
+
+    entries = [("Movie.chs.srt", _CHS_SRT), ("Movie.cht.srt", _CHT_SRT)]
+    if reverse:
+        entries.reverse()
+    if archive_format == "zip":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            for name, content in entries:
+                archive.writestr(name, content)
+        archive_bytes = stream.getvalue()
+    else:
+        archive_bytes = _make_7z(entries)
+
+    base = "https://zimuku.org"
+    pages = {
+        base + "/movie": (
+            '<table><tbody><tr><td><a href="/detail/1.html">Movie.2026.zip</a></td>'
+            '<td class="tac lang"><img src="/china.png"><img src="/hongkong.png"></td>'
+            '</tr></tbody></table>'
+        ).encode(),
+        base + "/detail/1.html": b'<a id="down1" href="/down/1">Download</a>',
+        base + "/down/1": b'<a rel="nofollow" href="/file">Download</a>',
+        base + "/file": archive_bytes,
+    }
+
+    def fetch(url, *args, **kwargs):
+        response = Response()
+        response.status_code = 200
+        response.url = url
+        response._content = pages[url]
+        response.headers["Content-Disposition"] = 'attachment; filename="movie.' + archive_format + '"'
+        return response
+
+    provider = ZimukuProvider()
+    provider.session = Session()
+    monkeypatch.setattr(provider, "yunsuo_bypass", fetch)
+    subtitles = provider._parse_episode_page(base + "/movie", 2026)
+    assert len(subtitles) == 2
+    assert {str(subtitle.language) for subtitle in subtitles} == {"zh", "zh-TW"}
+    for subtitle in subtitles:
+        provider.download_subtitle(subtitle)
+    assert {str(subtitle.language): subtitle.content for subtitle in subtitles} == {
+        "zh": fix_line_ending(_CHS_SRT),
+        "zh-TW": fix_line_ending(_CHT_SRT),
+    }
+    assert all(subtitle.mixed_chinese for subtitle in subtitles)
