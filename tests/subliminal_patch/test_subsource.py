@@ -11,7 +11,21 @@ from subzero.language import Language as SubzeroLanguage
 from subliminal_patch.converters.subsource import SubsourceConverter
 from subliminal_patch.core import Movie
 from subliminal_patch.exceptions import TooManyRequests
+from subliminal_patch.providers import subsource
 from subliminal_patch.providers.subsource import MAX_INLINE_WAIT, SubsourceProvider
+
+
+@pytest.fixture(autouse=True)
+def _cache_region():
+    """The searches are cached through the subliminal region, which needs a backend in the test process."""
+    if not subsource.region.is_configured:
+        subsource.region.configure("dogpile.cache.memory")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limit_schedule(monkeypatch):
+    """The schedule is shared by every provider instance, so each test starts with none of it in effect."""
+    monkeypatch.setattr(subsource, "_rate_state", {"blocked_until": 0.0, "last_sent": 0.0, "interval": 0.0})
 
 
 def test_convert_brazilian_portuguese():
@@ -100,6 +114,85 @@ def test_checked_waits_only_once(_provider):
 
     with pytest.raises(TooManyRequests):
         _provider.checked(fn)
+
+
+def _plain_response():
+    response = Response()
+    response.status_code = 200
+    response._content = b"{}"
+    return response
+
+
+def _ratelimit_response(remaining, reset_in):
+    """A 200 carrying the minute window headers the API sends on every response."""
+    response = _plain_response()
+    reset_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=reset_in)
+    response.headers["X-RateLimit-Remaining"] = str(remaining)
+    response.headers["X-RateLimit-Reset"] = reset_at.isoformat().replace("+00:00", "Z")
+    return response
+
+
+def test_get_spreads_the_remaining_minute_quota_over_the_time_left(monkeypatch):
+    # 30 requests left with 30 seconds to the reset means one request every second
+    sleeps = []
+    monkeypatch.setattr("subliminal_patch.providers.subsource.time.sleep", sleeps.append)
+    provider = SubsourceProvider(api_key="key")
+    monkeypatch.setattr(provider.session, "get", lambda url, **kwargs: _ratelimit_response(30, 30))
+
+    provider._get("https://example.invalid/")
+    provider._get("https://example.invalid/")
+
+    assert sleeps == [pytest.approx(1, abs=0.1)]
+
+
+def test_get_waits_out_a_block_shorter_than_the_minute(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("subliminal_patch.providers.subsource.time.sleep", sleeps.append)
+    provider = SubsourceProvider(api_key="key")
+    monkeypatch.setattr(provider.session, "get", lambda url, **kwargs: _plain_response())
+
+    subsource._block_for(20)
+    provider._get("https://example.invalid/")
+
+    assert sleeps == [pytest.approx(20, abs=1)]
+
+
+def test_throttle_raises_instead_of_waiting_out_a_block_longer_than_the_minute():
+    subsource._block_for(MAX_INLINE_WAIT + 1)
+
+    with pytest.raises(TooManyRequests):
+        subsource._throttle()
+
+
+def test_providers_share_one_schedule(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("subliminal_patch.providers.subsource.time.sleep", sleeps.append)
+    first = SubsourceProvider(api_key="key")
+    second = SubsourceProvider(api_key="key")
+    monkeypatch.setattr(first.session, "get", lambda url, **kwargs: _ratelimit_response(30, 30))
+    monkeypatch.setattr(second.session, "get", lambda url, **kwargs: _plain_response())
+
+    first._get("https://example.invalid/")
+    second._get("https://example.invalid/")
+
+    assert sleeps == [pytest.approx(1, abs=0.1)]
+
+
+def test_refused_request_blocks_the_other_provider_instances():
+    refused = SubsourceProvider(api_key="key")
+    other = SubsourceProvider(api_key="key")
+
+    with pytest.raises(TooManyRequests):
+        refused.checked(_responses(_rate_limited(reset_in=MAX_INLINE_WAIT + 1)))
+
+    with pytest.raises(TooManyRequests):
+        other._get("https://example.invalid/")
+
+
+def test_get_sends_the_api_key_as_a_header_and_not_in_the_url():
+    provider = SubsourceProvider(api_key="key")
+
+    assert provider.session.headers["X-API-Key"] == "key"
 
 
 def _subsource_item(subtitle_id, language, release, commentary=""):
@@ -314,3 +407,70 @@ def test_download_subtitle_rejects_unknown_payload(_provider, monkeypatch):
     _provider.download_subtitle(subtitle)
 
     assert subtitle.content is None
+
+
+def _json_answer(payload):
+    response = Response()
+    response.status_code = 200
+    response._content = json.dumps(payload).encode()
+    return response
+
+
+def test_unsuccessful_answer_is_raised_and_its_message_logged_at_debug(caplog):
+    import logging
+    from subliminal.exceptions import ProviderError
+
+    with caplog.at_level(logging.DEBUG, logger="subliminal_patch.providers.subsource"):
+        with pytest.raises(ProviderError):
+            SubsourceProvider._payload(_json_answer({"success": False, "message": "nope"}), "a subtitles search")
+
+    assert "nope" in caplog.text
+    assert any(record.levelno == logging.DEBUG for record in caplog.records if "nope" in record.getMessage())
+
+
+def test_unsuccessful_query_is_not_cached(monkeypatch):
+    from subliminal.exceptions import ProviderError
+
+    provider = SubsourceProvider(api_key="key")
+    provider.search_titles = lambda *args, **kwargs: 99
+    video = Movie("Cache.Failure.2011.mkv", "Cache Failure Probe", year=2011, imdb_id="tt0000001")
+    languages = {SubzeroLanguage("eng")}
+    answers = [_json_answer({"success": False, "message": "busy"}), _json_answer({"success": True, "data": [], "pagination": {"pages": 1}})]
+    monkeypatch.setattr(provider.session, "get", lambda url, **kwargs: answers.pop(0))
+
+    with pytest.raises(ProviderError):
+        provider.list_subtitles(video, languages)
+    # the failure was not stored, so the next search asks the API again and gets its answer
+    assert provider.list_subtitles(video, languages) == []
+    assert answers == []
+
+
+def test_empty_query_is_not_cached(monkeypatch):
+    provider = SubsourceProvider(api_key="key")
+    provider.search_titles = lambda *args, **kwargs: 99
+    video = Movie("Cache.Empty.2012.mkv", "Cache Empty Probe", year=2012, imdb_id="tt0000002")
+    languages = {SubzeroLanguage("eng")}
+    answers = [_json_answer({"success": True, "data": [], "pagination": {"pages": 1}}),
+               _json_answer({"success": True, "data": [_subsource_item(5, "english", "BluRay")], "pagination": {"pages": 1}})]
+    monkeypatch.setattr(provider.session, "get", lambda url, **kwargs: answers.pop(0))
+
+    assert provider.list_subtitles(video, languages) == []
+    subtitles = provider.list_subtitles(video, languages)
+
+    assert [subtitle.subtitles_id for subtitle in subtitles] == [5]
+    assert answers == []
+
+
+def test_title_not_found_is_not_cached(monkeypatch):
+    provider = SubsourceProvider(api_key="key")
+    provider.video = Movie("Title.Not.Found.2013.mkv", "Title Not Found Probe", year=2013, imdb_id="tt0000003")
+    answers = [
+        _json_answer({"success": True, "data": []}),
+        _json_answer({"success": True, "data": []}),
+        _json_answer({"success": True, "data": [{"title": "Title Not Found Probe", "releaseYear": 2013, "movieId": 42}]}),
+    ]
+    monkeypatch.setattr(provider.session, "get", lambda url, **kwargs: answers.pop(0))
+
+    assert provider.search_titles("Title Not Found Probe", "tt0000003") is None
+    assert provider.search_titles("Title Not Found Probe", "tt0000003") == 42
+    assert answers == []

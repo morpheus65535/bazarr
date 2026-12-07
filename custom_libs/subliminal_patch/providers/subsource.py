@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
 import time
 import io
 import datetime
@@ -19,7 +20,7 @@ from guessit import guessit
 from subzero.language import Language
 from subliminal import Episode, Movie
 from subliminal.cache import region
-from subliminal.exceptions import AuthenticationError, ConfigurationError
+from subliminal.exceptions import AuthenticationError, ConfigurationError, ProviderError
 from subliminal_patch.exceptions import APIThrottled, ForbiddenError, TooManyRequests
 from .mixins import ProviderRetryMixin
 from subliminal_patch.subtitle import Subtitle
@@ -40,6 +41,98 @@ MAX_INLINE_WAIT = int(datetime.timedelta(minutes=1).total_seconds())
 
 retry_amount = 3
 retry_timeout = 5
+
+# The SubSource quota is per API key, but Bazarr runs wanted searches for series and movies in parallel threads,
+# each with its own provider instance. Every request goes through one process-wide schedule, paced by the
+# X-RateLimit-* headers of the responses so that the instances together stay under the quota.
+_rate_lock = threading.Lock()
+_rate_state = {'blocked_until': 0.0, 'last_sent': 0.0, 'interval': 0.0}
+
+
+def _parse_reset(value: str | None) -> float | None:
+    """
+    Converts an ``X-RateLimit-Reset`` header into an epoch timestamp.
+
+    :param value: The raw header value, an ISO 8601 timestamp, or None when the header is absent.
+    :type value: str | None
+    :return: The epoch timestamp, or None if the header is missing or cannot be parsed.
+    :rtype: float | None
+    """
+    if not value:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        logger.debug(f'Unparsable X-RateLimit-Reset value: {value}')
+        return None
+
+
+def _throttle() -> None:
+    """
+    Reserves the next request slot on the shared schedule and waits until that slot comes up.
+
+    Slots are spaced by the interval implied by the last response, and never start before the API stops
+    refusing requests. A block that outlasts MAX_INLINE_WAIT is raised instead of waited out, so the
+    throttle map benches the provider rather than stalling every search behind it.
+
+    :raises TooManyRequests: If the API is blocking requests for longer than MAX_INLINE_WAIT.
+    """
+    with _rate_lock:
+        now = time.time()
+        blocked_for = _rate_state['blocked_until'] - now
+        if blocked_for > MAX_INLINE_WAIT:
+            raise TooManyRequests(f'SubSource rate limit exceeded, blocked for {math.ceil(blocked_for)} more seconds')
+        slot = max(now, _rate_state['last_sent'] + _rate_state['interval'], _rate_state['blocked_until'])
+        _rate_state['last_sent'] = slot
+
+    wait = slot - now
+    if wait > 0:
+        logger.debug(f'Pacing SubSource request, waiting {wait:.2f} seconds')
+        time.sleep(wait)
+
+
+def _record_rate_limit(response: Response) -> None:
+    """
+    Updates the shared schedule from the ``X-RateLimit-*`` headers of a response.
+
+    The requests left in the per-minute window are spread evenly over the time left until it resets, so a
+    burst of parallel searches cannot spend the whole minute quota at once. A window at zero blocks requests
+    until its reset. The hour and day windows are not paced: their headers carry no reset time, and a 429
+    reports how long to wait for them.
+
+    :param response: The response returned by the API.
+    :type response: Response
+    """
+    try:
+        remaining = int(response.headers['X-RateLimit-Remaining'])
+    except (KeyError, ValueError):
+        return
+
+    reset = _parse_reset(response.headers.get('X-RateLimit-Reset'))
+    if reset is None:
+        return
+
+    time_left = reset - time.time()
+    with _rate_lock:
+        if remaining <= 0:
+            _rate_state['blocked_until'] = max(_rate_state['blocked_until'], reset)
+        if time_left > 0:
+            _rate_state['interval'] = time_left / max(remaining, 1)
+
+
+def _block_for(seconds: int | None) -> None:
+    """
+    Blocks every provider instance for the given time after the API refused a request.
+
+    :param seconds: How long the API asked to wait, or None when it did not say.
+    :type seconds: int | None
+    """
+    if seconds is None:
+        return
+
+    with _rate_lock:
+        _rate_state['blocked_until'] = max(_rate_state['blocked_until'], time.time() + seconds)
+
 
 language_converters.register('subsource = subliminal_patch.converters.subsource:SubsourceConverter')
 supported_languages = list(language_converters['subsource'].to_subsource.keys())
@@ -124,7 +217,10 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
             raise ConfigurationError('Api_key must be specified')
 
         self.session = Session()
-        self.session.headers = {'User-Agent': os.environ.get("SZ_USER_AGENT", "Sub-Zero/2")}
+        self.session.headers = {
+            'User-Agent': os.environ.get("SZ_USER_AGENT", "Sub-Zero/2"),
+            'X-API-Key': api_key,
+        }
         self.api_key = api_key
         self.video = None
         self._started = None
@@ -135,10 +231,48 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
     def terminate(self):
         self.session.close()
 
+    def _get(self, url: str, **kwargs) -> Response:
+        """
+        Sends a GET request through the shared schedule and records the rate limit headers of its response.
+
+        :param url: The absolute URL to request.
+        :type url: str
+        :param kwargs: Keyword arguments passed on to `requests.Session.get`.
+        :return: The HTTP response object.
+        :rtype: Response
+        """
+        _throttle()
+        response = self.session.get(url, **kwargs)
+        _record_rate_limit(response)
+        return response
+
+    @staticmethod
+    def _payload(response: Response, request: str) -> dict:
+        """
+        Decodes the JSON body of an API response and raises if the API reports that it did not succeed.
+
+        An unsuccessful answer is raised rather than returned, so the cached search functions never store it.
+        The message given by the API is logged at debug level.
+
+        :param response: The HTTP response to decode.
+        :type response: Response
+        :param request: A short description of the request, used in the log and in the error.
+        :type request: str
+        :return: The decoded JSON body.
+        :rtype: dict
+        :raises ProviderError: If the body reports `success` as false.
+        """
+        payload = response.json()
+        if isinstance(payload, dict) and 'success' in payload and not payload['success']:
+            logger.debug(f'SubSource answered unsuccessfully to {request}: {str(payload)[:300]}')
+            raise ProviderError(f'SubSource answered unsuccessfully to {request}')
+        return payload
+
     def _server_url(self) -> str:
         return f'https://{self.server_hostname}/api/v1/'
 
-    @region.cache_on_arguments(expiration_time=TITLES_EXPIRATION_TIME)
+    # a title that was not found is not cached, so a title added to SubSource later is found on the next search
+    @region.cache_on_arguments(expiration_time=TITLES_EXPIRATION_TIME, should_cache_fn=lambda value: value is not None)
     def search_titles(self, title: str, imdb_id: str, season: int = None) -> Optional[int]:
         """
         Searches for the ID of a movie or TV show title on an external database using either title, IMDb ID,
@@ -158,14 +292,12 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
 
         if imdb_id:
             parameters = {
-                'api_key': self.api_key,
                 'searchType': 'imdb',
                 'imdb': imdb_id,
             }
             logger.debug(f'Searching using this imdb ID: {imdb_id}')
         else:
             parameters = {
-                'api_key': self.api_key,
                 'searchType': 'text',
                 'q': title.lower(),
             }
@@ -175,17 +307,16 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
             parameters['season'] = season
 
         results = self.checked(
-            lambda: self.session.get(self._server_url() + 'movies/search', params=parameters, timeout=30)
+            lambda: self._get(self._server_url() + 'movies/search', params=parameters, timeout=30)
         )
 
         # deserialize results
-        results_dict = results.json()['data']
+        results_dict = self._payload(results, f'a title search for {title}')['data']
 
         if imdb_id and not results_dict:
             logger.debug(f'No results for IMDb ID {imdb_id}. Falling back to text search for: {title}')
             
             parameters = {
-                'api_key': self.api_key,
                 'searchType': 'text',
                 'q': title.lower(),
             }
@@ -193,10 +324,10 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
                 parameters['season'] = season
 
             results = self.checked(
-                lambda: self.session.get(self._server_url() + 'movies/search', params=parameters, timeout=30)
+                lambda: self._get(self._server_url() + 'movies/search', params=parameters, timeout=30)
             )
 
-            results_dict = results.json()['data']
+            results_dict = self._payload(results, f'a title search for {title}')['data']
 
         def get_alternative_titles(video):
             titles = set()
@@ -245,7 +376,8 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
 
         return title_id
 
-    @region.cache_on_arguments(expiration_time=QUERIES_EXPIRATION_TIME)
+    # an empty answer is not cached, so subtitles uploaded later are found on the next search
+    @region.cache_on_arguments(expiration_time=QUERIES_EXPIRATION_TIME, should_cache_fn=bool)
     def query(self, languages: Set[Language], video) -> list:
         """
         Queries subtitles for the given video in the specified languages. The method takes into account whether
@@ -297,7 +429,6 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
 
         while True:
             parameters = (
-                ('api_key', self.api_key),
                 ('language', languages_param),
                 ('limit', 100),
                 ('page', page),
@@ -311,14 +442,9 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
 
             # query the server
             res = self.checked(
-                lambda: self.session.get(self._server_url() + 'subtitles',
-                                         params=parameters,
-                                         timeout=30)
+                lambda: self._get(self._server_url() + 'subtitles', params=parameters, timeout=30)
             )
-            result = res.json()
-
-            if 'success' in result and not result['success']:
-                break
+            result = self._payload(res, f'a subtitles search on page {page}')
 
             logger.debug(f"Query returned {len(result['data'])} subtitles on page {page}")
 
@@ -380,6 +506,9 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
                 break
 
             page += 1
+
+        if not subtitles:
+            logger.debug(f'No SubSource subtitles found for {video!r} in languages {languages_param}')
 
         return subtitles
 
@@ -521,12 +650,14 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
         """
         response = self.retry(fn, amount=retry_amount, retry_timeout=retry_timeout)
 
-        if response.status_code == 429 and not is_retry:
+        if response.status_code == 429:
             retry_after = self._retry_after(response)
+            # every provider instance waits out the same refusal, not only the one that was refused
+            _block_for(retry_after)
 
-            if retry_after is not None and retry_after <= MAX_INLINE_WAIT:
+            if not is_retry and retry_after is not None and retry_after <= MAX_INLINE_WAIT:
                 logger.debug(f'Rate limit exceeded, waiting {retry_after} seconds and trying again')
-                time.sleep(retry_after)
+                # the retry goes through the shared schedule, which holds it until the block lifts
                 return self.checked(fn, is_retry=True)
 
         self._status_raiser(response)
@@ -696,5 +827,5 @@ class SubsourceProvider(ProviderRetryMixin, Provider, ProviderSubtitleArchiveMix
         :rtype: Response
         """
         return self.checked(
-            lambda: self.session.get(download_link, params={'api_key': self.api_key}, timeout=30)
+            lambda: self._get(download_link, timeout=30)
         )
