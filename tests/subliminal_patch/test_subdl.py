@@ -1,7 +1,8 @@
 import os
 
 import pytest
-from subliminal.exceptions import AuthenticationError, DownloadLimitExceeded, ServiceUnavailable
+from subliminal.exceptions import (AuthenticationError, ConfigurationError, DownloadLimitExceeded,
+                                   ServiceUnavailable)
 from subliminal_patch.providers.subdl import SubdlProvider
 from subliminal_patch.providers.subdl import SubdlSubtitle
 from subliminal_patch.core import Episode
@@ -1045,3 +1046,166 @@ def test_api_key_download_limit_prefers_server_message(requests_mock):
     with SubdlProvider("fake-key") as provider:
         with pytest.raises(DownloadLimitExceeded, match=message):
             provider.download_subtitle(sub)
+
+
+def test_api_key_is_trimmed(movies, requests_mock):
+    requests_mock.get(SEARCH_URL, json=search_response())
+
+    with SubdlProvider("  fake-key\n") as provider:
+        provider.list_subtitles(movies["dune"], {Language("eng")})
+
+    assert requests_mock.request_history[0].qs["api_key"] == ["fake-key"]
+
+
+def test_blank_api_key_is_a_configuration_error():
+    with pytest.raises(ConfigurationError):
+        SubdlProvider("   ")
+
+
+def _episode_without_imdb(series_tmdb_id=None):
+    episode = Episode(
+        os.path.join("Some Show", "Some.Show.S01E02.720p.WEB.H264-GRP.mkv"),
+        "Some Show",
+        1,
+        2,
+        year=2020,
+    )
+    episode.series_tmdb_id = series_tmdb_id
+    return episode
+
+
+def _episode_item():
+    return {
+        "name": "SUBDL::some-show-s01e02.zip",
+        "url": "/subtitle/1-2.zip",
+        "subtitlePage": "/s/info/a/b",
+        "language": "EN",
+        "author": "someone",
+        "releases": ["Some.Show.S01E02.720p.WEB.H264-GRP"],
+        "season": 1,
+        "episode": 2,
+        "episode_from": 2,
+        "episode_end": 2,
+    }
+
+
+def test_series_without_imdb_id_is_searched_by_tmdb_id(requests_mock):
+    requests_mock.get(
+        SEARCH_URL, json={"status": True, "subtitles": [_episode_item()]}
+    )
+
+    with SubdlProvider("fake-key") as provider:
+        subtitles = provider.list_subtitles(
+            _episode_without_imdb(series_tmdb_id=4242), {Language("eng")}
+        )
+
+    for request in requests_mock.request_history:
+        assert request.qs["tmdb_id"] == ["4242"]
+        assert request.qs["type"] == ["tv"]
+        assert "film_name" not in request.qs
+        assert "imdb_id" not in request.qs
+    assert len(subtitles) == 1
+    assert subtitles[0].matched_id is True
+    assert {"series", "season", "episode", "year"} <= subtitles[0].matches
+    assert "series_imdb_id" not in subtitles[0].matches
+
+
+def test_series_imdb_id_wins_over_tmdb_id(episodes, requests_mock):
+    requests_mock.get(SEARCH_URL, json={"status": True, "subtitles": []})
+    episode = episodes["got_s03e10"]
+    episode.series_tmdb_id = 1399
+
+    try:
+        with SubdlProvider("fake-key") as provider:
+            provider.list_subtitles(episode, {Language("eng")})
+    finally:
+        episode.series_tmdb_id = None
+
+    for request in requests_mock.request_history:
+        assert request.qs["imdb_id"] == ["tt0944947"]
+        assert "tmdb_id" not in request.qs
+
+
+def test_unknown_tmdb_id_falls_back_to_series_name(requests_mock):
+    def respond(request, context):
+        if "tmdb_id" in request.qs:
+            return {"status": False, "error": "can't find movie or tv"}
+        return {"status": True, "subtitles": [_episode_item()]}
+
+    requests_mock.get(SEARCH_URL, json=respond)
+
+    with SubdlProvider("fake-key") as provider:
+        subtitles = provider.list_subtitles(
+            _episode_without_imdb(series_tmdb_id=4242), {Language("eng")}
+        )
+
+    last = requests_mock.request_history[-1]
+    assert last.qs["film_name"] == ["some show"]
+    assert "tmdb_id" not in last.qs
+    assert len(subtitles) == 1
+    # A name search is fuzzy: the result must not claim an id match.
+    assert subtitles[0].matched_id is False
+    assert subtitles[0].matched_title is True
+    assert "series" in subtitles[0].matches
+
+
+def test_series_without_any_id_still_searches_by_name(requests_mock):
+    requests_mock.get(SEARCH_URL, json={"status": True, "subtitles": []})
+
+    with SubdlProvider("fake-key") as provider:
+        provider.list_subtitles(_episode_without_imdb(), {Language("eng")})
+
+    for request in requests_mock.request_history:
+        assert request.qs["film_name"] == ["some show"]
+        assert "tmdb_id" not in request.qs
+
+
+def test_search_daily_limit_names_the_limit_and_the_plans_page(movies, requests_mock):
+    requests_mock.get(
+        SEARCH_URL,
+        status_code=429,
+        json={"status": False, "error": "daily_limit", "message": "Daily Limit"},
+    )
+
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded) as raised:
+            provider.list_subtitles(movies["dune"], {Language("eng")})
+
+    assert str(raised.value) == (
+        "SubDL daily request limit reached for this API key. "
+        "Limits per plan: https://subdl.com/pro?ref=bazarr"
+    )
+
+
+def test_download_limit_message_carries_the_reset_time(requests_mock):
+    requests_mock.get(
+        "https://dl.subdl.com/subtitle/1-2.zip",
+        status_code=429,
+        json={
+            "error": "api_download_limit_exceeded",
+            "message": "Daily API download limit exceeded",
+            "resetAt": "2026-12-07T00:00:00.000Z",
+        },
+    )
+    subtitle = SubdlSubtitle(
+        Language("eng"), False, False, "https://subdl.com/s/info/a/b",
+        "/subtitle/1-2.zip", "SUBDL::x.zip", ["x"], "someone",
+    )
+
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded) as raised:
+            provider.download_subtitle(subtitle)
+
+    assert str(raised.value) == (
+        "Daily API download limit exceeded; resets at 2026-12-07T00:00:00.000Z. "
+        "Limits per plan: https://subdl.com/pro?ref=bazarr"
+    )
+
+
+def test_limit_message_does_not_repeat_a_link_the_server_already_sent():
+    message = SubdlProvider._limit_message("unused", {
+        "message": "Free daily download limit reached (100/day). Upgrade to "
+                   "SubDL Pro to remove this limit: https://subdl.com/pro",
+    })
+
+    assert message.count("subdl.com/") == 1
