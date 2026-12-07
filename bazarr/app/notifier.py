@@ -6,6 +6,7 @@ import logging
 import re
 from urllib.parse import quote
 
+from .config import settings
 from .database import TableSettingsNotifier, TableEpisodes, TableShows, TableMovies, database, insert, delete, select
 
 
@@ -145,7 +146,7 @@ def _send(providers, media_variables, media_title, message, links):
     telegram = Apprise(asset=asset)
 
     for provider in providers:
-        if provider.name == "Telegram":
+        if provider.name == "Telegram" and settings.general.enhanced_telegram_notifications:
             telegram.add(provider.url)
         elif provider.name in {"Form", "XML", "JSON"}:
             apobj.add(_expand_notifier_url(provider.url, media_variables))

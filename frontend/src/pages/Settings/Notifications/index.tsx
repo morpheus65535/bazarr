@@ -1,5 +1,5 @@
 import { FunctionComponent } from "react";
-import { Anchor, Blockquote, Text } from "@mantine/core";
+import { Alert, Anchor, Blockquote, Text } from "@mantine/core";
 import { faQuoteLeftAlt } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { Check, Layout, Message, Section } from "@/pages/Settings/components";
@@ -55,6 +55,19 @@ const SettingsNotificationsView: FunctionComponent = () => {
           Notify when there are no missing subtitles for a specific episode or
           movie synced by a LIVE event.
         </Message>
+        <Check
+          label="Enhanced Telegram notifications"
+          settingKey="settings-general-enhanced_telegram_notifications"
+        ></Check>
+        <Message>
+          Format Telegram notifications like Radarr and Sonarr: event title,
+          language, provider, score and links to IMDb, TMDb, TVDb and Trakt.
+        </Message>
+        <Alert color="yellow" variant="light" mt="xs">
+          This changes the content of the Telegram message. Third-party
+          software that parses Bazarr notifications (such as Notifiarr) may stop
+          working. Disabled by default.
+        </Alert>
       </Section>
     </Layout>
   );
