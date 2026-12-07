@@ -1,6 +1,7 @@
 # coding=utf-8
 
-from apprise import Apprise, AppriseAsset
+from apprise import Apprise, AppriseAsset, NotifyFormat
+from html import escape
 import logging
 import re
 from urllib.parse import quote
@@ -82,20 +83,8 @@ def send_notifications(sonarr_series_id, sonarr_episode_id, message):
     media_variables.update(_build_media_variables(series, 'series'))
     media_variables.update(_build_media_variables(episode, 'episode'))
 
-    asset = AppriseAsset(async_mode=False)
-
-    apobj = Apprise(asset=asset)
-
-    for provider in providers:
-        if provider.name in {"Form", "XML", "JSON"}:
-            apobj.add(_expand_notifier_url(provider.url, media_variables))
-        else:
-            apobj.add(provider.url)
-
-    apobj.notify(
-        title='Bazarr notification',
-        body=f"{series_title}{series_year} - S{episode.season:02d}E{episode.episode:02d} - {episode.title} : {message}",
-    )
+    _send(providers, media_variables, f"{series_title}{series_year} - S{episode.season:02d}E{episode.episode:02d} - {episode.title} : {message}",
+          _series_links(series))
 
 
 def send_notifications_movie(radarr_id, message):
@@ -118,20 +107,54 @@ def send_notifications_movie(radarr_id, message):
 
     media_variables = _build_media_variables(movie, 'movie')
 
-    asset = AppriseAsset(async_mode=False)
+    _send(providers, media_variables, f"{movie_title}{movie_year} : {message}",
+          _movie_links(movie))
 
+
+def _movie_links(movie):
+    # Same links as Radarr's Telegram notification
+    links = []
+    if movie.tmdbId:
+        links.append(('TMDb', f'https://www.themoviedb.org/movie/{movie.tmdbId}'))
+    if movie.imdbId:
+        links.append(('IMDb', f'https://www.imdb.com/title/{movie.imdbId}'))
+        links.append(('Trakt', f'https://trakt.tv/movies/{movie.imdbId}'))
+    return links
+
+
+def _series_links(series):
+    # Same links as Sonarr's Telegram notification (TVMaze is not known to Bazarr)
+    links = []
+    if series.imdbId:
+        links.append(('IMDb', f'https://www.imdb.com/title/{series.imdbId}'))
+    if series.tvdbId:
+        links.append(('TVDb', f'http://www.thetvdb.com/?tab=series&id={series.tvdbId}'))
+        links.append(('Trakt', f'http://trakt.tv/search/tvdb/{series.tvdbId}?id_type=show'))
+    return links
+
+
+def _send(providers, media_variables, body, links):
+    asset = AppriseAsset(async_mode=False)
     apobj = Apprise(asset=asset)
+    telegram = Apprise(asset=asset)
 
     for provider in providers:
-        if provider.name in {"Form", "XML", "JSON"}:
+        if provider.name == "Telegram":
+            telegram.add(provider.url)
+        elif provider.name in {"Form", "XML", "JSON"}:
             apobj.add(_expand_notifier_url(provider.url, media_variables))
         else:
             apobj.add(provider.url)
 
-    apobj.notify(
-        title='Bazarr notification',
-        body=f"{movie_title}{movie_year} : {message}",
-    )
+    title = 'Bazarr notification'
+    if len(apobj):
+        apobj.notify(title=title, body=body)
+
+    if len(telegram):
+        # Radarr/Sonarr layout: bold title, message, then one link per line
+        html_body = escape(body, quote=False) + ''.join(
+            f'\n<a href="{escape(url)}">{label}</a>' for label, url in links)
+        telegram.notify(title=title, body=html_body, body_format=NotifyFormat.HTML)
 
 
 def _build_media_variables(record, prefix):

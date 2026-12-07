@@ -75,3 +75,32 @@ def test_expand_notifier_url_concatenation_blanks_missing_bazarr_key():
 
     assert 'path=%2Fmedia%2FMovies%2FMy%20Movie%20%282024%29.mkv' in result
     assert '{bazarr_episode_path}' not in result
+
+
+def test_send_telegram_uses_html_with_links(monkeypatch):
+    sent = []
+
+    class FakeApprise:
+        def __init__(self, asset=None):
+            self.urls = []
+
+        def add(self, url):
+            self.urls.append(url)
+
+        def __len__(self):
+            return len(self.urls)
+
+        def notify(self, **kwargs):
+            sent.append((self.urls, kwargs))
+
+    monkeypatch.setattr(notifier, 'Apprise', FakeApprise)
+    providers = [type('P', (), {'name': 'Telegram', 'url': 'tgram://t/c'})(),
+                 type('P', (), {'name': 'Discord', 'url': 'discord://x/y'})()]
+
+    notifier._send(providers, {}, 'A & B (2020) : done', [('IMDb', 'https://www.imdb.com/title/tt1')])
+
+    plain = next(s for s in sent if s[0] == ['discord://x/y'])
+    tg = next(s for s in sent if s[0] == ['tgram://t/c'])
+    assert plain[1]['body'] == 'A & B (2020) : done'
+    assert tg[1]['body'] == 'A &amp; B (2020) : done\n<a href="https://www.imdb.com/title/tt1">IMDb</a>'
+    assert tg[1]['body_format'] == notifier.NotifyFormat.HTML
