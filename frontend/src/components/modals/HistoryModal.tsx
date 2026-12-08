@@ -108,6 +108,20 @@ const MovieHistoryView: FunctionComponent<MovieHistoryViewProps> = ({
         },
       },
       {
+        id: "description",
+        cell: ({
+          row: {
+            original: { description },
+          },
+        }) => {
+          return (
+            <TextPopover text={description}>
+              <FontAwesomeIcon size="sm" icon={faInfoCircle}></FontAwesomeIcon>
+            </TextPopover>
+          );
+        },
+      },
+      {
         // Actions
         id: "blacklisted",
         cell: ({
