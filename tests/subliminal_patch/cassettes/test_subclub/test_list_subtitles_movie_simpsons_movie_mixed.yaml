@@ -1,0 +1,818 @@
+interactions:
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+      Referer:
+      - https://www.subclub.eu/
+      User-Agent:
+      - Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
+        Gecko) Chrome/139.0.0.0 Safari/537.36
+    method: GET
+    uri: https://www.subclub.eu/jutud.php?otsing=The+Simpsons+Movie
+  response:
+    body:
+      string: "<!DOCTYPE html>\r\n<html xmlns=\"http://www.w3.org/1999/xhtml\" dir=\"ltr\"
+        lang=\"en\" id=\"vbulletin_html\">\r\n<head>\r\n<base href=\"https://www.subclub.eu/foorum/\"
+        />\r\n\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"
+        />\r\n<meta name=\"generator\" content=\"vBulletin 3.8.1\" />\r\n\r\n\r\n<meta
+        name=\"keywords\" content=\"\" />\r\n<meta name=\"description\" content=\"Kinematograafide
+        poolt meisterdatud visuaalmeedia supimen\xFC\xFC, mis oskusliku r\xF5ngat\xF6\xF6
+        tulemusel on kaetud 95% tooraine kvaliteediga.\" />\r\n \r\n\r\n\r\n<!-- CSS
+        Stylesheet -->\r\n<style type=\"text/css\" id=\"vbulletin_css\">\r\n/**\r\n*
+        vBulletin 3.8.1 CSS\r\n* Style: 'SCBlue_Lite'; Style ID: 7\r\n*/\r\n@import
+        url(\"clientscript/vbulletin_css/style-c8baf87e-00007.css\");\r\n</style>\r\n<link
+        rel=\"stylesheet\" type=\"text/css\" href=\"clientscript/vbulletin_important.css?v=381\"
+        />\r\n\r\n\r\n<!-- / CSS Stylesheet -->\r\n\r\n\r\n<script type=\"text/javascript\">\r\n\r\n/***********************************************\r\n*
+        Ajax Includes script- \xA9 Dynamic Drive DHTML code library (www.dynamicdrive.com)\r\n*
+        This notice MUST stay intact for legal use\r\n* Visit Dynamic Drive at http://www.dynamicdrive.com/
+        for full source code\r\n***********************************************/\r\n\r\n//To
+        include a page, invoke ajaxinclude(\"afile.htm\") in the BODY of page\r\n//Included
+        file MUST be from the same domain as the page displaying it.\r\n\r\nvar rootdomain=\"https://\"+window.location.hostname\r\n\r\nfunction
+        ajaxinclude(url) {\r\nvar page_request = false\r\nif (window.XMLHttpRequest)
+        // if Mozilla, Safari etc\r\npage_request = new XMLHttpRequest()\r\nelse if
+        (window.ActiveXObject){ // if IE\r\ntry {\r\npage_request = new ActiveXObject(\"Msxml2.XMLHTTP\")\r\n}
+        \r\ncatch (e){\r\ntry{\r\npage_request = new ActiveXObject(\"Microsoft.XMLHTTP\")\r\n}\r\ncatch
+        (e){}\r\n}\r\n}\r\nelse\r\nreturn false\r\npage_request.open('GET', url, false)
+        //get page synchronously \r\npage_request.send(null)\r\nwritecontent(page_request)\r\n}\r\n\r\nfunction
+        writecontent(page_request){\r\nif (window.location.href.indexOf(\"http\")==-1
+        || page_request.status==200)\r\ndocument.write(page_request.responseText)\r\n}\r\n\r\n</script>\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n<script
+        type=\"text/javascript\" src=\"clientscript/yui/yahoo-dom-event/yahoo-dom-event.js?v=381\"></script>\r\n<script
+        type=\"text/javascript\" src=\"clientscript/yui/connection/connection-min.js?v=381\"></script>\r\n<script
+        type=\"text/javascript\">\r\n<!--\r\nvar SESSIONURL = \"s=8dba95254fd413080812cde7021fdfec&\";\r\nvar
+        SECURITYTOKEN = \"guest\";\r\nvar IMGDIR_MISC = \"images/SubClubBlue/misc\";\r\nvar
+        vb_disable_ajax = parseInt(\"1\", 10);\r\n// -->\r\n</script>\r\n<script type=\"text/javascript\"
+        src=\"clientscript/vbulletin_global.js?v=381\"></script>\r\n<script type=\"text/javascript\"
+        src=\"clientscript/vbulletin_menu.js?v=381\"></script>\r\n\r\n<script type=\"text/javascript\">\r\ndocument.cookie
+        = \"psistats_screenwidth = \" + self.screen.width;\r\ndocument.cookie = \"psistats_screenheight
+        = \" + self.screen.height;\r\ndocument.cookie = \"psistats_screendepth = \"
+        + self.screen.colorDepth;\r\n</script>\r\n\r\n\r\n\t<link rel=\"alternate\"
+        type=\"application/rss+xml\" title=\"SubClub RSS Feed\" href=\"external.php?type=RSS2\"
+        />\r\n\t\r\n\r\n\r\n<SCRIPT LANGUAGE=\"JavaScript\">\r\n\r\n<!-- This script
+        and many more are available free online at -->\r\n<!-- The JavaScript Source!!
+        http://javascript.internet.com -->\r\n\r\n<!-- Begin\r\nfunction confirmClose()
+        {        \r\nalert(\"Error: 107x has occurred.  A virus has begun to infect
+        your hard drive.  Please erase all infected files.\")         \r\nif (confirm(\"Please
+        inform the the hardware vendor of this error.\"))\r\nalert('The virus has
+        been contained but the browser will shutdown to check for and prevent further
+        internal damages.'); \r\nelse \r\nalert('The problem has not been fixed, the
+        browser must be shut downtown to prevent further contamination.');\r\n  {
+        \             \r\nparent.close();        \r\n   }\r\n}\r\n// End -->\r\n</SCRIPT>\r\n\r\n\r\n<!--
+        Text Typer -->\r\n<script type=\"text/javascript\" src=\"https://ajax.googleapis.com/ajax/libs/jquery/1.3/jquery.min.js\"></script>\r\n<script
+        type=\"text/javascript\" src=\"TypingText.js\">>\r\n/****************************************************\r\n*
+        Typing Text script- By Twey @ Dynamic Drive Forums\r\n* Visit Dynamic Drive
+        for this script and more: http://www.dynamicdrive.com\r\n* This notice MUST
+        stay intact for legal use\r\n****************************************************/\r\n</script>\r\n<script
+        type=\"text/javascript\">\r\njQuery(function($){\r\n    var typrs = $('.typer'),
+        typng = [], tl = typrs.length, typr = 0;\r\n    typrs.each(function(i){\r\n
+        \       typng[i] = [$(this), new TypingText(this, 100, '_', delayType)];\r\n
+        \   });\r\n    function typeThem(){\r\n        typrs.hide();\r\n        typng[typr
+        = typr % tl][0].show();\r\n        typng[typr++][1].run();\r\n    }\r\n    function
+        delayType(){\r\n        setTimeout(typeThem, 3000);\r\n    }\r\n    typeThem();\r\n});\r\n</script>\r\n<!--/Text
+        Typer -->\r\n<script type=\"text/javascript\" src=\"mobiquo/tapatalkdetect.js\"></script><!--
+        \r\n  nCode Image Resizer\r\n  (c) nCode\r\n  http://www.ncode.nl/vbulletinplugins/\r\n-->\r\n<script
+        type=\"text/javascript\" src=\"https://www.subclub.eu/foorum/clientscript/ncode_imageresizer.js?v=1.0.1\"></script>\r\n<style
+        type=\"text/css\">\r\n<!--\r\ntable.ncode_imageresizer_warning {\r\n\tbackground:
+        #FFFFE1;\r\n\tcolor: #000000;\r\n\tborder: 1px solid #CCC;\r\n\tcursor: pointer;\r\n}\r\n\r\ntable.ncode_imageresizer_warning
+        td {\r\n\tfont-size: 9px;\r\n\tvertical-align: middle;\r\n\ttext-decoration:
+        none;\r\n}\r\n\r\ntable.ncode_imageresizer_warning td.td1 {\r\n\tpadding:
+        5px;\r\n}\r\n\r\ntable.ncode_imageresizer_warning td.td1 {\r\n\tpadding: 2px;\r\n}\r\n-->\r\n</style>\r\n<script
+        type=\"text/javascript\">\r\n<!--\r\nNcodeImageResizer.MODE = 'enlarge';\r\nNcodeImageResizer.MAXWIDTH
+        = 620;\r\nNcodeImageResizer.MAXHEIGHT = 400;\r\n\r\nNcodeImageResizer.BBURL
+        = 'https://www.subclub.eu/foorum';\r\n\r\nvbphrase['ncode_imageresizer_warning_small']
+        = 'Kl\xF5psa siia, et n\xE4ha t\xE4issuuruses pilti.';\r\nvbphrase['ncode_imageresizer_warning_filesize']
+        = 'See pilt on v\xE4hendatud kujul. Kl\xF5psa siia, et n\xE4ha pilti t\xE4issuuruses.
+        Pildi originaalsuurus on %1$sx%2$s ja kaalub %3$sKB.';\r\nvbphrase['ncode_imageresizer_warning_no_filesize']
+        = 'See pilt on v\xE4hendatud kujul. Kl\xF5psa siia, et n\xE4ha pilti t\xE4issuuruses.
+        Pildi originaalsuurus on %1$sx%2$s.';\r\nvbphrase['ncode_imageresizer_warning_fullsize']
+        = 'Kl\xF5psa siia, et pildi suurust v\xE4hendada.';\r\n//-->\r\n</script>\r\n\t<script
+        type=\"text/javascript\" src=\"clientscript/mgc_cb_evo/yui/get/get-min.js\"></script>\r\n<script
+        type=\"text/javascript\" src=\"https://www.subclub.eu/foorum/dbtech/profilehover/clientscript/profilehover_global.js\"></script>\t<script
+        type=\"text/javascript\" src=\"../editinplace/prototype.js\"></script>\n\t<script
+        type=\"text/javascript\" src=\"../editinplace/scriptaculous/effects.js\"></script>\n\t<script
+        type=\"text/javascript\" src=\"../editinplace/scriptaculous/controls.js\"></script>\n\t<script
+        type=\"text/javascript\" src=\"../editinplace/livepipe.js\"></script>\n\t<script
+        type=\"text/javascript\" src=\"../editinplace/tabs.js\"></script>\n\t<script
+        type=\"text/javascript\" src=\"/editinplace/jquery-1.3.2.min.js\"></script>\n\t<script
+        type=\"text/javascript\" src=\"/editinplace/jquery.qtip-1.0.0-rc3.min.js\"></script>\n\t<script>\n\t\tjQuery.noConflict();\n\t</script>\r\n<title>SubClub
+        - Jutustused A-Z</title>\r\n</head>\r\n<body>\r\n<!-- logo -->\r\n<a href=\"http://subclub.eu\"><img
+        src='https://www.subclub.eu/foorum/images/brotator/logo.jpg' alt='SubClub'
+        width='150' height='77' border='0'></a>\r\n<!-- /logo -->\r\n\r\n<!-- content
+        table -->\r\n<!-- spacer_open -->\r\n\r\n<div align=\"center\">\r\n\t<div
+        class=\"page\" style=\"width:100%; text-align:left\">\r\n\t\t<div style=\"padding:0px
+        0px 0px 0px\" align=\"left\">\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n<script type=\"text/javascript\">\r\n//
+        ------------------------------------------------------------------------------------------------------------------------\r\n//
+        Sorky13 - RSS Feed Links - V1.0.4 - Debug Information\r\n// ------------------------------------------------------------------------------------------------------------------------\r\n//
+        Which forums will have the link (0=A,1=S,2=U,3=N)         =  0\r\n// Forums
+        for the link (only if the above = 1 or 2)          =  34\r\n// Automatically
+        add link for SubForums as well (1=Y,0=N)    =  1\r\n// Block exluded forum
+        URL from working (1=Y,0=N)            =  0\r\n// RSS Feed title includes ForumIDs
+        (1=Y,0=N)                =  0\r\n// Image                                                     =
+        \ images/misc/rss_small.gif\r\n// Image formatting                                          =
+        \ border=\"0\" width=\"14\" height=\"14\" hspace=\"2\" alt=\"RSS feed\"\r\n//
+        Image location (0=B,1=A,2=R,3=L)                          =  0\r\n// \r\n//
+        RSS Feed will include the SubForums (1=Y,0=N)             =  1\r\n// RSS Feed
+        Type (choice)                                    =  RSS2\r\n// RSS Feed shows
+        this post (0=First,1=Latest)               =  1\r\n// RSS Feed will not include
+        any HTML tags (1=Y,0=N)         =  0\r\n// RSS Feed contains the full text
+        (1=Y,0=N)                 =  1\r\n// RSS Feed maximum count (number / blank
+        for no limit)      =  \r\n// RSS Feed to appear in new window (1=Y,0=N)                =
+        \ 1\r\n// ------------------------------------------------------------------------------------------------------------------------\r\n</script>\r\n\r\n<script
+        type=\"text/javascript\">\r\n<!--\r\nfunction openRadioAndTV(stationid){\r\nextras
+        = '';\r\nif (stationid) { extras = '?station=' + stationid; }\r\nradioAndTVWindow
+        = window.open('radioandtv.php' + extras, 'radioandtv', 'directories=no,height=500,width=700,location=no,menubar=no,resizable=yes,status=no,scrollbars=yes,toolbar=no');\r\n}\r\n//-->\r\n</script>\r\n<!--
+        breadcrumb, login, pm info -->\r\n<!-- table cellpadding=\"0\" cellspacing=\"0\"
+        border=\"0\" width=\"100%\" align=\"center\">\r\n<tr>\r\n\t<td>\r\n<a href=\"../uudised.php?s=8dba95254fd413080812cde7021fdfec\"><img
+        src=\"images/SubClubBlue/misc/logo.gif\" border=\"0\" alt=\"SubClub\" a/></a>\r\n\t</td>\r\n</tr>\r\n</table
+        -->\r\n<!-- / breadcrumb, login, pm info -->\r\n\r\n<!-- nav buttons bar -->\r\n<div
+        class=\"tborder\" style=\"padding:1px; border-top-width:0px;\">\r\n\t<table
+        cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"height:
+        25px;\" align=\"center\">\r\n\t<tr align=\"center\">\r\n\t\t<td class=\"vbmenu_control\"><a
+        href=\"index.php?s=8dba95254fd413080812cde7021fdfec\">Foorum</a></td>\r\n\r\n\t\t\r\n\t\t<td
+        class=\"vbmenu_control\"><a href=\"register.php?s=8dba95254fd413080812cde7021fdfec\"
+        rel=\"nofollow\">Registreeri</a></td>\r\n\t\t\r\n\r\n\t\t\r\n\t\t\r\n\r\n\r\n\t\t<td
+        id=\"jutudm\" class=\"vbmenu_control\"><a href=\"#\">JUTUD</a><script type=\"text/javascript\">vbmenu_register(\"jutudm\");</script>\r\n\t\t</td>\r\n\r\n\t\t\r\n\r\n\t\t<td
+        id=\"reeglidm\" class=\"vbmenu_control\">\r\n<a href=\"#\"><font color=\"#800000\">REEGLID</a></font><script
+        type=\"text/javascript\">vbmenu_register(\"reeglidm\");</script>\r\n \r\n</td>\r\n\t\t\r\n\r\n\t\t<td
+        id=\"abim\" class=\"vbmenu_control\"><a href=\"#\"><font color=\"#60e101\">ABI</font></a><script
+        type=\"text/javascript\">vbmenu_register(\"abim\");</script>\r\n\t\t</td>\r\n\r\n\r\n\t\t\r\n\r\n\r\n
+        \       \r\n\t\t\r\n\t\t\r\n\r\n\t\t\r\n\t\t\t\r\n\t\t\t\r\n\t\t\r\n\r\n\r\n\t\t\r\n\t\t\t\r\n\t\t\t\r\n\r\n\r\n
+        \         \r\n\t\t\r\n\r\n\r\n               \r\n                <td class=\"vbmenu_control\"
+        width=\"100%\"><div align=\"right\"><font size=\"1\">&nbsp;Lehel on <b>60</b>
+        kasutajat  (liikmeid: 0, k\xFClalisi: 60)</font></div></td>\r\n\r\n\t  </tr>
+        \r\n</table>\r\n</div>\r\n<!-- / Subclub logo\r\n<table width=\"210\" border=\"0\">\r\n
+        \ <tr>\r\n    <th scope=\"col\"><div align=\"right\"><img src=\"images/SubClubBlue/misc/logo.gif\"
+        alt=\"subclub logo\" border=\"0\" /></div></th>\r\n  </tr>\r\n</table -->\r\n<!--
+        / nav buttons bar --><div style=\"padding:0px 10px 0px 10px\">\r\n<table width=\"100%\"
+        cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\r\n<tr>\r\n<td valign=\"top\">\r\n<br
+        />\r\n\r\n\r\n<table border=\"0\" width=\"200\" cellpadding=\"6\" cellspacing=\"1\"
+        class=\"tborder\">\r\n\r\n<tr>\r\n<td class=\"thead\">\r\n<a href=\"#top\"
+        onclick=\"return toggle_collapse('usc_block1')\" style=\"float:right;\"><img\r\n
+        \   id=\"collapseimg_usc_block1\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n\r\n\r\n\r\n\r\n\r\n\t\t\t<a href=\"usercp.php\">Minu
+        men\xFC\xFC</a>\r\n\t\r\n\r\n\r\n\r\n\r\n</td>\r\n</tr>\r\n<tr id=\"collapseobj_usc_block1\"
+        style=\"\">\r\n<td class=\"alt1\">\r\n\r\n\r\n\r\n\r\n\t\t<!-- login form
+        -->\r\n\t\t<form action=\"login.php?do=login\" method=\"post\" onsubmit=\"md5hash(vb_login_password,
+        vb_login_md5password, vb_login_md5password_utf, )\">\r\n\t\t<script type=\"text/javascript\"
+        src=\"clientscript/vbulletin_md5.js?v=381\"></script>\r\n\t\t<table cellpadding=\"0\"
+        cellspacing=\"3\" border=\"0\">\r\n\t\t<tr>\r\n\t\t\t<td class=\"smallfont\"
+        style=\"white-space: nowrap;\"><label for=\"navbar_username\">Kasutajanimi</label></td>\r\n\t\t\t<td><input
+        type=\"text\" class=\"bginput\" style=\"font-size: 11px\" name=\"vb_login_username\"
+        id=\"navbar_username\" size=\"10\" accesskey=\"u\" tabindex=\"101\" value=\"Kasutajanimi\"
+        onfocus=\"if (this.value == 'Kasutajanimi') this.value = '';\" /></td>\r\n\t\t</tr>\r\n\t\t<tr>\r\n\t\t\t<td
+        class=\"smallfont\"><label for=\"navbar_password\">Salas\xF5na</label></td>\r\n\t\t\t<td><input
+        type=\"password\" class=\"bginput\" style=\"font-size: 11px\" name=\"vb_login_password\"
+        id=\"navbar_password\" size=\"10\" tabindex=\"102\" /></td>\r\n\t\t</tr>\r\n
+        \               <tr>\r\n<td colspan=\"2\" class=\"smallfont\" nowrap=\"nowrap\"><label
+        for=\"cb_cookieuser_navbar\"><input type=\"checkbox\" name=\"cookieuser\"
+        value=\"1\" tabindex=\"103\" id=\"cb_cookieuser_navbar\" accesskey=\"c\" />Automaatne
+        logimine?</label></td>\r\n</tr>\r\n<tr>\r\n\t\t\t<td colspan=\"2\"><input
+        style=\"float:right;\" type=\"submit\" class=\"button\" value=\"Sisene\" tabindex=\"104\"
+        title=\"Sisesta oma kasutajanimi ja salas\xF5na sisselogimise kastikestesse
+        v\xF5i kliki 'Registreeri' nupul profiili loomiseks.\" accesskey=\"s\" /></td>\r\n</tr>\r\n\r\n\t\t</table>\r\n\t\t<input
+        type=\"hidden\" name=\"s\" value=\"8dba95254fd413080812cde7021fdfec\" />\r\n\t\t<input
+        type=\"hidden\" name=\"securitytoken\" value=\"guest\" />\r\n\t\t<input type=\"hidden\"
+        name=\"do\" value=\"login\" />\r\n\t\t<input type=\"hidden\" name=\"vb_login_md5password\"
+        />\r\n\t\t<input type=\"hidden\" name=\"vb_login_md5password_utf\" />\r\n\t\t</form>\r\n\t\t<!--
+        / login form -->\r\n\r\n\r\n\r\n\r\n</td>\r\n</tr>\r\n<tr>\r\n<td class=\"thead\">\r\n<a
+        href=\"#top\" onclick=\"return toggle_collapse('usc_block13')\" style=\"float:right;\"><img
+        src=\"images/misc/rss_small.gif\"\r\n    alt=\"\" border=\"0\" /></a>\r\n<a
+        href=\"../jutud.php\">Jutud</a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<a href=\"../serials.php\">Seriaalid</a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</td>\r\n</tr>\r\n<tr
+        id=\"collapseobj_usc_block13\" style=\"\">\r\n<td class=\"alt1\">\r\n<div
+        class=\"smallfont\">\r\n    <div class=\"mymenu\">\r\n<a href=\"../rss.php\"><img
+        src=\"images/misc/rss_small.gif\"\r\n    alt=\"\" border=\"0\" /></a>&nbsp;<a
+        href=\"../jutud.php\">K\xF5ik jutud</a><br>\r\n<a href=\"../rss.php?uued=1\"><img
+        src=\"images/misc/rss_small.gif\"\r\n    alt=\"\" border=\"0\" /></a>&nbsp;<a
+        href=\"../jutud.php?sort=uued\">Uued jutud</a><br>\r\n<a href=\"../rss.php?selected=movies\"><img
+        src=\"images/misc/rss_small.gif\"\r\n    alt=\"\" border=\"0\" /></a>&nbsp;<a
+        href=\"../jutud.php?selected=movies\">K\xF5ik filmid</a><br>\r\n<a href=\"../rss.php?selected=series\"><img
+        src=\"images/misc/rss_small.gif\"\r\n    alt=\"\" border=\"0\" /></a>&nbsp;<a
+        href=\"../jutud.php?selected=series\">K\xF5ik seriaalid</a><br>\r\n<a href=\"../rss.php?selected=movies&uued=1\"><img
+        src=\"images/misc/rss_small.gif\"\r\n    alt=\"\" border=\"0\" /></a>&nbsp;<a
+        href=\"../jutud.php?sort=uued&selected=movies\">Uued filmid</a><br>\r\n<a
+        href=\"../rss.php?selected=series&uued=1\"><img src=\"images/misc/rss_small.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>&nbsp;<a href=\"../jutud.php?sort=uued&selected=series\">Uued
+        seriaalid</a><br><br>\r\n    </div>\r\n  </div>\r\n\r\n<form action=\"../jutud.php\"
+        method=\"get\" id=\"sc_sidebar_search_form\">\n<div style=\"margin:8px 0 5px;
+        font-size:11px; font-weight:bold;\">Otsi jutustusi</div>\n<div style=\"display:flex;
+        align-items:center; gap:4px;\">\n<input type=\"text\" id=\"sc_sidebar_search\"
+        name=\"otsing\" value=\"\" placeholder=\"Filmi v\xF5i seriaali nimi\" autocomplete=\"off\"
+        style=\"width:100%; min-width:0; box-sizing:border-box;\" />\n<input type=\"submit\"
+        value=\"Otsi\" style=\"flex-shrink:0;\" />\n</div>\n<div id=\"sc_sidebar_suggestions\"
+        style=\"display:none; position:absolute; z-index:9999; background:#fff; color:#222;
+        border:1px solid #888; max-height:180px; overflow-y:auto; box-sizing:border-box;\"></div>\n</form>\n<script
+        type=\"text/javascript\">\n(function () {\n    // sc_sidebar_autocomplete_loaded\n
+        \   var field = document.getElementById('sc_sidebar_search');\n    var box
+        = document.getElementById('sc_sidebar_suggestions');\n    var form = document.getElementById('sc_sidebar_search_form');\n
+        \   if (!field || !box || !form) return;\n\n    var timer = null, xhr = null,
+        serial = 0;\n\n    function hide() {\n        box.style.display = 'none';\n
+        \       box.innerHTML = '';\n    }\n\n    function positionBox() {\n        var
+        r = field.getBoundingClientRect();\n        var left = r.left + (window.pageXOffset
+        || document.documentElement.scrollLeft || 0);\n        var top = r.bottom
+        + (window.pageYOffset || document.documentElement.scrollTop || 0);\n        box.style.left
+        = left + 'px';\n        box.style.top = top + 'px';\n        box.style.width
+        = r.width + 'px';\n    }\n\n    field.onkeyup = function (e) {\n        e
+        = e || window.event;\n        if (e.keyCode === 13) return;\n        if (e.keyCode
+        === 27) { hide(); return; }\n\n        clearTimeout(timer);\n        if (xhr)
+        xhr.abort();\n\n        var q = field.value.replace(/^\\s+|\\s+$/g, '');\n
+        \       var request = ++serial;\n        if (q.length < 2) { hide(); return;
+        }\n\n        timer = setTimeout(function () {\n            xhr = new XMLHttpRequest();\n
+        \           xhr.onreadystatechange = function () {\n                if (xhr.readyState
+        !== 4 || request !== serial) return;\n                if (xhr.status !== 200)
+        { hide(); return; }\n\n                var holder = document.createElement('div');\n
+        \               holder.innerHTML = xhr.responseText;\n                var
+        items = holder.getElementsByTagName('li');\n                hide();\n\n                for
+        (var i = 0; i < items.length; i++) {\n                    (function (value)
+        {\n                        var row = document.createElement('div');\n                        row.appendChild(document.createTextNode(value));\n
+        \                       row.style.cssText = 'padding:5px;cursor:pointer;border-bottom:1px
+        solid #eee;';\n                        row.onmouseover = function () { row.style.backgroundColor
+        = '#e0e0f6'; };\n                        row.onmouseout = function () { row.style.backgroundColor
+        = ''; };\n                        row.onmousedown = function (ev) {\n                            ev
+        = ev || window.event;\n                            if (ev.preventDefault)
+        ev.preventDefault();\n                            field.value = value;\n                            hide();\n
+        \                           form.submit();\n                        };\n                        box.appendChild(row);\n
+        \                   })(items[i].textContent || items[i].innerText || '');\n
+        \               }\n\n                if (box.childNodes.length) {\n                    positionBox();\n
+        \                   box.style.display = 'block';\n                }\n            };\n
+        \           xhr.open('GET', '../subtitles_suggest.php?tp=nimi&otsing=' + encodeURIComponent(q),
+        true);\n            xhr.send(null);\n        }, 250);\n    };\n\n    field.onblur
+        = function () {\n        setTimeout(hide, 180);\n    };\n})();\n</script>\r\n</td>\r\n</tr>\r\n\r\n<tr>\r\n<td
+        class=\"thead\">\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block2')\"
+        style=\"float:right;\"><img\r\n    id=\"collapseimg_usc_block2\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n<a href=\"index.php\" >\r\nFoorum</a></td>\r\n</tr>\r\n<tr
+        id=\"collapseobj_usc_block2\" style=\"\">\r\n<td class=\"alt1\">\r\n  <div
+        class=\"smallfont\">\r\n    <div class=\"mymenu\">\r\n      <span class=\"name\">\r\nscorpion:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558729\">F1
+        ennustus 2026 (14t)</a></b>\r\n<br /><span class=\"name\">\r\nfdore: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558728\">Sada
+        aastat \xFCksildust (1p)</a></b>\r\n<br /><span class=\"name\">\r\nsalu: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558722\">SubClubi
+        uued nahad (4p)</a></b>\r\n<br /><span class=\"name\">\r\nsalu: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558721\">SubClubi
+        lehek\xFCljega seonduvad probleemid (4p)</a></b>\r\n<br /><span class=\"name\">\r\nsalu:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558714\">\xD5nnitlused
+        (7p)</a></b>\r\n<br /><span class=\"name\">\r\nsalu: </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558696\">Subclub
+        paremaks (13p)</a></b>\r\n<br /><span class=\"name\">\r\nOdddude: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558671\">Subclubi
+        rahaline toetamine. (23p)</a></b>\r\n<br /><span class=\"name\">\r\nscorpion:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558656\">WRC
+        ennustus '26 (28p)</a></b>\r\n<br /><span class=\"name\">\r\nscorpion: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558494\">FIFA
+        world cup 2026 ennustus (81p)</a></b>\r\n<br /><span class=\"name\">\r\nPliuhkam:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558194\">T\xF6\xF6koht
+        (162p)</a></b>\r\n<br /><span class=\"name\">\r\nnorrinradd: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558168\">Soovitage
+        h\xE4id/&quot;h\xE4id&quot; kosmoseulmekaid. (165p)</a></b>\r\n<br /><span
+        class=\"name\">\r\nkurikael: </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=557924\">Kurikaela
+        mitteprantsus- ja mittep\xF5hjamaised jutustamisraskused (242p)</a></b>\r\n<br
+        /><span class=\"name\">\r\nscorpion: </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=557699\">WRC
+        ennustus 2025 (314p)</a></b>\r\n<br /><span class=\"name\">\r\nwolffy: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=557636\">Head
+        uut ja vana (334p)</a></b>\r\n<br /><span class=\"name\">\r\nwolffy: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=557621\">H\xE4id
+        j\xF5ule! (339p)</a></b>\r\n<br />\r\n    </div>\r\n  </div>\r\n</td>\r\n</tr>\r\n<tr>\r\n<td
+        class=\"thead\">\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block4')\"
+        style=\"float:right;\"><img\r\n    id=\"collapseimg_usc_block4\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n<a href=\"forumdisplay.php?f=18\" >\r\nKommentaarid</a></td>\r\n</tr>\r\n<tr
+        id=\"collapseobj_usc_block4\" style=\"\">\r\n<td class=\"alt1\">\r\n  <div
+        class=\"smallfont\">\r\n    <div class=\"mymenu\">\r\n      <span class=\"name\">\r\nArgopoiss:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558727\">Pay
+        the Ghost (2015) (2p)</a></b>\r\n<br /><span class=\"name\">\r\nMirkosius:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558726\">The
+        Odyssey (2026) (2p)</a></b>\r\n<br /><span class=\"name\">\r\nPastella: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558724\">Belaya
+        trava (1987) (3p)</a></b>\r\n<br /><span class=\"name\">\r\nPastella: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558718\">Korablik,
+        kotoryy khotel letat (2020) (5p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558715\">The
+        Void (2016) (6p)</a></b>\r\n<br /><span class=\"name\">\r\nPastella: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558713\">Siejczas
+        wylietit pticzka (1983) (8p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558712\">Fall
+        2: Deadpoint (2026) (8p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558711\">The
+        X Files (1993) [Seriaal] [04x24] (8p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558709\">Venom
+        (2018) (10p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558708\">Terminator:
+        Dark Fate (2019) (10p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558707\">Imperium
+        (2016) (10p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558706\">Altitude
+        (2010) (10p)</a></b>\r\n<br /><span class=\"name\">\r\nPastella: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558703\">The
+        Fox and the Blackbird (1946) (11p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558700\">Battlestar
+        Galactica: The Plan (2009) (12p)</a></b>\r\n<br /><span class=\"name\">\r\nThurnThePage:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=558699\">From
+        Hell (2001) (12p)</a></b>\r\n<br />\r\n    </div>\r\n  </div>\r\n</td>\r\n</tr>\r\n<tr>\r\n<td
+        class=\"thead\">\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block3')\"
+        style=\"float:right;\"><img\r\n    id=\"collapseimg_usc_block3\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n<a href=\"forumdisplay.php?f=26\" >\r\nFilmim\xE4ng</a></td>\r\n</tr>\r\n<tr
+        id=\"collapseobj_usc_block3\" style=\"\">\r\n<td class=\"alt1\">\r\n  <div
+        class=\"smallfont\">\r\n    <div class=\"mymenu\">\r\n      <span class=\"name\">\r\nsalu:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=556984\">K\xFCsimused/arutlus
+        m\xE4ngu kohta (502p)</a></b>\r\n<br /><span class=\"name\">\r\nArgopoiss:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=550588\">Pilditu
+        kinom\xE4ng (1545p)</a></b>\r\n<br /><span class=\"name\">\r\nK\xE4ku: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=550179\">\xDChine
+        Kuulsuste M\xE4ng (1580p)</a></b>\r\n<br /><span class=\"name\">\r\nMakawee:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=549622\">\xDChine
+        Filmim\xE4ng vol. 3 (1628p)</a></b>\r\n<br /><span class=\"name\">\r\nK\xE4ku:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=549411\">On
+        silmi siniseid (1647p)</a></b>\r\n<br /><span class=\"name\">\r\nMakawee:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=549220\">PILDIM\xC4NG
+        (1664p)</a></b>\r\n<br /><span class=\"name\">\r\nscorpion: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=548814\">Filmim\xE4ng:
+        seotud filmiklipid by scorpion (1697p)</a></b>\r\n<br /><span class=\"name\">\r\nMulk:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=548231\">Mulgi
+        filmim\xE4ng (1736p)</a></b>\r\n<br /><span class=\"name\">\r\nscorpion: </span>\r\n<b><a
+        href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=547883\">Filmim\xE4ngu
+        v\xF5itjad l\xE4bi aegade (1765p)</a></b>\r\n<br /><span class=\"name\">\r\nEllmar:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=534963\">Parima
+        zombifilmi valimine (2886p)</a></b>\r\n<br /><span class=\"name\">\r\nwiseguy:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=471797\">Filmipildim\xE4ng:
+        wiseguy segased pildid vol II (4814p)</a></b>\r\n<br /><span class=\"name\">\r\nUnkas:
+        </span>\r\n<b><a href=\"https://www.subclub.eu/foorum/showthread.php?s=fd1b00a2cfe6b340f64469a825b628e1&amp;p=439085\">\xDChine
+        Filmim\xE4ng vol. 2 (5214p)</a></b>\r\n<br />\r\n    </div>\r\n  </div>\r\n</td>\r\n</tr>\r\n\r\n<tr>\r\n<td
+        class=\"thead\">\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block7')\"
+        style=\"float:right;\"><img\r\n    id=\"collapseimg_usc_block7\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block7')\"
+        >\r\nStatistika\r\n</a>\r\n</td>\r\n</tr>\r\n<tr id=\"collapseobj_usc_block7\"
+        style=\"display: none;\">\r\n<td class=\"alt1\">\r\n<div class=\"smallfont\"><div
+        style=\"text-align: center; font-weight: bold;\" class=\"mymenu\"> \r\n<a
+        href=\"psistats.php\">Foorumi statistika</a><br />\r\n<a href=\"../jutud.php\">Viimati
+        lisatud</a><br />\r\n<a href=\"../jutud.php?sort=mostviewed\">Enim tiritud</a><br
+        />\r\n<a href=\"../tabel.php?mode=1\">Keskmiselt p\xE4evas vaadatud</a><br
+        />\r\n<a href=\"../tabel.php?mode=2\">Enim tellimusi esitanud</a><br />\r\n<a
+        href=\"../tabel.php?mode=3\">Enim tellimusi t\xE4itnud</a><br />\r\n<a href=\"../tabel.php?mode=4\">Enim
+        tiritud jutustajad</a><br />\r\n<a href=\"../tabel.php?mode=5\">Enim hinnanud
+        kasutajad</a><br />\r\n<a href=\"../tabel.php?mode=6\">Enim jutustatud aastad</a><br
+        />\r\n<a href=\"../tabel.php?mode=7\">Enim \xFChte seriaali jutustanud</a><br
+        />\r\n<a href=\"../tabel.php?mode=8\">Enim parandusi</a><br />\r\n<a href=\"../tabel.php?mode=9\">K\xF5rgeimalt
+        hinnatud</a><br />\r\n<a href=\"../tabel.php?mode=10\">Enim jutte treinud</a><br
+        />\r\n</div></div>\r\n\r\n</td>\r\n</tr>\r\n<tr>\r\n<td class=\"thead\">\r\n<a
+        href=\"#top\" onclick=\"return toggle_collapse('usc_block5')\" style=\"float:right;\"><img\r\n
+        \   id=\"collapseimg_usc_block5\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block5')\"
+        >\r\nFilmilingid\r\n</a></td>\r\n</tr>\r\n<tr id=\"collapseobj_usc_block5\"
+        style=\"display: none;\">\r\n<td class=\"alt1\">\r\n<div class=\"smallfont\"><div
+        style=\"text-align: center; font-weight: bold;\" class=\"mymenu\">\r\n<a target=\"_blank\"
+        href=\"http://www.imdb.com\">www.imdb.com</a><br />\r\n<a target=\"_blank\"
+        href=\"http://www.tv.com\">www.tv.com</a><br />\r\n<a target=\"_blank\" href=\"http://www.filmiveeb.ee\">filmiveeb.ee</a><br
+        />\r\n<a target=\"_blank\" href=\"http://www.imsdb.com/\">www.imsdb.com</a><br
+        />\r\n</div></div>\r\n</td>\r\n</tr>\r\n<tr>\r\n<td class=\"thead\">\r\n<a
+        href=\"#top\" onclick=\"return toggle_collapse('usc_block6')\" style=\"float:right;\"><img\r\n
+        \   id=\"collapseimg_usc_block14\"\r\n    src=\"images/SubClubBlue/buttons/collapse_thead.gif\"\r\n
+        \   alt=\"\" border=\"0\" /></a>\r\n<a href=\"#top\" onclick=\"return toggle_collapse('usc_block6')\"
+        >\r\nMuud lingid\r\n</a>\r\n</td>\r\n</tr>\r\n<tr id=\"collapseobj_usc_block6\"
+        style=\"display: none;\">\r\n<td class=\"alt1\">\r\n<div class=\"smallfont\"><div
+        style=\"text-align: center; font-weight: bold;\" class=\"mymenu\"> \r\n<a
+        href=\"http://subclub.eu/foorum/showthread.php?t=11266\">T\xF5lkimisalased
+        lingid</a><br />\r\n<a target=\"_blank\" href=\"http://www.rarsoft.com/rar/wrar380.exe\">WinRar</a><br
+        />\r\n<a target=\"_blank\" href=\"http://www.urusoft.net/products.php?cat=sw&amp;lang=1\">Subtitle
+        Workshop</a><br />\r\n<a target=\"_blank\" href=\"http://www.hot.ee/hannibalnet/GSpot270a.rar\">GSpot
+        v2.70a</a><br />\r\n<a target=\"_blank\" href=\"http://virtualdub.sourceforge.net/\">VirtualDub</a><br
+        />\r\n<a target=\"_blank\" href=\"http://www.videohelp.com/\">Videohelp</a><br
+        />\r\n<a target=\"_blank\" href=\"http://www.doom9.org/index.html?/guides.htm\">Doom9</a><br
+        />\r\n</div></div>\r\n</td>\r\n</tr>\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n</table>\r\n</td>\r\n<td
+        width=\"10\" valign=\"top\"><img src=\"clear.gif\" alt=\"\" border=\"0\" width=\"10\"
+        />\r\n</td>\r\n<td valign=\"top\" width=\"100%\">\r\n<br />\r\n<table id=\"sc_main\"
+        valign=\"top\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\r\n<tr><td>\r\n<div
+        style=\"margin: 0px 6px 6px 6px; padding: 0px;\">\r\n\r\n\r\n\r\n<!-- nav
+        buttons bar -->\r\n<!-- PAGENAV POPUP >\r\n\r\n\r\n\r\n<table class=\"vbmenu_popup\"
+        cellpadding=\"1\" cellspacing=\"1\" border=\"0\" width=\"100%\" align=\"center\">\r\n\r\n<tr>\r\n\r\n<td
+        class=\"vbmenu_control\" align=\"center\">\r\n<a href=\"../jutud.php\">K\xF5ik
+        jutud</a></td>\r\n\r\n<td class=\"vbmenu_control\" align=\"center\">\r\n<a
+        href=\"../jutud.php?sort=uued\">Uued jutud</a></td>\r\n\r\n<td class=\"vbmenu_control\"
+        align=\"center\">\r\n<a href=\"../jutud.php?selected=movies\">Filmid</a></td>\r\n\r\n<td
+        class=\"vbmenu_control\" align=\"center\">\r\n<a href=\"../jutud.php?selected=series\">Seriaalid</a></td>\r\n\r\n<td
+        class=\"vbmenu_control\" align=\"center\">\r\n<a href=\"../jutud.php?sort=uued&selected=movies\">Viimati
+        lisatud filmid</a></td>\r\n\r\n<td class=\"vbmenu_control\" align=\"center\">\r\n<a
+        href=\"../jutud.php?sort=uued&selected=series\">Viimati lisatud seriaalid</a></td>\r\n\r\n<td
+        class=\"vbmenu_control\" align=\"center\">\r\n<a href=\"../serials.php\">Seriaalipesa</a></td>\r\n\r\n</tr>\r\n</table
+        -->\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n<br />\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n<!--
+        NAVBAR POPUP MENUS -->\r\n\r\n\r\n<div div class=\"vbmenu_popup\" id=\"reeglidm_menu\"
+        style=\"display:none\">\r\n<table cellpadding=\"4\" cellspacing=\"1\" border=\"0\">\r\n
+        \       <tr>\r\n            <td class=\"thead\">Reeglid</td>\r\n        </tr>\r\n
+        \       <tr><td class=\"vbmenu_option\"><a href=\"sc_rules.php\" target=\"_blank\">Foorumi
+        reeglid</a></td></tr>\r\n        <tr><td class=\"vbmenu_option\"><a href=\"subrules.php\"
+        target=\"_blank\">Juttude reeglid</a></td></tr>\r\n               \r\n</td>\r\n</tr>\r\n</table>\r\n</div>\r\n\r\n<div
+        class=\"vbmenu_popup\" id=\"abim_menu\" style=\"display:none\">\r\n<table
+        cellpadding=\"4\" cellspacing=\"1\" border=\"0\">\r\n        <tr>\r\n            <td
+        class=\"thead\">Abi</td>\r\n        </tr>\r\n        <tr><td class=\"vbmenu_option\"><a
+        href=\"http://www.subclub.eu/foorum/faq.php\" target=\"_blank\">Korduma Kippuvad
+        K\xFCsimused</a></td></tr>\r\n        <!-- tr><td class=\"vbmenu_option\"><a
+        href=\"http://subclub.eu/foorum/wiki\" target=\"_blank\">WIKI ja \xF5petused</a></td></tr
+        -->\r\n        <tr><td class=\"vbmenu_option\"><a href=\"http://subclub.eu/sonaraamat.php\"
+        target=\"_blank\">S\xF5naraamat</a></td></tr>\r\n        \r\n</td>\r\n</tr>\r\n</table>\r\n</div>\r\n\r\n<div
+        class=\"vbmenu_popup\" id=\"jutudm_menu\" style=\"display:none\">\r\n<table
+        cellpadding=\"4\" cellspacing=\"1\" border=\"0\">\r\n        <tr>\r\n            <td
+        class=\"thead\">K\xF5ik jutustustest</td>\r\n        </tr>\r\n                <tr><td
+        class=\"vbmenu_option\"><a href=\"../jutud.php?s=8dba95254fd413080812cde7021fdfec\">K\xF5ik
+        jutustused</a></td></tr>\r\n                <tr><td class=\"vbmenu_option\"><a
+        href=\"../jutud.php?sort=uued\">Uued jutustused</a></td></tr>\r\n\t\t<tr><td
+        class=\"vbmenu_option\"><a href=\"../serials.php?s=8dba95254fd413080812cde7021fdfec\">Seriaalid</a></td></tr>\r\n\t\t<!--
+        tr><td class=\"vbmenu_option\"><a href=\"../telli.php?s=8dba95254fd413080812cde7021fdfec\">Telli
+        jutustus</a></td></tr -->\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"../upload.php\">Lisa
+        jutustus</a></td></tr>\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"../tolked.php?sort=viimatimuudetud\">Jutustamisel</a></td></tr>\r\n
+        \       <tr><td class=\"vbmenu_option\"><a href=\"seep.php\">Seebikalender</a></td></tr>
+        \      \r\n</td>\r\n</tr>\r\n</table>\r\n</div>\r\n\r\n<div class=\"vbmenu_popup\"
+        id=\"subadminm_menu\" style=\"display:none\">\r\n<table cellpadding=\"4\"
+        cellspacing=\"1\" border=\"0\">\r\n        <tr>\r\n            <td class=\"thead\">Juttude
+        adminnimine</td>\r\n        </tr>\r\n       \r\n\r\n\r\n       \r\n</td>\r\n</tr>\r\n</table>\r\n</div>\r\n\r\n\t\r\n\t\r\n\t\r\n\t\r\n\t\r\n\r\n\r\n\t<!--
+        user cp tools menu -->\r\n\t<div class=\"vbmenu_reeglid\" id=\"reeglid_menu\"
+        style=\"display:none;margin-top:3px\" align=\"left\">\r\n\t\t<table cellpadding=\"4\"
+        cellspacing=\"1\" border=\"0\">\r\n\r\n\t\t<tr><td class=\"thead\">Reeglid</td></tr>\r\n\t\t<tr><td
+        class=\"vbmenu_option\"><a href=\"search.php?s=8dba95254fd413080812cde7021fdfec&amp;do=getdaily\">24h
+        postitused</a></td></tr>\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"forumdisplay.php?s=8dba95254fd413080812cde7021fdfec&amp;do=markread\">M\xE4rgi
+        foorumid loetuks</a></td></tr>\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"#\"
+        \r\n\r\nonclick=\"window.open('misc.php?s=8dba95254fd413080812cde7021fdfec&amp;do=buddylist&amp;focus=1','buddylist','statusbar=no,menubar=no,toolbar=no,scrollbars=yes,resizable=yes,width=250,height=300');
+        return false;\">Ava kontaktide h\xFCpikaken</a></td></tr>\r\n             <tr><td
+        class=\"vbmenu_option\"><a href=\"calendar.php?s=8dba95254fd413080812cde7021fdfec\">Kalender</a></td>\r\n\t\t\t
+        \r\n\r\n\r\n</tr>\r\n\t\t\r\n\t\t\r\n\r\n\t\t<tr><td class=\"thead\"><a href=\"usercp.php?s=8dba95254fd413080812cde7021fdfec\">Kasutaja
+        Juhtpaneel</a></td></tr>\r\n\t\t\r\n\t\t<!--<tr><td class=\"vbmenu_option\"><a
+        href=\"profile.php?s=8dba95254fd413080812cde7021fdfec&amp;do=editavatar\">Muuda
+        avatari</a></td></tr>-->\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"profile.php?s=8dba95254fd413080812cde7021fdfec&amp;do=editprofile\">Muuda
+        oma andmeid</a></td></tr>\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"profile.php?s=8dba95254fd413080812cde7021fdfec&amp;do=editoptions\">Muuda
+        valikuid</a></td></tr>\r\n\t\t\r\n\r\n\t\t<tr><td class=\"thead\">Mitmesugused</td></tr>\r\n\t\t<tr><td
+        class=\"vbmenu_option\"><a href=\"private.php?s=8dba95254fd413080812cde7021fdfec\"
+        rel=\"nofollow\">Privaats\xF5numid</a></td></tr>\r\n\t\t<tr><td class=\"vbmenu_option\"><a
+        href=\"subscription.php?s=8dba95254fd413080812cde7021fdfec\" \r\n\r\nrel=\"nofollow\">J\xE4lgitavad
+        teemad</a></td></tr>\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"member.php?s=8dba95254fd413080812cde7021fdfec&amp;u=0\">Sinu
+        profiil</a></td></tr>\r\n\t\t\r\n\t\t<tr><td class=\"vbmenu_option\"><a href=\"psistats.php?s=8dba95254fd413080812cde7021fdfec\">Lehe
+        statistika</a></td></tr>\r\n\r\n\t\t</table>\r\n\t</div>\r\n\t<!-- / user
+        cp tools menu -->\r\n\r\n<!-- / NAVBAR POPUP MENUS -->\r\n\r\n<!-- PAGENAV
+        POPUP -->\r\n\r\n\r\n\r\n\r\n\t<div class=\"vbmenu_popup\" id=\"pagenav_menu\"
+        style=\"display:none\">\r\n\t\t<table cellpadding=\"4\" cellspacing=\"1\"
+        border=\"0\">\r\n\t\t<tr>\r\n\t\t\t<td class=\"thead\" nowrap=\"nowrap\">Mine
+        lehele...</td>\r\n\t\t</tr>\r\n\t\t<tr>\r\n\t\t\t<td class=\"vbmenu_option\"
+        title=\"nohilite\">\r\n\t\t\t<form action=\"index.php\" method=\"get\" onSubmit=\"return
+        this.gotopage()\" id=\"pagenav_form\">\r\n\t\t\t\t<input type=\"text\" class=\"bginput\"
+        id=\"pagenav_itxt\" style=\"font-size:11px\" size=\"4\" />\r\n\t\t\t\t<input
+        type=\"button\" class=\"button\" id=\"pagenav_ibtn\" value=\"Vaata\" />\r\n\t\t\t</form>\r\n\t\t\t</td>\r\n\t\t</tr>\r\n\t\t</table>\r\n\t</div>\r\n<!--
+        / PAGENAV POPUP -->\r\n\r\n\r\n\r\n\r\n\r\n\r\n<form action=\"../jutud.php\"
+        method=\"get\" id=\"sc_subtitles_otsing_form\">\n\t<div style=\"margin-bottom:
+        5px; margin-left: auto; margin-right: auto; width: 700px;\">\n\t\t<table align=\"center\"><tr><td>\n\t\t<input
+        type=\"text\" id=\"sc_subtitles_otsing\" value=\"The Simpsons Movie\" size=\"54\"
+        \ name=\"otsing\"style=\"float: left; \"/>\n\t\t<div id=\"sc_subtitles_update\"
+        class=\"autocomplete\" style=\"display: none;\"></div>\n\n\t\t<input type=\"submit\"
+        value=\"Otsi\" name=\"\" style=\"float: left;\"/>\n</td></tr></table>\n\t</div>\n<div
+        style=\"margin-top: 5px; clear: both;\"></div>\n\t<div style=\"margin-bottom:
+        5px; margin-left: auto; margin-right: auto; width: 700px;\">\n<table align=\"center\"><tr><td><center>\n\t\t<input
+        id=\"sc_on\" type=\"radio\" checked=\"\" name=\"tp\" value=\"nimi\" /><label
+        for=\"sc_on\">Pealkiri</label>\n\t\t<input id=\"sc_ok\" type=\"radio\"  name=\"tp\"
+        value=\"kood\" /><label for=\"sc_ok\">IMDB kood</label>\n\t\t<input id=\"sc_oj\"
+        type=\"radio\"  name=\"tp\" value=\"paunik\" /><label for=\"sc_oj\">Jutustaja</label>\n
+        \               <input id=\"sc_oa\" type=\"radio\"  name=\"tp\" value=\"aasta\"
+        /><label for=\"sc_oa\">Aasta</label>\n&nbsp;&nbsp;<select id=\"sc_genre_select\"
+        name=\"selected\" onchange=\"location = '../jutud.php?genre='+encodeURIComponent(this.options[this.selectedIndex].value)+'&&tp=nimi&otsing=The+Simpsons+Movie'+(document.getElementById('sc_showseries').checked
+        ? '&showseries=1' : '');\">\n  <option value=\"\" selected=\"selected\">Vali
+        temaatika</option>\n  <option disabled>-----------------</option>\n  \n  \n<option
+        value=\"history\" >Ajalooline</option>\n<option value=\"animation\" >Animatsioon</option>\n<option
+        value=\"documentary\" >Dokumentaal</option>\n<option value=\"drama\" >Draama</option>\n<option
+        value=\"biography\" >Elulooline</option>\n<option value=\"fantasy\" >Fantaasia</option>\n<option
+        value=\"film-noir\" >Film noir</option>\n<option value=\"comedy\" >Kom&ouml;&ouml;dia</option>\n<option
+        value=\"crime\" >Krimi</option>\n<option value=\"short\" >L&uuml;hifilm</option>\n<option
+        value=\"musical\" >Muusikal</option>\n<option value=\"music\" >Muusika</option>\n<option
+        value=\"action\" >M\xE4rul</option>\n<option value=\"mystery\" >M&uuml;steerium</option>\n<option
+        value=\"family\" >Perefilm</option>\n<option value=\"romance\" >Romantika</option>\n<option
+        value=\"adventure\" >Seiklus</option>\n<option value=\"sport\" >Sport</option>\n<option
+        value=\"war\" >S&otilde;da</option>\n<option value=\"thriller\" >Triller</option>\n<option
+        value=\"adult\" >T&auml;iskasvanuile</option>\n<option value=\"tehisaru\"
+        >Tehisaru</option>\n<option value=\"sci-fi\" >Ulme</option>\n<option value=\"western\"
+        >Vestern</option>\n<option value=\"horror\" >&Otilde;udus</option>\n </select>\n&nbsp;&nbsp;<label
+        for=\"sc_showseries\" style=\"white-space: nowrap;\"><input type=\"checkbox\"
+        id=\"sc_showseries\" name=\"showseries\" value=\"1\"  onchange=\"location
+        = '../jutud.php?genre='+encodeURIComponent(document.getElementById('sc_genre_select').value)+'&&tp=nimi&otsing=The+Simpsons+Movie'+(this.checked
+        ? '&showseries=1' : '');\" /> N\xE4ita ka sarju</label>\n\n</center>\n<span
+        class=\"shade\"><font size=\"1\">Kui soovid leida m\xF5ne seriaali konkreetset
+        episoodi, sisesta otsingusse <br> seriaali nimi ning hooaeg ja episood kujul
+        00x00 (nt. \"<a href=\"http://www.subclub.eu/jutud.php?otsing=Dollhouse+02x05&tp=nimi\">Dollhouse
+        02x05</a>\").<br>\nJuhul, kui otsitavat pealkirja ei leidu, kliki <a class=\"sc_link\"
+        href=\"../add_title.php\">siia</a>\n</font></span>\n</td>\n\n\n</tr>\n\n\n</table>\n\n\t</div>\n\n</form>\n\n\n<script
+        type=\"text/javascript\">\nnew Ajax.Autocompleter(\n'sc_subtitles_otsing',\n'sc_subtitles_update',\n'../subtitles_suggest.php',
+        \n{ \nafterUpdateElement: function(element, selectedElement) { $('sc_subtitles_otsing_form').submit();
+        }, callback: function(element, entry) { \n    var form = $('sc_subtitles_otsing_form');\n
+        \   var tp = form['tp'];\n\n    return $('sc_subtitles_otsing_form').serialize();\n
+        \ }  \n}\n\n);\n\n//IE Hack\nEvent.observe(window, 'load', function()\n{\n
+        \   try\n    {\n        Position.clone($('sc_subtitles_otsing'), $('sc_subtitles_update'),\n
+        \           { setHeight: false, offsetTop: $('sc_subtitles_otsing').offsetHeight});\n
+        \   }\n    catch(e){}\n});\n\n</script>\n<table width=\"100%\" cellspacing=\"1\"
+        cellpadding=\"6\" border=\"0\" style=\"margin-bottom: 3px;\"><tbody>\n<tr><td>\n<select
+        name=\"selected\" onchange=\"location = '../jutud.php?selected='+this.options[this.selectedIndex].value+'&tp=nimi&otsing=The+Simpsons+Movie';\">\n
+        \ <option value=\"\" selected=\"selected\">K\xF5ik</option>\n  <option value=\"movies\"
+        >Filmid</option>\n  <option value=\"series\" >Seriaalid</option>\n </select>\n</td><td>\n\n\n</td></tr>\n</tbody></table>\n<table
+        width=\"100%\" cellspacing=\"1\" cellpadding=\"6\" border=\"0\" align=\"center\"
+        id=\"tale_list\" class=\"tborder\">\n<tbody>\n<tr>\n\t<td class=\"thead\"><a
+        rel=\"nofollow\" href=\"../jutud.php?sort=latest&&tp=nimi&otsing=The+Simpsons+Movie\">K\xF5ik</a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<a
+        rel=\"nofollow\" href=\"../jutud.php?sort=uued&&tp=nimi&otsing=The+Simpsons+Movie\">Uued</a>\n
+        \       </td>\n\t<td width=\"100%\" class=\"thead\"><a rel=\"nofollow\" href=\"../jutud.php?sort=name&&tp=nimi&otsing=The+Simpsons+Movie\">Filmi
+        v\xF5i seriaali nimi</a></td>\n<td class=\"thead\">Temaatika&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</td>\n\t<td
+        class=\"thead\">Info</td>\n\t<td class=\"thead\"><a rel=\"nofollow\" href=\"../jutud.php?sort=mostviewed&&tp=nimi&otsing=The+Simpsons+Movie\">Vaadatud</a></td>\n\t<td
+        class=\"thead\">Formaat</td>\n\t<td class=\"thead\">FPS</td>\n\t<td class=\"thead\">Hinne</td>\n\t<td
+        class=\"thead\">Jutupaunik&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</td>\n</tr>\n</tbody>\n<tbody>\n\r\n<tr
+        class=\"alt1\">\r\n<td>07.11.2007<br><font size=\"1\" color=\"grey\">13.09.2007</font>\r\n</td>\r\n<td>\r\n<table
+        width=\"100%\"><tr><td>\r\n<img src=\"../img/muudetud.gif\" /> \r\n<span id=\"check_contents_5270\"
+        style=\"cursor: pointer\">\r\n\r\n\r\n\r\n<a class=\"sc_link\" href=\"../down.php?id=5270\"
+        onclick=\"piraatlusAprill();\">\r\n\r\nThe Simpsons Movie \r\n\r\n(2007)\r\n\r\n</a>\r\n</span>\r\n<script>\r\njQuery('#check_contents_5270').qtip({\r\n
+        \  content: {\r\n      url: '../subtitles_archivecontent.php?id=5270',\r\n
+        \     title: {\r\n         text: 'Arhiivi failid',\r\n         button: 'Sulge'\r\n
+        \    }\r\n   },\r\n   position: {\r\n      corner: {\r\n         target: 'rightMiddle',\r\n
+        \        tooltip: 'leftMiddle'\r\n      }\r\n   },\r\n   style: { \r\n      width:
+        700,\r\n      padding: 3,\r\n      color: 'black',\r\n      textAlign: 'left',\r\n
+        \     border: {\r\n         width: 1,\r\n         radius: 5,\r\n         color:
+        '#3E5C92'\r\n      },\r\n      tip: 'leftMiddle',\r\n      name: 'light' \r\n
+        \  },\r\n   show: 'mouseover',\r\n   hide: { \r\n      when: {\r\n          event:
+        'mouseout'\r\n      }, \r\n      fixed: true, \r\n      delay: 300\r\n   }\r\n})\r\n</script>\r\n\r\n</td></tr>\r\n\r\n\r\n\r\n<tr><td>\r\n<div
+        class=\"smallfont\"><a class=\"sc_link\" href=\"javascript:void(0)\" id=\"lisainfo_edit_5270\"
+        title=\"Redigeeri Lisainfot\" style=\"display:inline-block;padding:2px 6px;border:1px
+        solid #AEB7C5;border-radius:4px;background:#FFFFFF;color:#22229C;font-weight:bold;text-decoration:none;cursor:pointer;\"
+        onmouseover=\"this.style.backgroundColor='#F0F0F5';this.style.borderColor='#8A949E';\"
+        onmouseout=\"this.style.backgroundColor='#FFFFFF';this.style.borderColor='#AEB7C5';\"><span>&#9998;</span>
+        Lisainfo</a>\r\n    <span id=\"komment_5270\" class=\"komment\" data-raw=\"mvs-simps
+        xvid\">mvs-simps xvid</span>\r\n</div>\r\n</td></tr>\r\n\r\n<tr><td>\r\n<div
+        class=\"smallfont\">Kommentaarid:\r\n\r\n<a class=\"sc_link\" href=\"newreply.php?do=newreply&noquote=1&p=176906\">Lisa</a>\r\n\r\n<a
+        class=\"sc_link\" href=\"showthread.php?t=19222\">Loe (8)</a>\r\n\r\n\r\n\r\n\r\n</div>\r\n</td></tr>\r\n<tr><td>\r\n<div
+        class=\"smallfont\">Parandused: <a class=\"sc_link\" href=\"../repair.php?sub_id=5270\"
+        onClick=\"if(top.confirm('Jutule uut ajastust lisades kontrolli, et ajastad
+        parandatud juttu! Parandustele ja uutele ajastustele kehtivad samad reeglid,
+        mis uutele juttudele! Reeglitele mittevastavat parandust/ajastust ei kinnitata!
+        Madalama klassi ajastusi mitte lisada! Ehk siis kui on olemas nt. DVDRip v\xF5i
+        BR ajastus, siis CAM/TS/TC/SCR/R5 ajastusi ei kinnitata.')) alert ('SEOSES
+        PERSONALI HAIGESTUMISEGA VANEMATE FILMIDE JA SERIAALIDE AJASTUSI VASTU EI
+        V\xD5ETA!');\r\nelse alert ('SEOSES PERSONALI HAIGESTUMISEGA VANEMATE FILMIDE
+        JA SERIAALIDE AJASTUSI VASTU EI V\xD5ETA!')\">Lisa</a>\r\n\r\n<a class=\"sc_link\"
+        href=\"javascript:void(0)\" onClick=\"window.open('../parandused.php?id=5270','','width=950,height=300,scrollbars=1')\">Vaata
+        (1)</a>\r\n\r\n</div>\r\n</td></tr>\r\n</table>\r\n</td>\r\n<td>animatsioon,
+        seiklus, kom&ouml;&ouml;dia</td>\r\n<td><a target=\"_blank\" href=\"http://www.imdb.com/title/tt0462538\"><img
+        style=\"border: none; margin-bottom: 9px;\" src=\"../img/imdb_vaike.png\"
+        /></a><!-- a target=\"_blank\" href=\"http://www.filmiveeb.ee/index.php?leht=filmid&amp;tegevus=uuri&amp;type=film&amp;hash=767f2928923c009f9f9beea4bde6f2c9\"><center><img
+        src=\"../img/filmiveeb_icon.gif\" style=\"border: none;\" / --></center></a></td>\r\n\r\n\r\n\r\n<td>13622</td>\r\n\r\n\r\n\r\n<td><span
+        id=\"formaat_5270\" class=\"formaat\">SubRip</span></td>\r\n<td><span id=\"fps_5270\"
+        class=\"fps\">25</span></td>\r\n<td><span title=\"Hindajaid: 8\">4.0000</span>\r\n\r\n
+        \ <br />\r\n  \r\n    <form method=\"post\" action=\"newreply.php\">\r\n    <input
+        type=\"hidden\" name=\"s\" value=\"8dba95254fd413080812cde7021fdfec\" />\r\n
+        \   <input type=\"hidden\" name=\"noquote\" value=\"1\" />\r\n    <input type=\"hidden\"
+        name=\"securitytoken\" value=\"guest\" />\r\n    <input type=\"hidden\" name=\"do\"
+        value=\"newreply\" />\r\n    <input type=\"hidden\" name=\"p\" value=\"176906\"
+        />\r\n    <input type=\"hidden\" name=\"sub_id\" value=\"5270\" />\r\n    <select
+        style=\"width: 32px\" name=\"hinne\" onChange=\"this.form.submit()\">\r\n
+        \     <option selected value=\"0\">-</option><option value=\"1\">1</option><option
+        value=\"2\">2</option><option value=\"3\">3</option><option value=\"4\">4</option><option
+        value=\"5\">5</option>\r\n    </select>\r\n    </form>\r\n  \r\n\r\n</td>\r\n<td>\r\n\r\nrere252\r\n\r\n</td>\r\n</tr>\r\n<tr
+        class=\"alt2\">\r\n<td>23.03.2008<br><font size=\"1\" color=\"grey\">08.08.2007</font>\r\n</td>\r\n<td>\r\n<table
+        width=\"100%\"><tr><td>\r\n<img src=\"../img/muudetud.gif\" /> \r\n<span id=\"check_contents_5159\"
+        style=\"cursor: pointer\">\r\n\r\n\r\n\r\n<a class=\"sc_link\" href=\"../down.php?id=5159\"
+        onclick=\"piraatlusAprill();\">\r\n\r\nThe Simpsons Movie \r\n\r\n(2007)\r\n\r\n</a>\r\n</span>\r\n<script>\r\njQuery('#check_contents_5159').qtip({\r\n
+        \  content: {\r\n      url: '../subtitles_archivecontent.php?id=5159',\r\n
+        \     title: {\r\n         text: 'Arhiivi failid',\r\n         button: 'Sulge'\r\n
+        \    }\r\n   },\r\n   position: {\r\n      corner: {\r\n         target: 'rightMiddle',\r\n
+        \        tooltip: 'leftMiddle'\r\n      }\r\n   },\r\n   style: { \r\n      width:
+        700,\r\n      padding: 3,\r\n      color: 'black',\r\n      textAlign: 'left',\r\n
+        \     border: {\r\n         width: 1,\r\n         radius: 5,\r\n         color:
+        '#3E5C92'\r\n      },\r\n      tip: 'leftMiddle',\r\n      name: 'light' \r\n
+        \  },\r\n   show: 'mouseover',\r\n   hide: { \r\n      when: {\r\n          event:
+        'mouseout'\r\n      }, \r\n      fixed: true, \r\n      delay: 300\r\n   }\r\n})\r\n</script>\r\n\r\n</td></tr>\r\n\r\n\r\n\r\n<tr><td>\r\n<div
+        class=\"smallfont\"><a class=\"sc_link\" href=\"javascript:void(0)\" id=\"lisainfo_edit_5159\"
+        title=\"Redigeeri Lisainfot\" style=\"display:inline-block;padding:2px 6px;border:1px
+        solid #AEB7C5;border-radius:4px;background:#FFFFFF;color:#22229C;font-weight:bold;text-decoration:none;cursor:pointer;\"
+        onmouseover=\"this.style.backgroundColor='#F0F0F5';this.style.borderColor='#8A949E';\"
+        onmouseout=\"this.style.backgroundColor='#FFFFFF';this.style.borderColor='#AEB7C5';\"><span>&#9998;</span>
+        Lisainfo</a>\r\n    <span id=\"komment_5159\" class=\"komment\" data-raw=\"\"></span>\r\n</div>\r\n</td></tr>\r\n\r\n<tr><td>\r\n<div
+        class=\"smallfont\">Kommentaarid:\r\n\r\n<a class=\"sc_link\" href=\"newreply.php?do=newreply&noquote=1&p=171798\">Lisa</a>\r\n\r\n<a
+        class=\"sc_link\" href=\"showthread.php?t=19087\">Loe (45)</a>\r\n\r\n\r\n\r\n\r\n</div>\r\n</td></tr>\r\n<tr><td>\r\n<div
+        class=\"smallfont\">Parandused: <a class=\"sc_link\" href=\"../repair.php?sub_id=5159\"
+        onClick=\"if(top.confirm('Jutule uut ajastust lisades kontrolli, et ajastad
+        parandatud juttu! Parandustele ja uutele ajastustele kehtivad samad reeglid,
+        mis uutele juttudele! Reeglitele mittevastavat parandust/ajastust ei kinnitata!
+        Madalama klassi ajastusi mitte lisada! Ehk siis kui on olemas nt. DVDRip v\xF5i
+        BR ajastus, siis CAM/TS/TC/SCR/R5 ajastusi ei kinnitata.')) alert ('SEOSES
+        PERSONALI HAIGESTUMISEGA VANEMATE FILMIDE JA SERIAALIDE AJASTUSI VASTU EI
+        V\xD5ETA!');\r\nelse alert ('SEOSES PERSONALI HAIGESTUMISEGA VANEMATE FILMIDE
+        JA SERIAALIDE AJASTUSI VASTU EI V\xD5ETA!')\">Lisa</a>\r\n\r\n<a class=\"sc_link\"
+        href=\"javascript:void(0)\" onClick=\"window.open('../parandused.php?id=5159','','width=950,height=300,scrollbars=1')\">Vaata
+        (15)</a>\r\n\r\n</div>\r\n</td></tr>\r\n</table>\r\n</td>\r\n<td>animatsioon,
+        seiklus, kom&ouml;&ouml;dia</td>\r\n<td><a target=\"_blank\" href=\"http://www.imdb.com/title/tt0462538\"><img
+        style=\"border: none; margin-bottom: 9px;\" src=\"../img/imdb_vaike.png\"
+        /></a><!-- a target=\"_blank\" href=\"http://www.filmiveeb.ee/index.php?leht=filmid&amp;tegevus=uuri&amp;type=film&amp;hash=767f2928923c009f9f9beea4bde6f2c9\"><center><img
+        src=\"../img/filmiveeb_icon.gif\" style=\"border: none;\" / --></center></a></td>\r\n\r\n\r\n\r\n<td>28221</td>\r\n\r\n\r\n\r\n<td><span
+        id=\"formaat_5159\" class=\"formaat\">SubRip</span></td>\r\n<td><span id=\"fps_5159\"
+        class=\"fps\"></span></td>\r\n<td><span title=\"Hindajaid: 27\">4.2222</span>\r\n\r\n
+        \ <br />\r\n  \r\n    <form method=\"post\" action=\"newreply.php\">\r\n    <input
+        type=\"hidden\" name=\"s\" value=\"8dba95254fd413080812cde7021fdfec\" />\r\n
+        \   <input type=\"hidden\" name=\"noquote\" value=\"1\" />\r\n    <input type=\"hidden\"
+        name=\"securitytoken\" value=\"guest\" />\r\n    <input type=\"hidden\" name=\"do\"
+        value=\"newreply\" />\r\n    <input type=\"hidden\" name=\"p\" value=\"171798\"
+        />\r\n    <input type=\"hidden\" name=\"sub_id\" value=\"5159\" />\r\n    <select
+        style=\"width: 32px\" name=\"hinne\" onChange=\"this.form.submit()\">\r\n
+        \     <option selected value=\"0\">-</option><option value=\"1\">1</option><option
+        value=\"2\">2</option><option value=\"3\">3</option><option value=\"4\">4</option><option
+        value=\"5\">5</option>\r\n    </select>\r\n    </form>\r\n  \r\n\r\n</td>\r\n<td>\r\n\r\n\r\n\r\n</td>\r\n</tr></tbody>\r\n</table>\r\n<table
+        width=\"100%\" cellspacing=\"1\" cellpadding=\"6\" border=\"0\" style=\"margin-top:
+        3px;\"><tbody>\r\n<tr><td>\r\n\r\n</td></tr>\r\n</tbody></table>\r\n\r\n\r\n\r\n\n<script
+        type=\"text/javascript\">\nEditInPlace.defaults[\"save_url\"] = window.location.protocol
+        + \"//\" + window.location.host + \"/editinplace/subtitles_save_lisainfo.php\";\n$$(\"span.komment\").each(function(el)
+        {\n    el.editInPlace({\n        auto_adjust: true,\n        external_control:
+        \"lisainfo_edit_\" + el.id.replace(/^komment_/, \"\")\n    });\n});\n</script>\n\r\n\r\n<script
+        type=\"text/javascript\">\r\n    // Popup PM configuration to pass to script\r\n
+        \   var pmWidth = '800';\r\n    var pmHeight = '500';\r\n    var useLightbox
+        = '1';\r\n    </script>\r\n    <script type=\"text/javascript\" src=\"https://www.subclub.eu/foorum/clientscript/rw_popuppm.js\"></script>\r\n
+        \   <div id='overlay' style=\"display: none; background-image: url(images/overlay.png);
+        position: absolute; top: 0; left: 0; width: 100%; z-index: 500\"></div>\r\n
+        \   <div id='lightbox' style=\"display: none; position: absolute; z-index:
+        510\"></div>\r\n\r\n</div>\r\n</td>\r\n</tr>\r\n</table>\r\n</td>\r\n\r\n</tr>\r\n</table>\r\n</div>\r\n<br
+        />\r\n<div class=\"smallfont\" align=\"center\">K\xF5ik ajad on GMT +2. Kell
+        on momendil <span class=\"time\">05:12</span>.</div>\r\n<br />\r\n\t\t</div>\r\n\t</div>\r\n</div>\r\n\r\n<!--
+        / close content container -->\r\n<!-- /content area table -->\r\n\r\n<form
+        action=\"index.php\" method=\"get\" style=\"clear:left\">\r\n\r\n<table cellpadding=\"6\"
+        cellspacing=\"0\" border=\"0\" width=\"100%\" class=\"page\" align=\"center\">\r\n<tr>\r\n\t\r\n\t\t<td
+        class=\"tfoot\">\r\n\t\t\t<select name=\"styleid\" onchange=\"switch_id(this,
+        'style')\">\r\n\t\t\t\t<optgroup label=\"Stiili kiirvalik\">\r\n\t\t\t\t\t<option
+        value=\"7\" class=\"\" selected=\"selected\">-- SCBlue_Lite</option>\r\n<option
+        value=\"21\" class=\"\" >---- SCBlue Light</option>\r\n<option value=\"22\"
+        class=\"\" >---- SCBlue Dark</option>\r\n\r\n\t\t\t\t</optgroup>\r\n\t\t\t</select>\r\n\t\t</td>\r\n\t\r\n\t\r\n\t<td
+        class=\"tfoot\" align=\"right\" width=\"100%\">\r\n\t\t<div class=\"smallfont\">\r\n\t\t\t<strong>\r\n\t\t\t\t<a
+        href=\"mailto:subclub.info@gmail.com\" rel=\"nofollow\" accesskey=\"9\">Kontakteeruge
+        meiega</a> -\r\n\t\t\t\t<a href=\"https://www.subclub.eu\">subclub.eu</a>
+        -\r\n\t\t\t\t\r\n\t\t\t\t\r\n\t\t\t\t\r\n\t\t\t\t\r\n\t\t\t\t\r\n\t\t\t\t<a
+        href=\"https://www.subclub.eu/foorum/sc_rules.php\">Kasutustingimused</a>
+        -\r\n\t\t\t\t<a href=\"#top\" onclick=\"self.scrollTo(0, 0); return false;\">\xDCles</a>\r\n\t\t\t</strong>\r\n\t\t</div>\r\n\t</td>\r\n</tr>\r\n</table>\r\n\r\n<br
+        />\r\n\r\n<div align=\"center\">\r\n\t<div class=\"smallfont\" align=\"center\">\r\n\t<!--
+        Do not remove this copyright notice -->\r\n\tPowered by vBulletin&reg; Version
+        3.8.1<br />Copyright &copy;2000 - 2026, Jelsoft Enterprises Ltd.\r\n\t<!--
+        Do not remove this copyright notice -->\r\n\t</div>\r\n\r\n\t<div class=\"smallfont\"
+        align=\"center\">\r\n\t<!-- Do not remove <img src=\"https://www.subclub.eu/cron.php?s=8dba95254fd413080812cde7021fdfec&amp;rand=1796181140\"
+        alt=\"\" width=\"1\" height=\"1\" border=\"0\" /> or your scheduled tasks
+        will cease to function -->\r\n\t<img src=\"https://www.subclub.eu/cron.php?s=8dba95254fd413080812cde7021fdfec&amp;rand=1796181140\"
+        alt=\"\" width=\"1\" height=\"1\" border=\"0\" />\r\n\t<!-- Do not remove
+        <img src=\"https://www.subclub.eu/cron.php?s=8dba95254fd413080812cde7021fdfec&amp;rand=1796181140\"
+        alt=\"\" width=\"1\" height=\"1\" border=\"0\" /> or your scheduled tasks
+        will cease to function -->\r\n\r\n\tLive Threads provided by \n\t\t<a rel=\"nofollow\"
+        href=\"http://www.dragonbyte-tech.com/vbecommerce.php?productid=114&do=product&utm_source=subclub.eu&utm_campaign=Footer%2BLinks&utm_medium=AJAX%2BThreads&utm_content=Pro\"
+        target=\"_blank\">AJAX Threads (Pro)</a> - \n\t\t<a href=\"http://www.dragonbyte-tech.com/?utm_source=subclub.eu&utm_campaign=Footer%2BLinks&utm_medium=AJAX%2BThreads&utm_content=Pro\"
+        target=\"_blank\">vBulletin Mods &amp; Addons</a> Copyright &copy; 2026 DragonByte
+        Technologies Ltd.\r\n\t</div>\r\n</div>\r\n\r\n</form>\r\n\r\n\r\n\r\n\r\n<script
+        type=\"text/javascript\">\r\n<!--\r\n\t// Main vBulletin Javascript Initialization\r\n\tvBulletin_init();\r\n//-->\r\n</script>\r\n\r\n\r\n</body>\r\n</html>"
+    headers:
+      Cache-Control:
+      - private
+      Connection:
+      - Keep-Alive
+      Content-Encoding:
+      - gzip
+      Content-Type:
+      - text/html; charset=UTF-8
+      Date:
+      - Wed, 02 Dec 2026 03:12:20 GMT
+      Keep-Alive:
+      - timeout=5, max=100
+      Pragma:
+      - private
+      Server:
+      - LiteSpeed
+      Transfer-Encoding:
+      - chunked
+      Vary:
+      - Accept-Encoding
+      X-Powered-By:
+      - PHP/5.6.40
+      X-UA-Compatible:
+      - IE=7
+      alt-svc:
+      - h3=":443"; ma=2592000, h3-29=":443"; ma=2592000
+      set-cookie:
+      - bbsessionhash=8dba95254fd413080812cde7021fdfec; path=/; domain=.subclub.eu;
+        HttpOnly; secure
+      - bblastvisit=1796181140; expires=Thu, 02-Dec-2027 03:12:20 GMT; Max-Age=31536000;
+        path=/; domain=.subclub.eu; secure
+      - bblastactivity=0; expires=Thu, 02-Dec-2027 03:12:20 GMT; Max-Age=31536000;
+        path=/; domain=.subclub.eu; secure
+    status:
+      code: 200
+      message: OK
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+      Cookie:
+      - bblastactivity=0; bblastvisit=1796181140; bbsessionhash=8dba95254fd413080812cde7021fdfec
+      Referer:
+      - https://www.subclub.eu/
+      User-Agent:
+      - Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
+        Gecko) Chrome/139.0.0.0 Safari/537.36
+    method: GET
+    uri: https://www.subclub.eu/subtitles_archivecontent.php?id=5159
+  response:
+    body:
+      string: <ul><li><a href="../down.php?id=5159&filename=U2ltcHNvbnMgdGhlIE1vdmllICgyMDA3KSAuRFZEUmlwLlh2aUQtZG9uZS5zcnQ=">Simpsons
+        the Movie (2007) .DVDRip.XviD-done.srt </a></li><li><a href="../down.php?id=5159&filename=VGhlIFNpbXBzb25zIE1vdmllIER2ZHNjciBYdmlkLU12cy5zdWI=">The
+        Simpsons Movie Dvdscr Xvid-Mvs.sub </a></li><li><a href="../down.php?id=5159&filename=VGhlIFNpbXBzb25zIE1vdmllLnNydA==">The
+        Simpsons Movie.srt </a></li><li><a href="../down.php?id=5159&filename=VGhlLlNpbXBzb25zLk1vdmllLjIwMDcuRFZEUmlwLlh2aUQtVW5TZWVOLnN1Yg==">The.Simpsons.Movie.2007.DVDRip.XviD-UnSeeN.sub
+        </a></li><li><a href="../down.php?id=5159&filename=VGhlLlNpbXBzb25zLk1vdmllLjIwMDcuRFZEU0NSLlh2aUQuQUMzLUJLTC5zcnQ=">The.Simpsons.Movie.2007.DVDSCR.XviD.AC3-BKL.srt
+        </a></li><li><a href="../down.php?id=5159&filename=VGhlLlNpbXBzb25zLk1vdmllLjcyMHAuQmx1UmF5LngyNjQtUkVGaU5FRC5zdWI=">The.Simpsons.Movie.720p.BluRay.x264-REFiNED.sub
+        </a></li><li><a href="../down.php?id=5159&filename=VGhlLlNpbXBzb25zLk1vdmllLlBBTC5EVkRSLVNDUkVBTS5zcnQ=">The.Simpsons.Movie.PAL.DVDR-SCREAM.srt
+        </a></li><li><a href="../down.php?id=5159&filename=VGhlLlNpbXBzb25zLk1vdmllLlBST1BFUi5OVFNDLkRWRFItQU5PTWlDLnNydA==">The.Simpsons.Movie.PROPER.NTSC.DVDR-ANOMiC.srt
+        </a></li><li><a href="../down.php?id=5159&filename=VGhlU2ltcHNvbnNNb3ZpZS5zcnQ=">TheSimpsonsMovie.srt
+        </a></li></ul>
+    headers:
+      Cache-Control:
+      - private
+      Connection:
+      - Keep-Alive
+      Content-Encoding:
+      - gzip
+      Content-Length:
+      - '490'
+      Content-Type:
+      - text/html; charset=UTF-8
+      Date:
+      - Wed, 02 Dec 2026 03:12:21 GMT
+      Keep-Alive:
+      - timeout=5, max=100
+      Pragma:
+      - private
+      Server:
+      - LiteSpeed
+      Vary:
+      - Accept-Encoding
+      X-Powered-By:
+      - PHP/5.6.40
+      X-UA-Compatible:
+      - IE=7
+      alt-svc:
+      - h3=":443"; ma=2592000, h3-29=":443"; ma=2592000
+      set-cookie:
+      - bblastactivity=0; expires=Thu, 02-Dec-2027 03:12:21 GMT; Max-Age=31536000;
+        path=/; domain=.subclub.eu; secure
+    status:
+      code: 200
+      message: OK
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+      Cookie:
+      - bblastactivity=0; bblastvisit=1796181140; bbsessionhash=8dba95254fd413080812cde7021fdfec
+      Referer:
+      - https://www.subclub.eu/
+      User-Agent:
+      - Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
+        Gecko) Chrome/139.0.0.0 Safari/537.36
+    method: GET
+    uri: https://www.subclub.eu/subtitles_archivecontent.php?id=5270
+  response:
+    body:
+      string: <ul><li><a href="../down.php?id=5270&filename=U2ltcHNvbnMgdGhlIE1vdmllICgyMDA3KSAuRFZEUmlwLlh2aUQtZG9uZS5zcnQ=">Simpsons
+        the Movie (2007) .DVDRip.XviD-done.srt </a></li><li><a href="../down.php?id=5270&filename=bXZzLXNpbXBzIGJ5IHJlcmUyNTIuc3J0LnR4dA==">mvs-simps
+        by rere252.srt.txt </a></li></ul>
+    headers:
+      Cache-Control:
+      - private
+      Connection:
+      - Keep-Alive
+      Content-Encoding:
+      - gzip
+      Content-Length:
+      - '241'
+      Content-Type:
+      - text/html; charset=UTF-8
+      Date:
+      - Wed, 02 Dec 2026 03:12:22 GMT
+      Keep-Alive:
+      - timeout=5, max=100
+      Pragma:
+      - private
+      Server:
+      - LiteSpeed
+      Vary:
+      - Accept-Encoding
+      X-Powered-By:
+      - PHP/5.6.40
+      X-UA-Compatible:
+      - IE=7
+      alt-svc:
+      - h3=":443"; ma=2592000, h3-29=":443"; ma=2592000
+      set-cookie:
+      - bblastactivity=0; expires=Thu, 02-Dec-2027 03:12:22 GMT; Max-Age=31536000;
+        path=/; domain=.subclub.eu; secure
+    status:
+      code: 200
+      message: OK
+version: 1
