@@ -42,10 +42,8 @@ type TableColumnType = FormType.ModifySubtitle & {
   rawLanguage: Language.Info;
   episode?: number;
   episodeLabel: string;
-  seriesId: number;
   season?: number;
   name: string;
-  isMovie: boolean;
 };
 
 type FilterCategory = "language" | "season" | "episode" | "item" | "file";
@@ -64,32 +62,21 @@ const filterOptions: { label: string; value: FilterCategory }[] = [
   { label: "File", value: "file" },
 ];
 
-type LocalisedType = {
-  id: number;
-  seriesId: number;
-  type: "movie" | "episode";
-  name: string;
-  isMovie: boolean;
-};
-
-const getLocalisedValues = (item: SupportType): LocalisedType => {
+const getSubtitleActionTarget = (
+  item: SupportType,
+): FormType.SubtitleActionTarget => {
   if (isMovie(item)) {
     return {
-      seriesId: 0,
       id: item.radarrId,
       type: "movie",
-      name: item.title,
-      isMovie: true,
-    };
-  } else {
-    return {
-      seriesId: item.sonarrSeriesId,
-      id: item.sonarrEpisodeId,
-      type: "episode",
-      name: item.title,
-      isMovie: false,
     };
   }
+
+  return {
+    seriesId: item.sonarrSeriesId,
+    id: item.sonarrEpisodeId,
+    type: "episode",
+  };
 };
 
 const getFilterKey = (filter: SubtitleFilter) =>
@@ -218,32 +205,23 @@ export const SubtitleToolView: FunctionComponent<SubtitleToolViewProps> = ({
   const data = useMemo<TableColumnType[]>(
     () =>
       payload.flatMap((item) => {
-        const {
-          seriesId,
-          id,
-          type,
-          name,
-          isMovie: isMovieItem,
-        } = getLocalisedValues(item);
+        const subtitleTarget = getSubtitleActionTarget(item);
         const episodeLabel = getEpisodeLabel(item);
         return item.subtitles.flatMap((v) => {
           if (v.path) {
             return [
               {
-                id,
+                ...subtitleTarget,
                 subtitlesId: v.id,
-                seriesId,
-                type,
                 episode: isMovie(item) ? undefined : item.episode,
                 episodeLabel,
                 language: v.code2,
                 path: v.path,
                 rawLanguage: v,
                 season: isMovie(item) ? undefined : item.season,
-                name,
+                name: item.title,
                 hi: toPython(v.hi),
                 forced: toPython(v.forced),
-                isMovie: isMovieItem,
               },
             ];
           } else {
@@ -404,29 +382,27 @@ export const SubtitleToolView: FunctionComponent<SubtitleToolViewProps> = ({
               selections={selections}
               onAction={(action) => {
                 selections.forEach(async (selection) => {
+                  const isMovieSelection = selection.type === "movie";
+                  const mediaIds = isMovieSelection
+                    ? { radarrId: selection.id, seriesId: 0, episodeId: 0 }
+                    : {
+                        radarrId: 0,
+                        seriesId: selection.seriesId,
+                        episodeId: selection.id,
+                      };
                   const actionPayload = {
+                    ...mediaIds,
                     form: {
                       language: selection.language,
                       hi: fromPython(selection.hi),
                       forced: fromPython(selection.forced),
                       path: selection.path,
                     },
-                    radarrId: 0,
-                    seriesId: 0,
-                    episodeId: 0,
                   };
-                  if (selection.isMovie) {
-                    actionPayload.radarrId = selection.id;
-                  } else {
-                    actionPayload.seriesId = selection.seriesId;
-                    actionPayload.episodeId = selection.id;
-                  }
-                  const download = selection.isMovie
+                  const download = isMovieSelection
                     ? downloadMovie
                     : downloadEpisode;
-                  const remove = selection.isMovie
-                    ? removeMovie
-                    : removeEpisode;
+                  const remove = isMovieSelection ? removeMovie : removeEpisode;
 
                   if (action === "search") {
                     await download.mutateAsync(actionPayload);

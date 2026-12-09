@@ -10,6 +10,7 @@ import {
   Stack,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
+import { isEqual } from "lodash";
 import { useSubtitleAction, useSubtitleContents } from "@/apis/hooks";
 import { Selector } from "@/components/inputs";
 import { useModals, withModal } from "@/modules/modals";
@@ -38,6 +39,18 @@ const lineStartToTime = (t: SubtitleContents.LineTime) => ({
   ms: Math.round(t.microseconds / 1000),
 });
 
+const resolveAnchor = (
+  linesByIndex: ReadonlyMap<number, SubtitleContents.Line>,
+  selectedLine: SubtitleContents.Line | null,
+) => {
+  if (selectedLine === null) {
+    return null;
+  }
+
+  const currentLine = linesByIndex.get(selectedLine.index);
+  return currentLine && isEqual(currentLine, selectedLine) ? currentLine : null;
+};
+
 interface Props {
   selections: FormType.ModifySubtitle[];
   onSubmit?: VoidFunction;
@@ -50,8 +63,18 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
   const { mutateAsync } = useSubtitleAction();
   const modals = useModals();
 
-  const query = useSubtitleContents(selections[0].path!);
-  const lines = useMemo(() => query.data ?? [], [query.data]);
+  const { query, isCurrentRevision } = useSubtitleContents(selections[0]);
+  const lines = useMemo(() => query.data?.contents ?? [], [query.data]);
+  const linesByIndex = useMemo(
+    () => new Map(lines.map((line) => [line.index, line])),
+    [lines],
+  );
+  const isContentsUnavailable =
+    query.isFetching ||
+    query.isError ||
+    query.isPaused ||
+    query.isStale ||
+    !isCurrentRevision();
 
   const form = useForm({
     initialValues: {
@@ -81,17 +104,31 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
 
   // Preselect default lines when data loads
   useEffect(() => {
-    if (lines.length === 0 || form.values.first.line !== null) return;
+    if (
+      isContentsUnavailable ||
+      lines.length === 0 ||
+      form.values.first.line !== null
+    ) {
+      return;
+    }
 
     const firstLine = lines.length < 50 ? lines[0] : lines[9];
     const lastLine =
       lines.length < 50 ? lines[lines.length - 1] : lines[lines.length - 10];
 
-    form.setFieldValue("first.line", firstLine);
-    form.setFieldValue("first.to", lineStartToTime(firstLine.start));
-    form.setFieldValue("last.line", lastLine);
-    form.setFieldValue("last.to", lineStartToTime(lastLine.start));
-  }, [form, lines]);
+    form.setValues({
+      first: { line: firstLine, to: lineStartToTime(firstLine.start) },
+      last: { line: lastLine, to: lineStartToTime(lastLine.start) },
+    });
+  }, [form, isContentsUnavailable, lines]);
+
+  const firstLine = resolveAnchor(linesByIndex, form.values.first.line);
+  const lastLine = resolveAnchor(linesByIndex, form.values.last.line);
+  const isFirstLineStale =
+    form.values.first.line !== null && firstLine === null;
+  const isLastLineStale = form.values.last.line !== null && lastLine === null;
+  const isAlignDisabled =
+    isContentsUnavailable || firstLine === null || lastLine === null;
 
   const wrongOrder = useMemo(() => {
     const { first, last } = form.values;
@@ -112,18 +149,27 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
   return (
     <form
       onSubmit={form.onSubmit(({ first, last }) => {
-        if (first.line == null || last.line == null) return;
+        const firstAnchor = resolveAnchor(linesByIndex, first.line);
+        const lastAnchor = resolveAnchor(linesByIndex, last.line);
+        if (
+          isContentsUnavailable ||
+          !isCurrentRevision() ||
+          firstAnchor === null ||
+          lastAnchor === null
+        ) {
+          return;
+        }
 
         const r = {
-          hour: first.line.start.hours,
-          min: first.line.start.minutes,
-          sec: first.line.start.seconds,
-          ms: Math.round(first.line.start.microseconds / 1000),
+          hour: firstAnchor.start.hours,
+          min: firstAnchor.start.minutes,
+          sec: firstAnchor.start.seconds,
+          ms: Math.round(firstAnchor.start.microseconds / 1000),
         };
 
         const scale = {
           from: totalMs(last.to) - totalMs(first.to),
-          to: lineStartMs(last.line.start) - lineStartMs(first.line.start),
+          to: lineStartMs(lastAnchor.start) - lineStartMs(firstAnchor.start),
         };
 
         const action = convertToAction(r, first.to, scale);
@@ -154,6 +200,15 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
           Select two sentences and the time for when they should appear. This
           will fit (offset and scale) every sentence.
         </Alert>
+        {query.isError && (
+          <Alert color="danger">Unable to load subtitle contents.</Alert>
+        )}
+        {(isFirstLineStale || isLastLineStale) && (
+          <Alert color="warning">
+            Subtitle contents changed. Reselect the affected lines before
+            aligning.
+          </Alert>
+        )}
         {wrongOrder && (
           <Alert color="warning" variant="filled">
             The first sentence appears after the last sentence in the subtitle
@@ -169,8 +224,9 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
             <Stack gap="0">
               <Selector
                 {...options}
-                disabled={query.isLoading}
+                disabled={isContentsUnavailable}
                 {...form.getInputProps("first.line")}
+                value={firstLine}
                 onChange={(line: SubtitleContents.Line | null) => {
                   form.setFieldValue("first.line", line);
                   if (line) {
@@ -214,8 +270,9 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
             <Stack gap="0">
               <Selector
                 {...options}
-                disabled={query.isLoading}
+                disabled={isContentsUnavailable}
                 {...form.getInputProps("last.line")}
+                value={lastLine}
                 onChange={(line: SubtitleContents.Line | null) => {
                   form.setFieldValue("last.line", line);
                   if (line) {
@@ -253,7 +310,7 @@ const TwoPointFitForm: FunctionComponent<Props> = ({
         </Card>
 
         <Divider></Divider>
-        <Button disabled={query.isLoading} type="submit">
+        <Button disabled={isAlignDisabled} type="submit">
           Align
         </Button>
       </Stack>

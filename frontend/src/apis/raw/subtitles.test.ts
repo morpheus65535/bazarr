@@ -5,7 +5,7 @@ import server from "@/tests/mocks/node";
 
 describe("SubtitlesApi", () => {
   describe("modify", () => {
-    it("strips null values from the form payload", async () => {
+    it("omits null values and frontend context from the form payload", async () => {
       const capturedBody = { current: null as FormData | null };
 
       server.use(
@@ -17,6 +17,7 @@ describe("SubtitlesApi", () => {
 
       await api.subtitles.modify("extract", {
         id: 1,
+        seriesId: 33,
         subtitlesId: 2,
         type: "episode",
         language: "en",
@@ -33,6 +34,7 @@ describe("SubtitlesApi", () => {
       expect(capturedBody.current!.get("type")).toBe("episode");
       expect(capturedBody.current!.get("language")).toBe("en");
       expect(capturedBody.current!.get("media_title")).toBeNull();
+      expect(capturedBody.current!.get("series_id")).toBeNull();
       expect(capturedBody.current!.get("path")).toBeNull();
       expect(capturedBody.current!.get("hi")).toBe("False");
       expect(capturedBody.current!.get("forced")).toBe("False");
@@ -50,6 +52,7 @@ describe("SubtitlesApi", () => {
 
       await api.subtitles.modify("sync", {
         id: 1,
+        seriesId: 33,
         subtitlesId: 2,
         type: "episode",
         language: "en",

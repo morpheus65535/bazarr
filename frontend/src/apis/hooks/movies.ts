@@ -6,7 +6,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { usePaginationQuery } from "@/apis/queries/hooks";
-import { QueryKeys } from "@/apis/queries/keys";
+import { historyQueryKeys, QueryKeys } from "@/apis/queries/keys";
 import api from "@/apis/raw";
 
 const cacheMovies = (client: QueryClient, movies: Item.Movie[]) => {
@@ -155,7 +155,7 @@ export const useMovieDeleteBlacklist = () => {
 
 export const useMovieHistoryPagination = () => {
   return usePaginationQuery(
-    [QueryKeys.Movies, QueryKeys.History],
+    historyQueryKeys.movies,
     (param) => api.movies.history(param),
     false,
   );
@@ -163,7 +163,7 @@ export const useMovieHistoryPagination = () => {
 
 export const useMovieHistory = (radarrId?: number) => {
   return useQuery({
-    queryKey: [QueryKeys.Movies, QueryKeys.History, radarrId],
+    queryKey: [...historyQueryKeys.movies, radarrId],
 
     queryFn: () => {
       if (radarrId) {

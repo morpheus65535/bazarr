@@ -39,6 +39,7 @@ const mockUseModals = vitest.mocked(useModals);
 
 const selection = {
   id: 1,
+  seriesId: 10,
   subtitlesId: 2,
   type: "episode",
   language: "en",
@@ -48,10 +49,6 @@ const selection = {
 } as FormType.ModifySubtitle;
 
 describe("SyncSubtitleForm", () => {
-  beforeEach(() => {
-    vitest.clearAllMocks();
-  });
-
   beforeEach(() => {
     vitest.clearAllMocks();
     mockUseRefTracksByMovieId.mockReturnValue({
@@ -78,7 +75,7 @@ describe("SyncSubtitleForm", () => {
     return { closeSelf };
   };
 
-  it("renders the form and submits the sync", async () => {
+  it("reports that sync was queued after the request succeeds", async () => {
     const mutateAsync = vitest.fn().mockResolvedValue(undefined);
     mockUseSubtitleAction.mockReturnValue({
       mutateAsync,
@@ -95,6 +92,7 @@ describe("SyncSubtitleForm", () => {
     await waitFor(() => {
       expect(mutateAsync).toHaveBeenCalled();
     });
+    expect(await screen.findByText("Sync queued")).toBeInTheDocument();
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(closeSelf).toHaveBeenCalledTimes(1);
   });
