@@ -1,34 +1,60 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { QueryKeys } from "@/apis/queries/keys";
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import {
+  episodeListQueryKey,
+  QueryKeys,
+  subtitleContentsQueryKeys,
+} from "@/apis/queries/keys";
+import {
+  beginMediaEdit,
+  getMediaRefreshRevision,
+} from "@/apis/queries/mediaRefresh";
 import api from "@/apis/raw";
+
+const queuedSubtitleActions = new Set(["sync", "translate", "extract"]);
+
+interface SubtitleAction {
+  action: string;
+  form: FormType.ModifySubtitle;
+}
 
 export const useSubtitleAction = () => {
   const client = useQueryClient();
-  interface Param {
-    action: string;
-    form: FormType.ModifySubtitle;
-  }
   return useMutation({
     mutationKey: [QueryKeys.Subtitles],
-    mutationFn: (param: Param) =>
-      api.subtitles.modify(param.action, param.form),
+    mutationFn: ({ action, form }: SubtitleAction) =>
+      api.subtitles.modify(action, form),
 
-    onSuccess: (_, param) => {
-      client.invalidateQueries({
-        queryKey: [QueryKeys.History],
-      });
-
-      // TODO: Query less
-      const { type, id } = param.form;
-      if (type === "episode") {
-        client.invalidateQueries({
-          queryKey: [QueryKeys.Series, id],
-        });
-      } else {
-        client.invalidateQueries({
-          queryKey: [QueryKeys.Movies, id],
-        });
+    onMutate: ({ action, form }) => {
+      // Queued actions publish media updates after the job changes the subtitles.
+      if (queuedSubtitleActions.has(action)) {
+        return;
       }
+
+      const mediaQueryKey =
+        form.type === "episode"
+          ? episodeListQueryKey(form.seriesId)
+          : [QueryKeys.Movies, form.id];
+      const queryKeys: QueryKey[] = [mediaQueryKey];
+      if (form.path) {
+        queryKeys.push(
+          subtitleContentsQueryKeys.file(form.type, form.id, form.path),
+        );
+      }
+
+      const relatedQueries =
+        form.type === "movie"
+          ? [{ queryKey: [QueryKeys.Movies, form.id, QueryKeys.Subtitles] }]
+          : [];
+      return beginMediaEdit(client, queryKeys, relatedQueries);
+    },
+    onSettled: (_response, error, _action, finishMediaEdit) => {
+      finishMediaEdit?.(error === null);
     },
   });
 };
@@ -145,12 +171,40 @@ export const useSubtitleInfos = (names: string[]) =>
     queryFn: () => api.subtitles.info(names),
   });
 
-export const useSubtitleContents = (subtitlePath: string) =>
-  useQuery({
-    queryKey: [QueryKeys.Subtitles, subtitlePath],
-    queryFn: () => api.subtitles.contents(subtitlePath),
+export const useSubtitleContents = (
+  selection?: Pick<FormType.ModifySubtitle, "type" | "id" | "path">,
+) => {
+  const client = useQueryClient();
+  const subtitlePath = selection?.path;
+  const queryKey =
+    selection && subtitlePath
+      ? subtitleContentsQueryKeys.file(
+          selection.type,
+          selection.id,
+          subtitlePath,
+        )
+      : subtitleContentsQueryKeys.root;
+
+  const query = useQuery({
+    queryKey,
+    queryFn: subtitlePath
+      ? async () => {
+          const revision = getMediaRefreshRevision(client, queryKey);
+          const contents = await api.subtitles.contents(subtitlePath);
+          return { contents, revision };
+        }
+      : skipToken,
+    placeholderData: undefined,
     staleTime: Infinity,
+    refetchOnMount: "always",
   });
+
+  return {
+    query,
+    isCurrentRevision: () =>
+      query.data?.revision === getMediaRefreshRevision(client, queryKey),
+  };
+};
 
 export const useRefTracksByEpisodeId = (
   subtitlesPath: string,

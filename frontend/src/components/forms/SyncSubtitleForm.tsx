@@ -179,8 +179,8 @@ const SyncSubtitleForm: FunctionComponent<Props> = ({
           );
           showNotification(
             notification.info(
-              "Subtitles synced",
-              `${selections.length} subtitle(s) synced successfully`,
+              "Sync queued",
+              `${selections.length} subtitle(s) submitted for sync`,
             ),
           );
           onSubmit?.();

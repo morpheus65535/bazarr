@@ -1,11 +1,103 @@
 import { cleanNotifications, showNotification } from "@mantine/notifications";
 import { isArray, isEmpty, isNumber } from "lodash";
 import queryClient from "@/apis/queries";
-import { QueryKeys } from "@/apis/queries/keys";
+import {
+  historyQueryKeys,
+  QueryKeys,
+  subtitleContentsQueryKeys,
+} from "@/apis/queries/keys";
+import {
+  prepareMediaReconnect,
+  scheduleMediaRefresh,
+} from "@/apis/queries/mediaRefresh";
 import api from "@/apis/raw";
 import { notification } from "@/modules/task";
 import { LOG } from "@/utilities/console";
 import { setCriticalError, setOnlineStatus } from "@/utilities/event";
+
+const invalidateMovies = (movieIds: number[]) => {
+  LOG("info", "Invalidating movies", movieIds);
+  for (const movieId of movieIds) {
+    scheduleMediaRefresh(
+      queryClient,
+      { queryKey: [QueryKeys.Movies, movieId] },
+      { queryKey: subtitleContentsQueryKeys.media("movie", movieId) },
+    );
+  }
+};
+
+const invalidateSeries = (seriesIds: Iterable<number>) => {
+  const affectedSeriesIds = new Set(seriesIds);
+  if (affectedSeriesIds.size === 0) return;
+
+  scheduleMediaRefresh(queryClient, {
+    queryKey: [QueryKeys.Series],
+    predicate: ({ queryKey: [, seriesId] }) =>
+      typeof seriesId === "number" && affectedSeriesIds.has(seriesId),
+  });
+};
+
+const invalidateEpisodes = (episodeIds: number[]) => {
+  LOG("info", "Invalidating episodes", episodeIds);
+  const seriesIds = new Set<number>();
+  const uncachedEpisodeIds = new Set<number>();
+  const affectedEpisodeIds = new Set(episodeIds);
+
+  scheduleMediaRefresh(queryClient, {
+    queryKey: [...subtitleContentsQueryKeys.root, "episode"],
+    predicate: ({ queryKey: [, , , episodeId] }) =>
+      typeof episodeId === "number" && affectedEpisodeIds.has(episodeId),
+  });
+
+  for (const episodeId of affectedEpisodeIds) {
+    const episode = queryClient.getQueryData<Item.Episode>([
+      QueryKeys.Episodes,
+      episodeId,
+    ]);
+    if (!episode) {
+      uncachedEpisodeIds.add(episodeId);
+      continue;
+    }
+    seriesIds.add(episode.sonarrSeriesId);
+  }
+
+  if (uncachedEpisodeIds.size > 0) {
+    // The series list can outlive its individual episode cache entries.
+    const episodeLists = queryClient.getQueriesData<Item.Episode[]>({
+      queryKey: [QueryKeys.Series],
+      predicate: ({ queryKey }) =>
+        queryKey.length === 4 &&
+        typeof queryKey[1] === "number" &&
+        queryKey[2] === QueryKeys.Episodes &&
+        queryKey[3] === QueryKeys.All,
+    });
+    for (const [, episodes] of episodeLists) {
+      const matchingEpisode = episodes?.find((episode) =>
+        uncachedEpisodeIds.has(episode.sonarrEpisodeId),
+      );
+      if (matchingEpisode) {
+        seriesIds.add(matchingEpisode.sonarrSeriesId);
+      }
+    }
+  }
+
+  invalidateSeries(seriesIds);
+};
+
+export const prepareMediaAfterReconnect = () => {
+  prepareMediaReconnect(queryClient, {
+    predicate: ({ queryKey: [category, segment, detail] }) =>
+      (category === QueryKeys.Movies &&
+        (typeof segment === "number" || segment === QueryKeys.History)) ||
+      (category === QueryKeys.Series &&
+        (typeof segment === "number" ||
+          (segment === QueryKeys.Episodes && detail === QueryKeys.History))) ||
+      (category === QueryKeys.Episodes &&
+        typeof segment === "number" &&
+        detail === QueryKeys.Subtitles) ||
+      (category === QueryKeys.Subtitles && segment === QueryKeys.Contents),
+  });
+};
 
 export const createDefaultReducer = (): SocketIO.Reducer[] => [
   {
@@ -35,73 +127,22 @@ export const createDefaultReducer = (): SocketIO.Reducer[] => [
     key: "series",
     update: (ids) => {
       LOG("info", "Invalidating series", ids);
-      ids.forEach((id) => {
-        void queryClient.invalidateQueries({
-          queryKey: [QueryKeys.Series, id],
-        });
-      });
+      invalidateSeries(ids);
     },
     delete: (ids) => {
       LOG("info", "Invalidating series", ids);
-      ids.forEach((id) => {
-        void queryClient.invalidateQueries({
-          queryKey: [QueryKeys.Series, id],
-        });
-      });
+      invalidateSeries(ids);
     },
   },
   {
     key: "movie",
-    update: (ids) => {
-      LOG("info", "Invalidating movies", ids);
-      ids.forEach((id) => {
-        void queryClient.invalidateQueries({
-          queryKey: [QueryKeys.Movies, id],
-        });
-      });
-    },
-    delete: (ids) => {
-      LOG("info", "Invalidating movies", ids);
-      ids.forEach((id) => {
-        void queryClient.invalidateQueries({
-          queryKey: [QueryKeys.Movies, id],
-        });
-      });
-    },
+    update: invalidateMovies,
+    delete: invalidateMovies,
   },
   {
     key: "episode",
-    update: (ids) => {
-      // Currently invalidate episodes is impossible because we don't directly fetch episodes (we fetch episodes by series id)
-      // So we need to invalidate series instead
-      // TODO: Make a query for episodes and invalidate that instead
-      LOG("info", "Invalidating episodes", ids);
-      ids.forEach((id) => {
-        const episode = queryClient.getQueryData<Item.Episode>([
-          QueryKeys.Episodes,
-          id,
-        ]);
-        if (episode !== undefined) {
-          void queryClient.invalidateQueries({
-            queryKey: [QueryKeys.Series, episode.sonarrSeriesId],
-          });
-        }
-      });
-    },
-    delete: (ids) => {
-      LOG("info", "Invalidating episodes", ids);
-      ids.forEach((id) => {
-        const episode = queryClient.getQueryData<Item.Episode>([
-          QueryKeys.Episodes,
-          id,
-        ]);
-        if (episode !== undefined) {
-          void queryClient.invalidateQueries({
-            queryKey: [QueryKeys.Series, episode.sonarrSeriesId],
-          });
-        }
-      });
-    },
+    update: invalidateEpisodes,
+    delete: invalidateEpisodes,
   },
   {
     key: "episode-wanted",
@@ -165,7 +206,7 @@ export const createDefaultReducer = (): SocketIO.Reducer[] => [
     key: "movie-history",
     any: () => {
       void queryClient.invalidateQueries({
-        queryKey: [QueryKeys.Movies, QueryKeys.History],
+        queryKey: historyQueryKeys.movies,
       });
     },
   },
@@ -181,7 +222,7 @@ export const createDefaultReducer = (): SocketIO.Reducer[] => [
     key: "episode-history",
     any: () => {
       void queryClient.invalidateQueries({
-        queryKey: [QueryKeys.Episodes, QueryKeys.History],
+        queryKey: historyQueryKeys.episodes,
       });
     },
   },

@@ -40,7 +40,7 @@ class SubtitlesApi extends BaseApi {
     const cleaned = Object.fromEntries(
       Object.entries(payload)
         .filter(([, value]) => value != null)
-        .filter(([key]) => key !== "media_title"),
+        .filter(([key]) => key !== "media_title" && key !== "series_id"),
     );
     await this.patch("", cleaned, { action });
   }

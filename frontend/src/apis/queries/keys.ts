@@ -7,6 +7,7 @@ export enum QueryKeys {
   System = "system",
   Settings = "settings",
   Subtitles = "subtitles",
+  Contents = "contents",
   Providers = "providers",
   Languages = "languages",
   LanguagesProfiles = "languages-profiles",
@@ -27,3 +28,22 @@ export enum QueryKeys {
   Plex = "plex",
   Jellyfin = "jellyfin",
 }
+
+export const episodeListQueryKey = (seriesId: number) =>
+  [QueryKeys.Series, seriesId, QueryKeys.Episodes, QueryKeys.All] as const;
+
+export const historyQueryKeys = {
+  episodes: [QueryKeys.Series, QueryKeys.Episodes, QueryKeys.History] as const,
+  movies: [QueryKeys.Movies, QueryKeys.History] as const,
+};
+
+export const subtitleContentsQueryKeys = {
+  root: [QueryKeys.Subtitles, QueryKeys.Contents] as const,
+  media: (mediaType: FormType.SubtitleActionTarget["type"], mediaId: number) =>
+    [...subtitleContentsQueryKeys.root, mediaType, mediaId] as const,
+  file: (
+    mediaType: FormType.SubtitleActionTarget["type"],
+    mediaId: number,
+    path: string,
+  ) => [...subtitleContentsQueryKeys.media(mediaType, mediaId), path] as const,
+};
