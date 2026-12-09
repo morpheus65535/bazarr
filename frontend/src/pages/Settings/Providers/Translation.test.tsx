@@ -128,11 +128,14 @@ describe("SettingsProvidersTranslationView", () => {
     vitest.clearAllMocks();
   });
 
-  it("renders the Translating header", () => {
+  it("renders the Translating and Automatic Translation headers", () => {
     renderPage();
 
     expect(
       screen.getByRole("heading", { name: "Translating" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Automatic Translation" }),
     ).toBeInTheDocument();
   });
 
@@ -222,6 +225,60 @@ describe("SettingsProvidersTranslationView", () => {
     ).toBeDisabled();
   });
 
+  it("allows independent manual and import triggers and adding/removing language pairs", async () => {
+    renderPage({
+      translator: {
+        ...baseSettings.translator,
+        auto_translate_pairs: [],
+      },
+    });
+
+    const manualSwitch = screen.getByRole("switch", {
+      name: /Enable On-Demand Auto-Translation/i,
+    });
+    const importSwitch = screen.getByRole("switch", {
+      name: /Auto-Translate on Media Import/i,
+    });
+
+    expect(manualSwitch).toBeChecked();
+    expect(importSwitch).not.toBeChecked();
+
+    await userEvent.click(importSwitch);
+    expect(importSwitch).toBeChecked();
+    expect(manualSwitch).toBeChecked();
+
+    const sourceInput = screen.getByPlaceholderText("Select source language");
+    const targetInput = screen.getByPlaceholderText("Select target language");
+    const addPairBtn = screen.getByRole("button", { name: /Add Pair/i });
+
+    expect(addPairBtn).toBeDisabled();
+
+    await userEvent.click(sourceInput);
+    fireEvent.click(
+      screen.getAllByRole("option", { hidden: true, name: "English (en)" })[0],
+    );
+    await userEvent.click(targetInput);
+    fireEvent.click(
+      screen.getAllByRole("option", { hidden: true, name: "Spanish (es)" })[1],
+    );
+
+    expect(addPairBtn).toBeEnabled();
+    await userEvent.click(addPairBtn);
+
+    expect(
+      screen.getByRole("button", { name: "Remove pair en:es" }),
+    ).toBeInTheDocument();
+
+    const removeBtn = screen.getByRole("button", {
+      name: "Remove pair en:es",
+    });
+    await userEvent.click(removeBtn);
+
+    expect(
+      screen.queryByRole("button", { name: "Remove pair en:es" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("manages ordered fallback translators and reveals provider configs for configured fallbacks", async () => {
     renderPage({
       translator: {
@@ -302,6 +359,63 @@ describe("SettingsProvidersTranslationView", () => {
     expect(
       screen.getByRole("button", { name: "Remove fallback Gemini" }),
     ).toBeInTheDocument();
+  });
+
+  it("allows adding and removing an auto-detect source pair without exposing auto as a target", async () => {
+    renderPage({
+      translator: {
+        ...baseSettings.translator,
+        auto_translate_pairs: [],
+      },
+    });
+
+    const sourceInput = screen.getByPlaceholderText("Select source language");
+    const targetInput = screen.getByPlaceholderText("Select target language");
+    const addPairBtn = screen.getByRole("button", { name: /Add Pair/i });
+
+    await userEvent.click(sourceInput);
+    const sourceDropdown = screen.getByRole("listbox", {
+      hidden: true,
+      name: "Source Language",
+    });
+    fireEvent.click(
+      within(sourceDropdown).getByRole("option", {
+        hidden: true,
+        name: "Auto-detect (any language)",
+      }),
+    );
+
+    await userEvent.click(targetInput);
+    const targetDropdown = screen.getByRole("listbox", {
+      hidden: true,
+      name: "Target Language",
+    });
+    expect(
+      within(targetDropdown).queryByRole("option", {
+        hidden: true,
+        name: "Auto-detect (any language)",
+      }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(targetDropdown).getByRole("option", {
+        hidden: true,
+        name: "Spanish (es)",
+      }),
+    );
+
+    expect(addPairBtn).toBeEnabled();
+    await userEvent.click(addPairBtn);
+
+    expect(screen.getByText("Auto-detect (auto)")).toBeInTheDocument();
+    const removeBtn = screen.getByRole("button", {
+      name: "Remove pair auto:es",
+    });
+    expect(removeBtn).toBeInTheDocument();
+    await userEvent.click(removeBtn);
+    expect(
+      screen.queryByRole("button", { name: "Remove pair auto:es" }),
+    ).not.toBeInTheDocument();
   });
 
   it("reveals OpenAI-compatible configuration fields when added as fallback alongside primary Lingarr", async () => {

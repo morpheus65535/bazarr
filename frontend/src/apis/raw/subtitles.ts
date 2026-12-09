@@ -45,6 +45,14 @@ class SubtitlesApi extends BaseApi {
     await this.patch("", cleaned, { action });
   }
 
+  async autoTranslate(form: FormType.AutoTranslateSubtitle) {
+    const payload = snakeCaseKeys(form);
+    const cleaned = Object.fromEntries(
+      Object.entries(payload).filter(([, value]) => value != null),
+    );
+    await this.post("/auto-translate", cleaned);
+  }
+
   async contents(subtitlePath: string) {
     const response = await this.get<DataWrapper<SubtitleContents.RawLine[]>>(
       "/contents",

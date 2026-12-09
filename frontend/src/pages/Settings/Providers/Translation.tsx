@@ -16,6 +16,7 @@ import {
   Text,
 } from "@/pages/Settings/components";
 import { useSettingValue } from "@/pages/Settings/utilities/hooks";
+import AutoTranslatePairs from "./AutoTranslatePairs";
 import { normalizeTranslatorKey, translatorOption } from "./options";
 import TranslatorFallbacks from "./TranslatorFallbacks";
 
@@ -265,6 +266,37 @@ const SettingsProvidersTranslationView: FunctionComponent = () => {
           label="Add translation info at the beginning"
           settingKey="settings-translator-translator_info"
         ></Check>
+      </Section>
+
+      <Section header="Automatic Translation">
+        <Check
+          label="Enable On-Demand Auto-Translation (Manual / API)"
+          settingKey="settings-translator-auto_translate_manual_enabled"
+        ></Check>
+        <Message>
+          Allow running configured language-pair translation manually from the
+          UI or via the REST API. Checks external subtitles (.srt/.ass) first,
+          then extracts compatible embedded tracks (srt/subrip, ass/ssa) via
+          ffmpeg.
+        </Message>
+        <Check
+          label="Auto-Translate on Media Import"
+          settingKey="settings-translator-auto_translate_on_import"
+        ></Check>
+        <Message>
+          Automatically trigger translation when Bazarr indexes a newly imported
+          episode or movie, if a matching external or embedded source exists and
+          the target subtitle is missing.
+        </Message>
+        <Check
+          label="Preserve Original Format"
+          settingKey="settings-translator-auto_translate_original_format"
+        ></Check>
+        <Message>
+          Keep the source subtitle format (e.g., .ass, .ssa) instead of always
+          writing .srt when supported by the active translator.
+        </Message>
+        <AutoTranslatePairs />
       </Section>
     </Layout>
   );

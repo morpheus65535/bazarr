@@ -98,4 +98,12 @@ declare namespace FormType {
     local: boolean;
     connections?: string[];
   }
+
+  interface AutoTranslateSubtitle {
+    type: "episode" | "movie" | "series";
+    id: number;
+    sourceLanguage?: string;
+    targetLanguage?: string;
+    originalFormat?: PythonBoolean;
+  }
 }

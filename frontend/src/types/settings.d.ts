@@ -218,6 +218,10 @@ declare namespace Settings {
     translator_info: boolean;
     translator_type: string;
     fallback_translators: string[];
+    auto_translate_pairs: string[];
+    auto_translate_manual_enabled: boolean;
+    auto_translate_on_import: boolean;
+    auto_translate_original_format: boolean;
   }
 
   interface Plex {

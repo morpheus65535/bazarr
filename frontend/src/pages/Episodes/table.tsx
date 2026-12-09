@@ -1,13 +1,20 @@
 import React, { forwardRef, useCallback, useEffect, useMemo } from "react";
 import { Group, Text, Tooltip } from "@mantine/core";
+import { showNotification } from "@mantine/notifications";
 import { faBookmark as farBookmark } from "@fortawesome/free-regular-svg-icons";
 import {
   faBookmark,
   faHistory,
+  faLanguage,
   faUser,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { useDownloadEpisodeSubtitles, useEpisodesProvider } from "@/apis/hooks";
+import {
+  useAutoTranslateSubtitle,
+  useDownloadEpisodeSubtitles,
+  useEpisodesProvider,
+  useSystemSettings,
+} from "@/apis/hooks";
 import { Action, GroupTable } from "@/components";
 import { AudioList } from "@/components/bazarr";
 import { EpisodeHistoryModal } from "@/components/modals";
@@ -18,6 +25,7 @@ import {
 } from "@/components/tables/features";
 import TextPopover from "@/components/TextPopover";
 import { useModals } from "@/modules/modals";
+import { notification } from "@/modules/task";
 import { BuildKey } from "@/utilities";
 import { Subtitle } from "./components";
 
@@ -33,6 +41,14 @@ const Table = forwardRef<TableInstance<Item.Episode> | null, Props>(
       ref as React.MutableRefObject<TableInstance<Item.Episode> | null>;
 
     const { mutateAsync } = useDownloadEpisodeSubtitles();
+    const { data: settings } = useSystemSettings();
+    const { mutateAsync: autoTranslateAsync, isPending: isAutoTranslating } =
+      useAutoTranslateSubtitle();
+
+    const autoTranslateEnabled =
+      settings?.translator?.auto_translate_manual_enabled ?? false;
+    const hasAutoTranslatePairs =
+      (settings?.translator?.auto_translate_pairs?.length ?? 0) > 0;
 
     const modals = useModals();
 
@@ -186,6 +202,36 @@ const Table = forwardRef<TableInstance<Item.Episode> | null, Props>(
                   }}
                   icon={faUser}
                 ></Action>
+                {autoTranslateEnabled && (
+                  <Action
+                    label="Auto-Translate"
+                    disabled={
+                      disabled || !hasAutoTranslatePairs || isAutoTranslating
+                    }
+                    onClick={async () => {
+                      try {
+                        await autoTranslateAsync({
+                          type: "episode",
+                          id: row.original.sonarrEpisodeId,
+                        });
+                        showNotification(
+                          notification.info(
+                            "Auto-Translation started",
+                            `Submitted ${row.original.title} for automatic translation`,
+                          ),
+                        );
+                      } catch {
+                        showNotification(
+                          notification.error(
+                            "Auto-Translation failed",
+                            "Unable to queue automatic translation",
+                          ),
+                        );
+                      }
+                    }}
+                    icon={faLanguage}
+                  ></Action>
+                )}
                 <Action
                   label="History"
                   disabled={disabled}
@@ -207,7 +253,16 @@ const Table = forwardRef<TableInstance<Item.Episode> | null, Props>(
           },
         },
       ],
-      [disabled, download, modals, SubtitlesCell],
+      [
+        autoTranslateAsync,
+        autoTranslateEnabled,
+        disabled,
+        download,
+        hasAutoTranslatePairs,
+        isAutoTranslating,
+        modals,
+        SubtitlesCell,
+      ],
     );
 
     const maxSeason = useMemo(

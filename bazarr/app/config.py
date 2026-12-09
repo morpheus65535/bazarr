@@ -234,6 +234,10 @@ validators = [
     Validator('translator.libretranslate_url', must_exist=True, default='http://localhost:5000', is_type_of=str, cast=str),
     Validator('translator.libretranslate_api_key', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('translator.libretranslate_batch_size', must_exist=True, default=50, is_type_of=int, gte=1),
+    Validator('translator.auto_translate_pairs', must_exist=True, default=[], is_type_of=list),
+    Validator('translator.auto_translate_manual_enabled', must_exist=True, default=True, is_type_of=bool),
+    Validator('translator.auto_translate_on_import', must_exist=True, default=False, is_type_of=bool),
+    Validator('translator.auto_translate_original_format', must_exist=True, default=True, is_type_of=bool),
 
     # sonarr section
     Validator('sonarr.ip', must_exist=True, default='127.0.0.1', is_type_of=str),
@@ -673,6 +677,7 @@ array_keys = ['oidc_allowed_subjects',
               'enabled_integrations',
               'gemini_keys',
               'fallback_translators',
+              'auto_translate_pairs',
               'path_mappings',
               'path_mappings_movie',
               'remove_profile_tags',
