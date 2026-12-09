@@ -19,7 +19,7 @@ from utilities.binaries import BinaryNotFound, get_binary
 from utilities.helper import get_target_folder
 from utilities.path_mappings import path_mappings
 
-from .core.translator_utils import convert_language_codes
+from .core.translator_utils import convert_language_codes, format_translation_job_name
 from .main import resolve_translator_chain, translate_subtitles_file
 
 logger = logging.getLogger(__name__)
@@ -589,7 +589,17 @@ def _build_auto_translate_job_name(
 
     src_lang, dst_lang = resolved_pairs[0] if resolved_pairs else ('auto', '')
     provider = resolve_translator_chain()[0]
-    return f'Auto-translating {media_type} {src_lang}->{dst_lang} using {provider}'
+    return format_translation_job_name(
+        media_type=media_type,
+        from_lang=src_lang,
+        to_lang=dst_lang,
+        provider=provider,
+        metadata=metadata,
+        sonarr_series_id=getattr(metadata, 'sonarrSeriesId', None) if media_type == 'episode' else None,
+        sonarr_episode_id=media_id if media_type == 'episode' else None,
+        radarr_id=media_id if media_type != 'episode' else None,
+        video_path=video_path,
+    )
 
 
 def auto_translate_media(

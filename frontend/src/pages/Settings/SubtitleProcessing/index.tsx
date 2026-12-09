@@ -28,6 +28,7 @@ import {
 } from "@/pages/Settings/utilities/modifications";
 import {
   colorOptions,
+  commandOptions,
   forceAudioOption,
   providerOptions,
   qualityMaxFramerateDeviationOptions,
@@ -36,95 +37,6 @@ import {
   syncEngineOptions,
   syncMaxOffsetSecondsOptions,
 } from "./options";
-
-interface CommandOption {
-  option: string;
-  description: string;
-}
-
-const commandOptions: CommandOption[] = [
-  {
-    option: "directory",
-    description: "Full path of the episode file parent directory",
-  },
-  {
-    option: "episode",
-    description: "Full path of the episode file",
-  },
-  {
-    option: "episode_name",
-    description:
-      "Filename of the episode without parent directory or extension",
-  },
-  {
-    option: "subtitles",
-    description: "Full path of the subtitles file",
-  },
-  {
-    option: "subtitles_language",
-    description: "Language of the subtitles file (may include HI or forced)",
-  },
-  {
-    option: "subtitles_language_code2",
-    description:
-      "2-letter ISO-639 language code of the subtitles language (may include :hi or :forced)",
-  },
-  {
-    option: "subtitles_language_code2_dot",
-    description:
-      "2-letter ISO-639 language code of the subtitles language (same as previous but with dot separator instead of colon)",
-  },
-  {
-    option: "subtitles_language_code3",
-    description:
-      "3-letter ISO-639 language code of the subtitles language (may include :hi or :forced)",
-  },
-  {
-    option: "subtitles_language_code3_dot",
-    description:
-      "3-letter ISO-639 language code of the subtitles language (same as previous but with dot separator instead of colon)",
-  },
-  {
-    option: "episode_language",
-    description: "Audio language of the episode file",
-  },
-  {
-    option: "episode_language_code2",
-    description: "2-letter ISO-639 language code of the episode audio language",
-  },
-  {
-    option: "episode_language_code3",
-    description: "3-letter ISO-639 language code of the episode audio language",
-  },
-  {
-    option: "score",
-    description: "Score of the subtitle file",
-  },
-  {
-    option: "subtitle_id",
-    description: "Provider ID of the subtitle file",
-  },
-  {
-    option: "provider",
-    description: "Provider of the subtitle file",
-  },
-  {
-    option: "uploader",
-    description: "Uploader of the subtitle file",
-  },
-  {
-    option: "release_info",
-    description: "Release info for the subtitle file",
-  },
-  {
-    option: "series_id",
-    description: "Sonarr series ID (Empty if movie)",
-  },
-  {
-    option: "episode_id",
-    description: "Sonarr episode ID or Radarr movie ID",
-  },
-];
 
 const commandOptionElements: React.JSX.Element[] = commandOptions.map(
   (op, idx) => (

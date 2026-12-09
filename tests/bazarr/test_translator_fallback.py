@@ -10,8 +10,8 @@ import pytest
 
 from app import config
 from app.config import settings
-from app.database import database
-from subtitles.tools.translate import main as translate_main
+from app.database import TableMovies, database, delete, insert
+from subtitles.tools.translate import auto_translate, main as translate_main
 from subtitles.tools.translate.core import translator_utils
 from subtitles.tools.translate.services import gemini_translator, google_translator, lingarr_translator
 from subtitles.tools.translate.services.translator_factory import TranslatorFactory
@@ -86,8 +86,10 @@ def test_translate_subtitles_file_falls_back_from_lingarr_to_google_translate_wi
         lambda **kw: recorded_history.append(kw),
     )
 
+    hook_calls = []
     postprocess_calls = []
     job_names = []
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **kw: hook_calls.append(kw))
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *a: postprocess_calls.append(a))
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **kw: job_names.append(kw))
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_progress', lambda **kw: None)
@@ -126,6 +128,9 @@ def test_translate_subtitles_file_falls_back_from_lingarr_to_google_translate_wi
         'msg', str(video_path), 'es', False, False, expected_dest, 'movie', provider='gemini'
     ).provider == 'gemini'
 
+    assert len(hook_calls) == 1
+    assert hook_calls[0]['translator_type'] == 'google_translate'
+    assert hook_calls[0]['dest_srt_file'] == expected_dest
     assert len(postprocess_calls) == 1
     assert any('Google Translate' in item.get('new_job_name', '') for item in job_names)
     assert any(
@@ -154,6 +159,7 @@ def test_failed_primary_cleans_up_partial_output_file_before_fallback(monkeypatc
     monkeypatch.setitem(settings.general, 'subfolder', 'current')
     monkeypatch.setitem(settings.translator, 'translator_type', 'lingarr')
     monkeypatch.setitem(settings.translator, 'fallback_translators', ['gemini'])
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **_kw: None)
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *_a: None)
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **_kw: None)
 
@@ -263,6 +269,7 @@ def test_fallback_to_gemini_recomputes_srt_extension_and_converts_ass_input(monk
 
     history_calls = []
     monkeypatch.setattr(gemini_translator, 'history_log_movie', lambda **kw: history_calls.append(kw))
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **_kw: None)
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *_a: None)
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **_kw: None)
 
@@ -344,12 +351,14 @@ def test_translate_subtitles_file_raises_aggregated_error_when_all_providers_fai
                 raise RuntimeError('boom-1')
             raise RuntimeError('boom-2')
 
+    hook_calls = []
     postprocess_calls = []
     monkeypatch.setattr(
         translate_main.TranslatorFactory,
         'create_translator',
         lambda provider, **_kw: BrokenProvider(provider),
     )
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **_kw: hook_calls.append(True))
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *_a: postprocess_calls.append(True))
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **_kw: None)
 
@@ -373,4 +382,87 @@ def test_translate_subtitles_file_raises_aggregated_error_when_all_providers_fai
     msg = str(exc_info.value)
     assert 'lingarr' in msg and 'boom-1' in msg
     assert 'google_translate' in msg and 'boom-2' in msg
+    assert hook_calls == []
     assert postprocess_calls == []
+
+
+def test_auto_translate_media_inherits_translator_fallback_chain(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, 'init', SimpleNamespace(startTime=0))
+    from api.subtitles import subtitles as subtitles_api
+    from subtitles.tools.translate.core import post_translation
+
+    radarr_id = 92099
+    video_path = tmp_path / 'Movie (2026).mkv'
+    video_path.write_bytes(b'video')
+    source_srt = tmp_path / 'Movie (2026).en.srt'
+    source_srt.write_text('1\n00:00:01,000 --> 00:00:02,000\nHello auto\n', encoding='utf-8')
+
+    database.execute(delete(TableMovies).where(TableMovies.radarrId == radarr_id))
+    database.execute(
+        insert(TableMovies).values(
+            radarrId=radarr_id,
+            movie_file_id=699,
+            title='Auto Fallback Movie',
+            path=str(video_path),
+            tmdbId=920999,
+            imdbId='tt9209999',
+            year='2026',
+            audio_language="['English']",
+        )
+    )
+
+    try:
+        monkeypatch.setitem(settings.general, 'subfolder', 'current')
+        monkeypatch.setitem(settings.general, 'chmod_enabled', False)
+        monkeypatch.setitem(settings.translator, 'translator_type', 'lingarr')
+        monkeypatch.setitem(settings.translator, 'fallback_translators', ['google_translate'])
+        monkeypatch.setitem(settings.translator, 'auto_translate_pairs', ['en:es'])
+        monkeypatch.setitem(settings.translator, 'auto_translate_manual_enabled', True)
+        monkeypatch.setitem(settings.translator, 'auto_translate_original_format', True)
+        monkeypatch.setitem(settings.translator, 'lingarr_url', 'http://lingarr:9876')
+        monkeypatch.setitem(settings.translator, 'lingarr_token', '')
+        monkeypatch.setitem(settings.translator, 'translator_info', False)
+        monkeypatch.setitem(settings.translator, 'default_score', 50)
+        monkeypatch.setitem(settings.translator, 'use_postprocessing', False)
+
+        monkeypatch.setattr(lingarr_translator, 'get_title', lambda **_kw: 'Auto Fallback Movie')
+        monkeypatch.setattr(
+            lingarr_translator.requests,
+            'post',
+            lambda *a, **kw: SimpleNamespace(status_code=400, text='Pair not available'),
+        )
+        monkeypatch.setattr(
+            google_translator.GoogleTranslatorService,
+            '_translate_text',
+            lambda self, text, job_id=None: 'Hola auto',
+        )
+
+        history_calls = []
+        hook_calls = []
+        monkeypatch.setattr(google_translator, 'history_log_movie', lambda **kw: history_calls.append(kw))
+        monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **kw: hook_calls.append(kw))
+        monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *_a: None)
+        monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **_kw: None)
+        monkeypatch.setattr(auto_translate.jobs_queue, 'update_job_name', lambda **_kw: None)
+        monkeypatch.setattr(auto_translate.jobs_queue, 'update_job_progress', lambda **_kw: None)
+        monkeypatch.setattr(lingarr_translator.jobs_queue, 'update_job_progress', lambda **_kw: None)
+        monkeypatch.setattr(google_translator.jobs_queue, 'update_job_progress', lambda **_kw: None)
+        monkeypatch.setattr(post_translation, 'set_chmod', lambda subtitles_path: None)
+        monkeypatch.setattr(auto_translate, 'get_subtitles', lambda **_kw: [])
+
+        produced = auto_translate.auto_translate_media(
+            media_type='movie',
+            media_id=radarr_id,
+            trigger='manual',
+            job_id=209,
+        )
+
+        expected_dest = str(tmp_path / 'Movie (2026).Translated.es.srt')
+        assert produced == [expected_dest]
+        assert os.path.isfile(expected_dest)
+        assert len(history_calls) == 1
+        assert history_calls[0]['result'].provider == 'google_translate'
+        assert len(hook_calls) == 1
+        assert hook_calls[0]['translator_type'] == 'google_translate'
+    finally:
+        database.execute(delete(TableMovies).where(TableMovies.radarrId == radarr_id))

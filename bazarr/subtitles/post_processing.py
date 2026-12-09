@@ -9,7 +9,7 @@ import shlex
 from locale import getpreferredencoding
 
 
-def postprocessing(args, path):
+def postprocessing(args, path, env=None):
     try:
         encoding = getpreferredencoding()
         if os.name == 'nt':
@@ -17,9 +17,19 @@ def postprocessing(args, path):
             code_page = windll.kernel32.GetConsoleOutputCP()
             encoding = f"cp{code_page}"
 
+        popen_kwargs = {
+            'shell': False,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            'encoding': encoding,
+        }
+        if env is not None:
+            proc_env = os.environ.copy()
+            proc_env.update({str(k): str(v) for k, v in env.items()})
+            popen_kwargs['env'] = proc_env
+
         # Use shell=False to avoid CWE-78 OS command injection via shell metacharacters.
-        process = subprocess.Popen(args, shell=False, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, encoding=encoding)
+        process = subprocess.Popen(args, **popen_kwargs)
 
         # wait for the process to terminate
         out, err = process.communicate()

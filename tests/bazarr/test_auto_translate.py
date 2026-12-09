@@ -273,11 +273,27 @@ def test_forced_target_does_not_block_full_translation_and_cascade_skips_second_
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg/ffprobe required")
 def test_real_embedded_srt_end_to_end_lingarr_and_post_translation_hook(monkeypatch, temp_movie_record, tmp_path):
     from subtitles.tools.translate import auto_translate, main as translate_main
+    from subtitles.tools.translate.core import post_translation
     from subtitles.tools.translate.services import lingarr_translator
 
     video_path = temp_movie_record["video_path"]
     srt_content = "1\n00:00:00,100 --> 00:00:01,500\nHello world\n"
     _make_mkv_with_subtitle(shutil.which("ffmpeg"), video_path, srt_content, "srt", lang_alpha3="eng", codec="srt")
+
+    hook_json = tmp_path / "post_translation_hook.json"
+    hook_script = tmp_path / "capture_hook.py"
+    hook_script.write_text(
+        "import json, os, sys\n"
+        f"open({str(hook_json)!r}, 'w', encoding='utf-8').write(json.dumps({{\n"
+        "    'argv': sys.argv[1:],\n"
+        "    'env': {k: v for k, v in os.environ.items() if k.startswith('BAZARR_')},\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    hook_cmd = (
+        f'"{sys.executable}" "{hook_script}" '
+        '"{{episode}}" "{{subtitles}}" "{{subtitles_language_code2}}"'
+    )
 
     monkeypatch.setitem(sys.modules, "init", SimpleNamespace(startTime=0))
     monkeypatch.setitem(settings.translator, "translator_type", "lingarr")
@@ -285,6 +301,9 @@ def test_real_embedded_srt_end_to_end_lingarr_and_post_translation_hook(monkeypa
     monkeypatch.setitem(settings.translator, "auto_translate_pairs", ["en:es"])
     monkeypatch.setitem(settings.translator, "auto_translate_on_import", True)
     monkeypatch.setitem(settings.translator, "auto_translate_original_format", True)
+    monkeypatch.setitem(settings.translator, "use_postprocessing", True)
+    monkeypatch.setitem(settings.translator, "postprocessing_mode", "custom")
+    monkeypatch.setitem(settings.translator, "postprocessing_cmd", hook_cmd)
     monkeypatch.setitem(settings.general, "subfolder", "current")
     monkeypatch.setitem(settings.general, "chmod_enabled", False)
 
@@ -297,6 +316,7 @@ def test_real_embedded_srt_end_to_end_lingarr_and_post_translation_hook(monkeypa
     monkeypatch.setattr(lingarr_translator, "history_log_movie", lambda **_kw: None)
     monkeypatch.setattr(auto_translate.jobs_queue, "update_job_name", lambda **_kw: None)
     monkeypatch.setattr(auto_translate.jobs_queue, "update_job_progress", lambda **_kw: None)
+    monkeypatch.setattr(post_translation, "set_chmod", lambda subtitles_path: None)
 
     from api.subtitles import subtitles as subtitles_api
     monkeypatch.setattr(subtitles_api, "postprocess_subtitles", lambda *_a, **_kw: None)
@@ -334,6 +354,14 @@ def test_real_embedded_srt_end_to_end_lingarr_and_post_translation_hook(monkeypa
     assert len(created_temp_dirs) == 1
     assert not os.path.exists(created_temp_dirs[0])
     assert not (video_path.parent / f"{video_path.stem}.en.srt").exists()
+
+    # Verify post-translation hook received exact video and translated subtitle paths
+    hook_data = json.loads(hook_json.read_text(encoding="utf-8"))
+    assert hook_data["argv"] == [str(video_path), expected_dest, "es"]
+    assert hook_data["env"]["BAZARR_EPISODE"] == str(video_path)
+    assert hook_data["env"]["BAZARR_SUBTITLES"] == expected_dest
+    assert hook_data["env"]["BAZARR_SUBTITLES_LANGUAGE_CODE2"] == "es"
+    assert hook_data["env"]["BAZARR_FROM_LANGUAGE"] == "en"
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg/ffprobe required")
@@ -519,6 +547,7 @@ def test_auto_source_embedded_untagged_falls_back_from_lingarr_to_google_transla
     monkeypatch, temp_movie_record
 ):
     from subtitles.tools.translate import auto_translate, main as translate_main
+    from subtitles.tools.translate.core import post_translation
     from subtitles.tools.translate.services import google_translator, lingarr_translator
     from api.subtitles import subtitles as subtitles_api
 
@@ -543,6 +572,7 @@ def test_auto_source_embedded_untagged_falls_back_from_lingarr_to_google_transla
     monkeypatch.setitem(settings.translator, 'auto_translate_pairs', ['auto:es'])
     monkeypatch.setitem(settings.translator, 'auto_translate_manual_enabled', True)
     monkeypatch.setitem(settings.translator, 'auto_translate_original_format', True)
+    monkeypatch.setitem(settings.translator, 'use_postprocessing', False)
 
     lingarr_posts = []
     monkeypatch.setattr(lingarr_translator.requests, 'post', lambda *a, **kw: lingarr_posts.append(a))
@@ -553,8 +583,11 @@ def test_auto_source_embedded_untagged_falls_back_from_lingarr_to_google_transla
     )
 
     history_calls = []
+    hook_calls = []
     monkeypatch.setattr(google_translator, 'history_log_movie', lambda **kw: history_calls.append(kw))
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **kw: hook_calls.append(kw))
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *_a: None)
+    monkeypatch.setattr(post_translation, 'set_chmod', lambda subtitles_path: None)
     monkeypatch.setattr(auto_translate, 'get_subtitles', lambda **_kw: [])
     monkeypatch.setattr(auto_translate.jobs_queue, 'update_job_name', lambda **_kw: None)
     monkeypatch.setattr(auto_translate.jobs_queue, 'update_job_progress', lambda **_kw: None)
@@ -572,6 +605,9 @@ def test_auto_source_embedded_untagged_falls_back_from_lingarr_to_google_transla
     assert len(history_calls) == 1
     assert history_calls[0]['result'].provider == 'google_translate'
     assert 'Auto-detected' in history_calls[0]['result'].message
+    assert len(hook_calls) == 1
+    assert hook_calls[0]['translator_type'] == 'google_translate'
+    assert hook_calls[0]['from_lang'] == 'auto'
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='ffmpeg/ffprobe required')
@@ -579,6 +615,7 @@ def test_auto_source_embedded_passes_detected_tag_to_lingarr_and_skips_target_tr
     monkeypatch, temp_movie_record
 ):
     from subtitles.tools.translate import auto_translate, main as translate_main
+    from subtitles.tools.translate.core import post_translation
     from subtitles.tools.translate.services import lingarr_translator
     from api.subtitles import subtitles as subtitles_api
 
@@ -603,6 +640,7 @@ def test_auto_source_embedded_passes_detected_tag_to_lingarr_and_skips_target_tr
     monkeypatch.setitem(settings.translator, 'default_score', 50)
     monkeypatch.setitem(settings.translator, 'auto_translate_pairs', ['auto:es'])
     monkeypatch.setitem(settings.translator, 'auto_translate_manual_enabled', True)
+    monkeypatch.setitem(settings.translator, 'use_postprocessing', False)
 
     sent_payloads = []
 
@@ -613,7 +651,9 @@ def test_auto_source_embedded_passes_detected_tag_to_lingarr_and_skips_target_tr
     monkeypatch.setattr(lingarr_translator.requests, 'post', fake_post)
     monkeypatch.setattr(lingarr_translator, 'get_title', lambda **_kw: 'Test Movie')
     monkeypatch.setattr(lingarr_translator, 'history_log_movie', lambda **_kw: None)
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **_kw: None)
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *_a: None)
+    monkeypatch.setattr(post_translation, 'set_chmod', lambda subtitles_path: None)
     monkeypatch.setattr(auto_translate, 'get_subtitles', lambda **_kw: [])
     monkeypatch.setattr(auto_translate.jobs_queue, 'update_job_name', lambda **_kw: None)
     monkeypatch.setattr(auto_translate.jobs_queue, 'update_job_progress', lambda **_kw: None)

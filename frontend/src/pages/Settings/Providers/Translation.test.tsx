@@ -128,7 +128,7 @@ describe("SettingsProvidersTranslationView", () => {
     vitest.clearAllMocks();
   });
 
-  it("renders the Translating and Automatic Translation headers", () => {
+  it("renders the Translating, Automatic Translation, and Post-Translation Processing headers", () => {
     renderPage();
 
     expect(
@@ -136,6 +136,9 @@ describe("SettingsProvidersTranslationView", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Automatic Translation" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Post-Translation Processing" }),
     ).toBeInTheDocument();
   });
 
@@ -277,6 +280,39 @@ describe("SettingsProvidersTranslationView", () => {
     expect(
       screen.queryByRole("button", { name: "Remove pair en:es" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("switches between global and custom post-translation command modes", async () => {
+    renderPage({
+      translator: {
+        ...baseSettings.translator,
+        use_postprocessing: true,
+        postprocessing_mode: "global",
+      },
+    });
+
+    expect(
+      screen.getByText(/Reuses the global command configured under/i),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("textbox", { name: "Post-Translation Command" }),
+    ).not.toBeInTheDocument();
+
+    const modeSelector = screen.getByLabelText("Command Source", {
+      selector: "input",
+    });
+    await userEvent.click(modeSelector);
+    fireEvent.click(
+      screen.getByRole("option", {
+        hidden: true,
+        name: "Use Custom Post-Translation Command",
+      }),
+    );
+
+    expect(
+      screen.getByRole("textbox", { name: "Post-Translation Command" }),
+    ).toBeVisible();
+    expect(screen.getByText("subtitles_language_code2")).toBeVisible();
   });
 
   it("manages ordered fallback translators and reveals provider configs for configured fallbacks", async () => {

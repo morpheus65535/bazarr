@@ -98,6 +98,7 @@ def test_translate_subtitles_file_coexists_with_downloaded_target_subtitle(monke
     monkeypatch.setitem(settings.translator, "fallback_translators", [])
     monkeypatch.setattr(translate_main.TranslatorFactory, "create_translator", lambda _t, **kw: FakeTranslator(**kw))
     monkeypatch.setattr(translate_main.jobs_queue, "update_job_name", lambda **_kw: None)
+    monkeypatch.setattr(translate_main, "run_post_translation_hook", lambda **_kw: True)
     monkeypatch.setattr(subtitles_api, "postprocess_subtitles", lambda *_a: None)
 
     result = translate_main.translate_subtitles_file(

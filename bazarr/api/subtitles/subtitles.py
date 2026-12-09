@@ -160,7 +160,8 @@ class Subtitles(Resource):
         if media_type == 'episode':
             metadata = database.execute(
                 select(TableEpisodes.path, TableEpisodes.sonarrSeriesId, TableEpisodes.season,
-                       TableEpisodes.episode, TableShows.imdbId, TableShows.tvdbId)
+                       TableEpisodes.episode, TableEpisodes.audio_language,
+                       TableShows.imdbId, TableShows.tvdbId)
                 .join(TableShows)
                 .where(TableEpisodes.sonarrEpisodeId == id)) \
                 .first()
@@ -171,7 +172,7 @@ class Subtitles(Resource):
             video_path = path_mappings.path_replace(metadata.path)
         else:
             metadata = database.execute(
-                select(TableMovies.path, TableMovies.imdbId, TableMovies.tmdbId)
+                select(TableMovies.path, TableMovies.audio_language, TableMovies.imdbId, TableMovies.tmdbId)
                 .where(TableMovies.radarrId == id))\
                 .first()
 
@@ -251,8 +252,8 @@ class Subtitles(Resource):
                                              media_type=media_type,
                                              original_format=args.get('original_format') == 'True',
                                              sonarr_series_id=metadata.sonarrSeriesId if media_type == "episode" else None,
-                                             sonarr_episode_id=id,
-                                             radarr_id=id,
+                                             sonarr_episode_id=id if media_type == "episode" else None,
+                                             radarr_id=id if media_type == "movie" else None,
                                              metadata=metadata)
 
                 except OSError:

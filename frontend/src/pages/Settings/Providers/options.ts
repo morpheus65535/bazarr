@@ -58,3 +58,14 @@ export const normalizeTranslatorKey = (value?: string | null): string => {
   }
   return trimmed;
 };
+
+export const postTranslationModeOptions: SelectorOption<string>[] = [
+  {
+    label: "Reuse Global Custom Post-Processing Command",
+    value: "global",
+  },
+  {
+    label: "Use Custom Post-Translation Command",
+    value: "custom",
+  },
+];

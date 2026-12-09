@@ -1,5 +1,5 @@
 import { FunctionComponent } from "react";
-import { Button } from "@mantine/core";
+import { Button, Code, Table } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useOpenAICompatibleTranslatorTestMutation } from "@/apis/hooks";
 import {
@@ -15,10 +15,41 @@ import {
   Slider,
   Text,
 } from "@/pages/Settings/components";
+import { commandOptions } from "@/pages/Settings/SubtitleProcessing/options";
 import { useSettingValue } from "@/pages/Settings/utilities/hooks";
 import AutoTranslatePairs from "./AutoTranslatePairs";
-import { normalizeTranslatorKey, translatorOption } from "./options";
+import {
+  normalizeTranslatorKey,
+  postTranslationModeOptions,
+  translatorOption,
+} from "./options";
 import TranslatorFallbacks from "./TranslatorFallbacks";
+
+const postTranslationCommandOptionElements = commandOptions.map((op, idx) => (
+  <tr key={idx}>
+    <td>
+      <Code>{op.option}</Code>
+    </td>
+    <td>{op.description}</td>
+  </tr>
+));
+
+const GlobalPostProcessingNote: FunctionComponent = () => {
+  const globalPostProcessingCmd = useSettingValue<string>(
+    "settings-general-postprocessing_cmd",
+  );
+
+  return (
+    <Message>
+      Reuses the global command configured under Settings → Subtitles → Custom
+      Post-Processing
+      {globalPostProcessingCmd
+        ? ` (${globalPostProcessingCmd})`
+        : " (currently empty)"}
+      .
+    </Message>
+  );
+};
 
 const ProviderConfigSection: FunctionComponent<{
   provider: string;
@@ -297,6 +328,48 @@ const SettingsProvidersTranslationView: FunctionComponent = () => {
           writing .srt when supported by the active translator.
         </Message>
         <AutoTranslatePairs />
+      </Section>
+
+      <Section header="Post-Translation Processing">
+        <Check
+          label="Run Post-Translation Command"
+          settingKey="settings-translator-use_postprocessing"
+        ></Check>
+        <Message>
+          Execute a post-processing command after completing any subtitle
+          translation.
+        </Message>
+        <CollapseBox indent settingKey="settings-translator-use_postprocessing">
+          <Selector
+            label="Command Source"
+            options={postTranslationModeOptions}
+            defaultValue="global"
+            settingKey="settings-translator-postprocessing_mode"
+          ></Selector>
+          <CollapseBox
+            settingKey="settings-translator-postprocessing_mode"
+            on={(val) => !val || val === "global"}
+          >
+            <GlobalPostProcessingNote />
+          </CollapseBox>
+          <CollapseBox
+            settingKey="settings-translator-postprocessing_mode"
+            on={(val) => val === "custom"}
+          >
+            <Text
+              label="Post-Translation Command"
+              settingKey="settings-translator-postprocessing_cmd"
+            ></Text>
+            <Message>
+              Command to run after translation completes. Supports the same
+              placeholders and BAZARR_* environment variables as standard Custom
+              Post-Processing.
+            </Message>
+            <Table highlightOnHover fs="sm">
+              <tbody>{postTranslationCommandOptionElements}</tbody>
+            </Table>
+          </CollapseBox>
+        </CollapseBox>
       </Section>
     </Layout>
   );

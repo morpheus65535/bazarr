@@ -495,6 +495,7 @@ def test_openai_config_defaults_and_factory_registration(tmp_path):
         orig_to_lang='es',
     )
     assert isinstance(service, OpenAICompatibleTranslatorService)
+    assert translator_utils.format_provider_display_name('openai_compatible') == 'OpenAI Compatible'
     assert translator_utils.get_translation_extension('/m/Ep.fr.ass', True, 'openai_compatible') == '.ass'
 
 
@@ -692,9 +693,11 @@ def test_fallback_chain_lingarr_google_to_openai_compatible_with_live_jobs_queue
     monkeypatch.setattr(svc_mod.requests, 'post', _dispatch_post)
 
     recorded_history = []
+    hook_calls = []
     postprocess_calls = []
     job_names = []
     monkeypatch.setattr(svc_mod, 'history_log', lambda **kw: recorded_history.append(kw))
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **kw: hook_calls.append(kw))
     monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *a: postprocess_calls.append(a))
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **kw: job_names.append(kw))
     monkeypatch.setattr(translate_main.jobs_queue, 'update_job_progress', lambda **kw: None)
@@ -730,11 +733,13 @@ def test_fallback_chain_lingarr_google_to_openai_compatible_with_live_jobs_queue
     assert dest == expected_dest
     assert 'Hola' in (tmp_path / 'Nia.Liston.S01E10.Translated.es.srt').read_text(encoding='utf-8')
     assert [item['new_job_name'] for item in job_names] == [
-        'Translating from FR to ES using Lingarr',
-        'Translating from FR to ES using Google Translate',
-        'Translating from FR to ES using Openai Compatible',
-        'Translated from FR to ES using Openai Compatible',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (Lingarr)',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (Google Translate)',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (OpenAI Compatible)',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (OpenAI Compatible)',
     ]
     assert len(recorded_history) == 1
     assert recorded_history[0]['result'].provider == 'openai_compatible'
+    assert len(hook_calls) == 1
+    assert hook_calls[0]['translator_type'] == 'openai_compatible'
     assert len(postprocess_calls) == 1

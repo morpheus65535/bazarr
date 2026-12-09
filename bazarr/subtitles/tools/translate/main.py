@@ -7,7 +7,13 @@ import os
 from subliminal_patch.core import get_subtitle_path
 from subzero.language import Language
 
-from .core.translator_utils import validate_translation_params, convert_language_codes, get_translation_extension
+from .core.post_translation import run_post_translation_hook
+from .core.translator_utils import (
+    convert_language_codes,
+    format_translation_job_name,
+    get_translation_extension,
+    validate_translation_params,
+)
 from .services.translator_factory import TranslatorFactory
 from languages.get_languages import alpha3_from_alpha2
 from app.config import settings
@@ -22,8 +28,21 @@ def extract_and_translate_embedded(subtitles_id, media_type, video_path, from_la
     # add_job_from_function must remain the first statement: it binds the caller's locals to this signature, so
     # no other local variable can exist yet.
     if not job_id:
-        jobs_queue.add_job_from_function(f'Extracting and translating from {from_lang.upper()} to '
-                                         f'{to_lang.upper()}', is_progress=True, is_cancellable=True)
+        jobs_queue.add_job_from_function(
+            format_translation_job_name(
+                media_type=media_type,
+                from_lang=from_lang,
+                to_lang=to_lang,
+                provider=resolve_translator_chain()[0],
+                metadata=metadata,
+                sonarr_series_id=sonarr_series_id,
+                sonarr_episode_id=sonarr_episode_id,
+                radarr_id=radarr_id,
+                video_path=video_path,
+            ),
+            is_progress=True,
+            is_cancellable=True,
+        )
         return
 
     from subtitles.embedded import extract_embedded_subtitle
@@ -100,9 +119,21 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
                              original_format=False, job_id=None):
     # add_job_from_function binds caller locals directly to this signature, so no local variables may exist first.
     if not job_id:
-        jobs_queue.add_job_from_function(f'Translating from {from_lang.upper()} to {to_lang.upper()} using '
-                                         f'{resolve_translator_chain()[0].replace("_", " ").title()}',
-                                         is_progress=True, is_cancellable=True)
+        jobs_queue.add_job_from_function(
+            format_translation_job_name(
+                media_type=media_type,
+                from_lang=from_lang,
+                to_lang=to_lang,
+                provider=resolve_translator_chain()[0],
+                metadata=metadata,
+                sonarr_series_id=sonarr_series_id,
+                sonarr_episode_id=sonarr_episode_id,
+                radarr_id=radarr_id,
+                video_path=video_path,
+            ),
+            is_progress=True,
+            is_cancellable=True,
+        )
         return
 
     used_translator = None
@@ -125,8 +156,17 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
             last_attempted_translator = candidate
             jobs_queue.update_job_name(
                 job_id=job_id,
-                new_job_name=f'Translating from {from_lang.upper()} to {to_lang.upper()} using '
-                             f'{candidate.replace("_", " ").title()}',
+                new_job_name=format_translation_job_name(
+                    media_type=media_type,
+                    from_lang=from_lang,
+                    to_lang=to_lang,
+                    provider=candidate,
+                    metadata=metadata,
+                    sonarr_series_id=sonarr_series_id,
+                    sonarr_episode_id=sonarr_episode_id,
+                    radarr_id=radarr_id,
+                    video_path=video_path,
+                ),
             )
             # Recompute extension and output path per provider so formats like Gemini (.srt only) work cleanly.
             dest_extension = get_translation_extension(source_srt_file, original_format, candidate)
@@ -176,6 +216,20 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
             raise RuntimeError(f"All translation providers failed for {source_srt_file}: {'; '.join(errors)}")
 
         logging.debug(f'BAZARR saved translated subtitles to {dest_srt_file}')
+        run_post_translation_hook(
+            video_path=video_path,
+            dest_srt_file=dest_srt_file,
+            from_lang=from_lang,
+            orig_to_lang=orig_to_lang,
+            forced=forced,
+            hi=hi,
+            translator_type=used_translator,
+            media_type=media_type,
+            sonarr_series_id=sonarr_series_id,
+            sonarr_episode_id=sonarr_episode_id,
+            radarr_id=radarr_id,
+            metadata=metadata,
+        )
         if metadata is not None:
             from api.subtitles.subtitles import postprocess_subtitles
             # Manual API translations include metadata for library refresh; automated fallback
@@ -194,6 +248,17 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
 
     finally:
         final_provider = used_translator or last_attempted_translator or settings.translator.translator_type or 'google_translate'
-        jobs_queue.update_job_name(job_id=job_id,
-                                   new_job_name=f'Translated from {from_lang.upper()} to {to_lang.upper()} using '
-                                                f'{final_provider.replace("_", " ").title()}')
+        jobs_queue.update_job_name(
+            job_id=job_id,
+            new_job_name=format_translation_job_name(
+                media_type=media_type,
+                from_lang=from_lang,
+                to_lang=to_lang,
+                provider=final_provider,
+                metadata=metadata,
+                sonarr_series_id=sonarr_series_id,
+                sonarr_episode_id=sonarr_episode_id,
+                radarr_id=radarr_id,
+                video_path=video_path,
+            ),
+        )
