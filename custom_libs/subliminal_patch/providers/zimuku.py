@@ -50,7 +50,8 @@ class ZimukuSubtitle(Subtitle):
 
     provider_name = "zimuku"
 
-    def __init__(self, language, page_link, version, session, year, mixed_chinese=False):
+    def __init__(self, language, page_link, version, session, year, mixed_chinese=False,
+                 raw_name=None, entry_title=None, season=None):
         super(ZimukuSubtitle, self).__init__(language, page_link=page_link)
         self.version = version
         self.release_info = version
@@ -59,6 +60,12 @@ class ZimukuSubtitle(Subtitle):
         self.session = session
         self.year = year
         self.mixed_chinese = mixed_chinese
+        # Full subtitle name as listed (version drops the CJK parts) and the title of
+        # the search result it was listed under, with the season read from that title.
+        self.raw_name = raw_name or version
+        self.entry_title = entry_title
+        self.season = season
+        self.target_episode = None
         self.matches = set()
 
     @property
@@ -74,6 +81,22 @@ class ZimukuSubtitle(Subtitle):
             info = guessit(self.version, {"type": "episode"})
             # other properties
             self.matches |= guess_matches(video, info)
+
+            # Anime on Zimuku is listed under Chinese/Japanese titles and released as
+            # season packs ("[Group][Title 第三季][01-11][1080P]..."), so guessit gets
+            # neither series, season nor episode from the name. The search result the
+            # subtitle came from already identifies them: it was filtered by season,
+            # and its title carries the show's names.
+            if (self.season == video.season
+                    and _title_in_entry(self.entry_title, [video.series] + list(video.alternative_series or []))):
+                self.matches |= {"series", "season"}
+                # Names without episode numbers are left alone: they are as often a
+                # special or movie listed under the same title as they are a pack.
+                if video.episode in _episodes_in_name(self.raw_name):
+                    self.matches.add("episode")
+            if "episode" in self.matches:
+                # the archive may hold a whole season; pick this episode from it
+                self.target_episode = video.episode
 
             # add year to matches if video doesn't have a year but series, season and episode are matched
             if not video.year and all(item in self.matches for item in ['series', 'season', 'episode']):
@@ -389,7 +412,7 @@ class ZimukuProvider(Provider):
     def terminate(self):
         self.session.close()
 
-    def _parse_episode_page(self, link, year):
+    def _parse_episode_page(self, link, year, entry_title=None, season=None):
         if link.startswith("//"):
             link = "https:" + link
         r = self.yunsuo_bypass(link)
@@ -414,6 +437,7 @@ class ZimukuProvider(Provider):
                 logger.debug("Zimuku skipping .sup in title %r", a.text.strip())
                 continue
 
+            raw_name = a.text.strip()
             name = _extract_name(a.text)
             name = os.path.splitext(name)[
                 0
@@ -453,7 +477,8 @@ class ZimukuProvider(Provider):
             for language in language_list:
                 subs.append(
                     self.subtitle_class(language, sub_page_link, name, backup_session, year,
-                                        mixed_chinese=has_china and has_hk)
+                                        mixed_chinese=has_china and has_hk, raw_name=raw_name,
+                                        entry_title=entry_title, season=season)
                 )
 
         return subs
@@ -465,8 +490,44 @@ class ZimukuProvider(Provider):
         elif year:
             params += " {:4d}".format(year)
 
-        logger.debug("Searching subtitles %r", params)
+        items = self._search_items(params)
+        if not items and season:
+            # Zimuku lists anime under Chinese/Japanese titles without "S02", and the
+            # ".S02" suffix then turns a matching title into zero results. Seasons are
+            # still filtered below from the result titles.
+            items = self._search_items(keyword)
+
         subtitles = []
+        for item in items:
+            tt = item.find("p", class_="tt clearfix")
+            if not tt:
+                continue
+            title_a = tt.find("a")
+            if not title_a:
+                continue
+            entry_title = title_a.text.strip()
+            subs_year = year
+            entry_season = None
+            if season:
+                entry_season = _season_from_title(entry_title)
+                if entry_season != season:
+                    continue
+                # episode year in zimuku is the season's year not show's year
+                actual_subs_year = re.findall(r"\d{4}", entry_title) or None
+                if actual_subs_year:
+                    subs_year = int(actual_subs_year[0]) - season + 1
+            episode_link = urljoin(self.server_url, title_a.attrs["href"])
+            if episode_link.startswith("//"):
+                episode_link = "https:" + episode_link
+            subtitles += self._parse_episode_page(episode_link, subs_year,
+                                                  entry_title=entry_title, season=entry_season)
+
+        # NOTE: shooter result pages are ignored due to the existence of zimuku provider
+
+        return subtitles
+
+    def _search_items(self, params):
+        logger.debug("Searching subtitles %r", params)
         search_link = urljoin(self.server_url, text_type(self.search_url).format(params))
 
         r = self.yunsuo_bypass(search_link, timeout=30)
@@ -494,53 +555,28 @@ class ZimukuProvider(Provider):
         )
 
         # non-shooter result page
-        if soup.find("div", {"class": "item"}):
+        items = soup.find_all("div", {"class": "item"})
+        if items:
             logger.debug("enter a non-shooter page")
-            for item in soup.find_all("div", {"class": "item"}):
-                tt = item.find("p", class_="tt clearfix")
-                if not tt:
-                    continue
-                title_a = tt.find("a")
-                if not title_a:
-                    continue
-                subs_year = year
-                if season:
-                    # episode year in zimuku is the season's year not show's year
-                    actual_subs_year = re.findall(r"\d{4}", title_a.text) or None
-                    if actual_subs_year:
-                        subs_year = int(actual_subs_year[0]) - season + 1
-                    title = title_a.text
-                    season_cn1 = re.search(r"第(.*)季", title)
-                    if not season_cn1:
-                        season_cn1 = "一"
-                    else:
-                        season_cn1 = season_cn1.group(1).strip()
-                    season_cn2 = num_to_cn(str(season))
-                    if season_cn1 != season_cn2:
-                        continue
-                episode_link = urljoin(self.server_url, title_a.attrs["href"])
-                if episode_link.startswith("//"):
-                    episode_link = "https:" + episode_link
-                new_subs = self._parse_episode_page(episode_link, subs_year)
-                subtitles += new_subs
-
-        # NOTE: shooter result pages are ignored due to the existence of zimuku provider
-
-        return subtitles
+        return items
 
     def list_subtitles(self, video, languages):
         if isinstance(video, Episode):
-            titles = [video.series] + video.alternative_series
+            titles = [video.series] + list(video.alternative_series or [])
         elif isinstance(video, Movie):
-            titles = [video.title] + video.alternative_titles
+            titles = [video.title] + list(video.alternative_titles or [])
         else:
             titles = []
+        # dict.fromkeys drops empty and duplicate titles while keeping order
+        titles = list(dict.fromkeys(t for t in titles if t))
 
         subtitles = []
-        # query for subtitles with the show_id
+        # Every title costs a search (and possibly a captcha), and Radarr/Sonarr can
+        # supply dozens of alternative titles. Stop at the first title whose results
+        # are listed under one of the video's titles.
         for title in titles:
             if isinstance(video, Episode):
-                subtitles += [
+                found = [
                     s
                     for s in self.query(
                         title,
@@ -551,11 +587,16 @@ class ZimukuProvider(Provider):
                     if s.language in languages
                 ]
             elif isinstance(video, Movie):
-                subtitles += [
+                found = [
                     s
                     for s in self.query(title, year=video.year)
                     if s.language in languages
                 ]
+            else:
+                found = []
+            subtitles += found
+            if any(_title_in_entry(s.entry_title, titles) for s in found):
+                break
 
         return subtitles
 
@@ -610,19 +651,22 @@ class ZimukuProvider(Provider):
             logger.debug("Identified rar archive")
             archive = rarfile.RarFile(archive_stream)
             subtitle_content = _get_subtitle_from_archive(
-                archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False))
+                archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False),
+                episode=getattr(subtitle, "target_episode", None))
         elif zipfile.is_zipfile(archive_stream):
             logger.debug("Identified zip archive")
             archive = zipfile.ZipFile(archive_stream)
             subtitle_content = _get_subtitle_from_archive(
-                archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False))
+                archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False),
+                episode=getattr(subtitle, "target_episode", None))
         elif archive_stream.seek(0) == 0 and is_7zfile(archive_stream) or ".7z" in filename:
             logger.debug("Identified 7z archive")
             try:
                 archive = SevenZipArchive(archive_stream)
                 try:
                     subtitle_content = _get_subtitle_from_archive(
-                        archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False))
+                        archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False),
+                        episode=getattr(subtitle, "target_episode", None))
                 finally:
                     archive.close()
             except Exception as e:
@@ -678,11 +722,11 @@ def _is_valid_subtitle_content(content):
 # is a release-name convention, not the ISO 639-3 code for Chinese.
 _CHINESE_VARIANT_LABELS = {
     "chs": (
-        r"(?<![a-z0-9])(?:chs|chn|zh[-_.](?:cn|sg|hans)|gb(?:2312|k|18030)?)(?![a-z0-9])",
+        r"(?<![a-z0-9])(?:chs|chn|sc|zh[-_.](?:cn|sg|hans)|gb(?:2312|k|18030)?)(?![a-z0-9])",
         ("简体", "簡體", "简中", "簡中", "简英", "簡英", "简日", "簡日"),
     ),
     "cht": (
-        r"(?<![a-z0-9])(?:cht|twn|zh[-_.](?:tw|hk|mo|hant)|big5)(?![a-z0-9])",
+        r"(?<![a-z0-9])(?:cht|twn|tc|zh[-_.](?:tw|hk|mo|hant)|big5)(?![a-z0-9])",
         ("繁体", "繁體", "繁中", "繁英", "繁日"),
     ),
 }
@@ -716,10 +760,19 @@ def _requested_chinese_variant(language):
     return "cht" if str(language.country) in ("TW", "HK", "MO") else "chs"
 
 
-def _get_subtitle_from_archive(archive, language=None, *, mixed_chinese=False):
+def _get_subtitle_from_archive(archive, language=None, *, mixed_chinese=False, episode=None):
     candidates = []
     requested_variant = _requested_chinese_variant(language)
     namelist = archive.namelist()
+
+    if episode is not None:
+        # Season packs: keep only this episode's files. Members without an episode
+        # number are kept only if no member has one (single-subtitle archives).
+        numbered = {name: _episodes_in_name(name) for name in namelist}
+        if any(numbered.values()):
+            namelist = [name for name in namelist if episode in numbered[name]]
+            if not namelist:
+                logger.debug("No member for episode %s in Zimuku archive", episode)
 
     for subname in namelist:
         # discard hidden files
@@ -844,3 +897,85 @@ def num_to_cn(number):
         part1 = "十" if number[0] == "1" else trans_map[number[0]] + "十"
         part2 = trans_map[number[1]] if number[1] != "0" else ""
         return part1 + part2
+
+
+def _normalize_title(title):
+    """Lowercase and drop punctuation/spaces (half- and full-width); keeps CJK and kana."""
+    return re.sub(r"[\W_]+", "", (title or "").lower())
+
+
+def _title_in_entry(entry_title, titles):
+    """True if one of the video's titles appears in a Zimuku search result title.
+
+    Result titles look like "示例番剧 第三季 サンプル番組 3 (2024)":
+    Chinese name, season, Japanese or English name, year.
+    """
+    entry = _normalize_title(entry_title)
+    if not entry:
+        return False
+    for title in titles:
+        normalized = _normalize_title(title)
+        if len(normalized) >= 2 and normalized in entry:
+            return True
+    return False
+
+
+_CN_DIGITS = {c: n for n, c in enumerate("零一二三四五六七八九")}
+_ROMAN_SEASONS = {"Ⅱ": 2, "Ⅲ": 3, "Ⅳ": 4, "Ⅴ": 5, "Ⅵ": 6, "Ⅶ": 7, "Ⅷ": 8, "Ⅸ": 9, "Ⅹ": 10,
+                  "II": 2, "III": 3, "IV": 4, "VI": 6, "VII": 7, "VIII": 8, "IX": 9}
+
+
+def _cn_to_int(text):
+    """Convert "3", "三", "十二" or "二十" (1-99) to an int; None if it isn't one."""
+    if text.isdigit():
+        return int(text)
+    if not text or any(c not in _CN_DIGITS and c != "十" for c in text):
+        return None
+    if "十" not in text:
+        return _CN_DIGITS[text] if len(text) == 1 else None
+    tens, _, ones = text.partition("十")
+    return (_CN_DIGITS.get(tens, 1) if tens else 1) * 10 + (_CN_DIGITS.get(ones, 0) if ones else 0)
+
+
+def _season_from_title(title):
+    """Season number of a Zimuku search result title; titles without one are season 1.
+
+    Seen on the site: "第三季", "第二期"/"2期", "Season 4", "S4", and roman numerals
+    ("示例番剧 Ⅲ サンプル番組 III").
+    """
+    match = re.search(r"第\s*([0-9零一二三四五六七八九十]+)\s*[季期]", title)
+    if match and _cn_to_int(match.group(1)):
+        return _cn_to_int(match.group(1))
+    match = re.search(r"(?<![0-9A-Za-z])(\d{1,2})\s*期", title)
+    if match:
+        return int(match.group(1))
+    match = re.search(r"(?i)\b(?:season\s*|s)(\d{1,2})\b", title)
+    if match:
+        return int(match.group(1))
+    match = re.search(r"(?<![A-Za-z])(Ⅱ|Ⅲ|Ⅳ|Ⅴ|Ⅵ|Ⅶ|Ⅷ|Ⅸ|Ⅹ|VIII|VII|III|II|IV|VI|IX)(?![A-Za-z])", title)
+    if match:
+        return _ROMAN_SEASONS[match.group(1)]
+    return 1
+
+
+def _episodes_in_name(name):
+    """Episode numbers a subtitle or archive member name covers; empty if unknown.
+
+    Handles "S03E11", "第11集", ranges like "[01-12]" or "01-11TV全集", and single
+    numbers in fansub style "[11]" or " - 11 ".
+    """
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    match = re.search(r"(?i)S\d{1,2}E(\d{1,3})(?:-?E(\d{1,3}))?", base)
+    if match:
+        first = int(match.group(1))
+        return set(range(first, int(match.group(2) or first) + 1))
+    match = re.search(r"第\s*(\d{1,3})\s*[集话話]", base)
+    if match:
+        return {int(match.group(1))}
+    match = re.search(r"(?<![0-9A-Za-z.])(\d{1,3})\s*[-~～]\s*(\d{1,3})(?![0-9])", base)
+    if match and int(match.group(1)) < int(match.group(2)):
+        return set(range(int(match.group(1)), int(match.group(2)) + 1))
+    match = re.search(r"(?:\[|【|\s-\s)(\d{1,3})(?:v\d)?(?:\]|】|\s|\.)", base)
+    if match:
+        return {int(match.group(1))}
+    return set()
