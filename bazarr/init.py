@@ -13,7 +13,7 @@ from dogpile.cache.region import register_backend as register_cache_backend
 from app.config import settings, configure_captcha_func, write_config, migrate_renamed_providers
 from app.get_args import args
 from app.logger import configure_logging
-from utilities.binaries import get_binary, BinaryNotFound
+from utilities.binaries import configure_rar_tool, get_binary, BinaryNotFound
 from utilities.path_mappings import path_mappings
 from utilities.backup import restore_from_backup
 
@@ -185,38 +185,7 @@ write_config()
 
 
 def init_binaries():
-    try:
-        exe = get_binary("unar")
-        rarfile.UNAR_TOOL = exe
-        rarfile.UNRAR_TOOL = None
-        rarfile.SEVENZIP_TOOL = None
-        rarfile.tool_setup(unrar=False, unar=True, bsdtar=False, sevenzip=False, force=True)
-    except (BinaryNotFound, rarfile.RarCannotExec):
-        try:
-            exe = get_binary("unrar")
-            rarfile.UNRAR_TOOL = exe
-            rarfile.UNAR_TOOL = None
-            rarfile.SEVENZIP_TOOL = None
-            rarfile.tool_setup(unrar=True, unar=False, bsdtar=False, sevenzip=False, force=True)
-        except (BinaryNotFound, rarfile.RarCannotExec):
-            try:
-                exe = get_binary("7z")
-                rarfile.UNRAR_TOOL = None
-                rarfile.UNAR_TOOL = None
-                rarfile.SEVENZIP_TOOL = "7z"
-                rarfile.tool_setup(unrar=False, unar=False, bsdtar=False, sevenzip=True, force=True)
-            except (BinaryNotFound, rarfile.RarCannotExec):
-                logging.exception("BAZARR requires a rar archive extraction utilities (unrar, unar, 7zip) and it can't be found.")
-                raise BinaryNotFound
-            else:
-                logging.debug("Using 7zip from: %s", exe)
-                return exe
-        else:
-            logging.debug("Using UnRAR from: %s", exe)
-            return exe
-    else:
-        logging.debug("Using unar from: %s", exe)
-        return exe
+    return configure_rar_tool()
 
 
 init_db()
