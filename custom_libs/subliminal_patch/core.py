@@ -986,9 +986,17 @@ def _search_external_subtitles(path, languages=None, only_one=False, match_stric
             lambda m: "" if str(m.group(1)).lower() in FULL_LANGUAGE_LIST else m.group(0), p_root)
 
         p_root_lower = p_root_bare.lower()
+        # Accept an optional `.Translated` differentiator immediately before the language code
+        # (e.g. `Movie.Translated.es.srt`, `Movie.Translated.es-419.hi.srt`) while still matching
+        # videos whose own stem happens to end with `.Translated`.
+        candidate_roots = [p_root_lower, unicodedata.normalize('NFC', p_root_lower)]
+        if p_root_bare != p_root and p_root_lower.endswith('.translated'):
+            stripped_root = p_root_lower[:-len('.translated')]
+            candidate_roots.extend([stripped_root, unicodedata.normalize('NFC', stripped_root)])
+
         # comparing to both unicode normalization forms to prevent broking stuff and improve indexing on some platforms.
-        filename_matches = fn_no_ext_lower in [p_root_lower, unicodedata.normalize('NFC', p_root_lower)]
-        filename_contains = p_root_lower in fn_no_ext_lower
+        filename_matches = fn_no_ext_lower in candidate_roots
+        filename_contains = any(candidate in fn_no_ext_lower for candidate in candidate_roots)
 
         if not filename_matches:
             if match_strictness == "strict" or (match_strictness == "loose" and not filename_contains):

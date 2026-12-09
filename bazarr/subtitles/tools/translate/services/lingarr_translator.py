@@ -15,7 +15,12 @@ from languages.get_languages import language_from_alpha2, language_from_alpha3
 from radarr.history import history_log_movie
 from sonarr.history import history_log
 
-from ..core.translator_utils import add_translator_info, create_process_result, get_title
+from ..core.translator_utils import (
+    add_translator_info,
+    create_process_result,
+    format_source_language_name,
+    get_title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,13 @@ class LingarrTranslatorService:
                 if i in translation_map and translation_map[i]:
                     line.text = translation_map[i]
 
+            non_blank_indices = [i for i, line in enumerate(lines_list) if line.strip()]
+            if non_blank_indices and not any(
+                isinstance(translation_map.get(i), str) and translation_map[i].strip()
+                for i in non_blank_indices
+            ):
+                raise RuntimeError(f'Lingarr returned empty translations for {self.source_srt_file}')
+
             try:
                 subs.save(self.dest_srt_file)
                 add_translator_info(self.dest_srt_file, f"# Subtitles translated with Lingarr # ")
@@ -85,10 +97,10 @@ class LingarrTranslatorService:
                                                                 f'subtitles to {self.dest_srt_file}')
                 raise OSError
 
-            message = (f"{language_from_alpha2(self.from_lang)} subtitles translated to "
+            message = (f"{format_source_language_name(self.from_lang)} subtitles translated to "
                        f"{language_from_alpha3(self.to_lang)} using Lingarr.")
             result = create_process_result(message, self.video_path, self.orig_to_lang, self.forced, self.hi,
-                                           self.dest_srt_file, self.media_type)
+                                           self.dest_srt_file, self.media_type, provider='lingarr')
 
             if self.media_type == 'episode':
                 history_log(action=6,
@@ -178,6 +190,12 @@ class LingarrTranslatorService:
             source_lang = self.language_code_convert_dict.get(self.from_lang, self.from_lang)
             target_lang = self.language_code_convert_dict.get(self.orig_to_lang, self.orig_to_lang)
 
+            if str(source_lang).strip().lower() == 'auto':
+                raise RuntimeError(
+                    f"Lingarr requires a known source language; cannot translate {self.source_srt_file} "
+                    f"with source='auto'"
+                )
+
             lines_payload = []
             for i, line in enumerate(lines_list):
                 if not line.strip():
@@ -255,6 +273,10 @@ class LingarrTranslatorService:
                 raise TooManyRequests("Rate limit exceeded")
             elif response.status_code >= 500:
                 raise RequestError(f"Server error: {response.status_code}")
+            elif 400 <= response.status_code < 500:
+                logger.error(f'Lingarr API client error for {self.source_srt_file}: '
+                             f'{response.status_code} - {response.text}')
+                raise RuntimeError(f'Lingarr API error {response.status_code}: {response.text}')
             else:
                 logger.debug(f'Lingarr API error for {self.source_srt_file}: {response.status_code} - {response.text}')
                 return None
