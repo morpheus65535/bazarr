@@ -1,10 +1,11 @@
 # coding=utf-8
 
-from apprise import Apprise, AppriseAsset
+from apprise import Apprise, AppriseAsset, NotifyFormat
 import logging
 import re
 from urllib.parse import quote
 
+from .config import settings
 from .database import TableSettingsNotifier, TableEpisodes, TableShows, TableMovies, database, insert, delete, select
 
 
@@ -82,20 +83,9 @@ def send_notifications(sonarr_series_id, sonarr_episode_id, message):
     media_variables.update(_build_media_variables(series, 'series'))
     media_variables.update(_build_media_variables(episode, 'episode'))
 
-    asset = AppriseAsset(async_mode=False)
-
-    apobj = Apprise(asset=asset)
-
-    for provider in providers:
-        if provider.name in {"Form", "XML", "JSON"}:
-            apobj.add(_expand_notifier_url(provider.url, media_variables))
-        else:
-            apobj.add(provider.url)
-
-    apobj.notify(
-        title='Bazarr notification',
-        body=f"{series_title}{series_year} - S{episode.season:02d}E{episode.episode:02d} - {episode.title} : {message}",
-    )
+    _send(providers, media_variables,
+          f"{series_title}{series_year} - S{episode.season:02d}E{episode.episode:02d} - {episode.title}", message,
+          _series_links(series))
 
 
 def send_notifications_movie(radarr_id, message):
@@ -118,20 +108,67 @@ def send_notifications_movie(radarr_id, message):
 
     media_variables = _build_media_variables(movie, 'movie')
 
-    asset = AppriseAsset(async_mode=False)
+    _send(providers, media_variables, f"{movie_title}{movie_year}", message,
+          _movie_links(movie))
 
+
+def _movie_links(movie):
+    # Same links as Radarr's Telegram notification
+    links = []
+    if movie.tmdbId:
+        links.append(('TMDb', f'https://www.themoviedb.org/movie/{movie.tmdbId}'))
+    if movie.imdbId:
+        links.append(('IMDb', f'https://www.imdb.com/title/{movie.imdbId}'))
+        links.append(('Trakt', f'https://trakt.tv/movies/{movie.imdbId}'))
+    return links
+
+
+def _series_links(series):
+    # Same links as Sonarr's Telegram notification (TVMaze is not known to Bazarr)
+    links = []
+    if series.imdbId:
+        links.append(('IMDb', f'https://www.imdb.com/title/{series.imdbId}'))
+    if series.tvdbId:
+        links.append(('TVDb', f'http://www.thetvdb.com/?tab=series&id={series.tvdbId}'))
+        links.append(('Trakt', f'http://trakt.tv/search/tvdb/{series.tvdbId}?id_type=show'))
+    return links
+
+
+# Matches the message built in subtitles/processing.py (process_subtitle)
+_RESULT_RE = re.compile(r'^(?P<language>.+) subtitles (?P<action>upgraded|manually downloaded|downloaded) '
+                        r'from (?P<provider>.+) with a score of (?P<score>[\d.]+)%\.$')
+
+
+def _send(providers, media_variables, media_title, message, links):
+    asset = AppriseAsset(async_mode=False)
     apobj = Apprise(asset=asset)
+    enhanced = Apprise(asset=asset)
 
     for provider in providers:
         if provider.name in {"Form", "XML", "JSON"}:
+            # Machine-readable endpoints always get the legacy message
             apobj.add(_expand_notifier_url(provider.url, media_variables))
+        elif settings.general.enhanced_notifications:
+            enhanced.add(provider.url)
         else:
             apobj.add(provider.url)
 
-    apobj.notify(
-        title='Bazarr notification',
-        body=f"{movie_title}{movie_year} : {message}",
-    )
+    if len(apobj):
+        apobj.notify(title='Bazarr notification', body=f"{media_title} : {message}")
+
+    if len(enhanced):
+        # Radarr/Sonarr layout: title, media, details, one link per line. Plain text: Apprise applies the
+        # native formatting (bold title, escaping) of each service.
+        title = 'Bazarr - Notification'
+        lines = [media_title, message]
+        if message.startswith('There are no missing subtitles'):
+            title = 'Bazarr - No Missing Subtitles'
+        elif m := _RESULT_RE.match(message):
+            title = f"Bazarr - Subtitle {m['action'].title()}"
+            lines = [media_title, f"Language: {m['language']}", f"Provider: {m['provider']}",
+                     f"Score: {m['score']}%"]
+        lines += [f"{label}: {url}" for label, url in links]
+        enhanced.notify(title=title, body='\n'.join(lines), body_format=NotifyFormat.TEXT)
 
 
 def _build_media_variables(record, prefix):
