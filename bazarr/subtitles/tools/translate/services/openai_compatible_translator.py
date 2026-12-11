@@ -5,20 +5,25 @@ import logging
 import os
 import re
 import socket
+import time
 from ipaddress import ip_address, ip_network
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import pysubs2
 import requests
 from json_repair import loads as repair_loads
-from retry.api import retry
 
 from app.config import settings
 from app.jobs_queue import jobs_queue, JobCanceled
 from languages.get_languages import language_from_alpha2, language_from_alpha3
 from radarr.history import history_log_movie
 from sonarr.history import history_log
-from ..core.translator_utils import add_translator_info, create_process_result
+from ..core.translator_utils import (
+    add_translator_info,
+    create_process_result,
+    format_source_language_name,
+    get_description,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +116,60 @@ def _chat_completions_url(base_url):
     return urlunsplit(parsed_url._replace(path=endpoint_path))
 
 
+resolve_chat_completions_url = _chat_completions_url
+
+
+def _scrub_secret(value, api_key):
+    """Ensure API keys never leak into exception messages or logs."""
+    text = str(value or '')
+    token = (api_key or '').strip()
+    if token:
+        text = text.replace(f'Bearer {token}', 'Bearer ***').replace(token, '***')
+    return text
+
+
+def _extract_error_detail(response, api_key=''):
+    """Extract a concise, secret-safe error message from an OpenAI-compatible HTTP response."""
+    detail = ''
+    try:
+        payload = response.json()
+        if isinstance(payload, dict):
+            error_obj = payload.get('error')
+            if isinstance(error_obj, dict):
+                detail = str(error_obj.get('message') or error_obj)
+            elif error_obj:
+                detail = str(error_obj)
+            elif payload.get('message'):
+                detail = str(payload.get('message'))
+    except Exception:
+        detail = ''
+
+    if not detail:
+        detail = str(getattr(response, 'text', '') or '').strip()[:300]
+
+    return _scrub_secret(detail or f'HTTP {getattr(response, "status_code", "unknown")}', api_key)
+
+
+def _parse_retry_after(response, attempt):
+    """Determine wait duration in seconds for HTTP 429 responses."""
+    headers = getattr(response, 'headers', None) or {}
+    raw_retry_after = None
+    for header_key, header_val in headers.items():
+        if str(header_key).lower() == 'retry-after':
+            raw_retry_after = header_val
+            break
+
+    if raw_retry_after is not None:
+        try:
+            parsed = float(str(raw_retry_after).strip())
+            clamped = max(1.0, min(60.0, parsed))
+            return int(clamped) if clamped.is_integer() else clamped
+        except (TypeError, ValueError):
+            pass
+
+    return 2 ** attempt
+
+
 def _is_allowed_address(address: str) -> bool:
     """Return whether a resolved IP address may be used as a translator endpoint.
 
@@ -166,7 +225,7 @@ def _validate_redirect(response: requests.Response, **kwargs: object) -> request
 
 
 def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_lang, retry_instruction=None,
-                         capabilities=None):
+                         capabilities=None, description=None):
     base_url = base_url.strip()
     model = model.strip()
     if not base_url or not model:
@@ -180,13 +239,23 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
     cue_count = len(cues)
     cue_label = 'cue' if cue_count == 1 else 'cues'
     expected_ids = set(range(1, cue_count + 1))
+
+    raw_from = str(from_lang or '').strip().lower()
+    if not raw_from or raw_from == 'auto':
+        source_clause = f'Auto-detect the source language of each subtitle cue and translate it to {target}'
+    else:
+        source_name = language_from_alpha2(raw_from) or format_source_language_name(from_lang)
+        source_clause = f'Translate each subtitle cue from {source_name} to {target}'
+
     system_prompt = (
-        f'Translate each subtitle cue from {language_from_alpha2(from_lang)} to {target} independently. '
+        f'{source_clause} independently. '
         f'The input contains exactly {cue_count} {cue_label}, each with a numeric ID. Return only a JSON array '
         'of objects with exactly these fields: "id" (the unchanged input ID) and "text" (the translation). '
         'Return every input ID exactly once; do not combine, split, omit, duplicate, or reorder cues. '
         'Preserve meaning, names, and line breaks within each cue. Return no commentary.'
     )
+    if description:
+        system_prompt += f'\nMedia context: {description}'
     if retry_instruction:
         system_prompt += f' {retry_instruction}'
     cue_payload = [{'id': index, 'text': cue} for index, cue in enumerate(cues, start=1)]
@@ -315,25 +384,61 @@ class OpenAICompatibleTranslatorService:
     def _setting(name, default):
         return getattr(settings.translator, name, default)
 
-    @retry(exceptions=(requests.exceptions.RequestException,), tries=3, delay=1, backoff=2, jitter=(0, 1))
     def _request_with_retry(self, cues: list[str], retry_instruction: str | None = None) -> list[str]:
-        """Send one translation request, retrying only transient network failures.
+        """Send one translation request, failing fast on 4xx (except 429) and retrying 429/5xx/network."""
+        max_attempts = 3
+        api_key = self._setting('openai_api_key', '')
+        description = get_description(self.media_type, self.radarr_id, self.sonarr_series_id)
 
-        :param cues: Subtitle texts to translate, in order.
-        :param retry_instruction: Optional correction appended to the system prompt.
-        :return: Translated texts in the same order as ``cues``.
-        """
-        return _request_translation(
-            cues=cues,
-            base_url=self._setting('openai_base_url', ''),
-            model=self._setting('openai_model', ''),
-            api_key=self._setting('openai_api_key', ''),
-            timeout=self._setting('openai_timeout', 180),
-            from_lang=self.from_lang,
-            to_lang=self.to_lang,
-            retry_instruction=retry_instruction,
-            capabilities=self._endpoint_capabilities,
-        )
+        for attempt in range(max_attempts):
+            try:
+                return _request_translation(
+                    cues=cues,
+                    base_url=self._setting('openai_base_url', ''),
+                    model=self._setting('openai_model', ''),
+                    api_key=api_key,
+                    timeout=self._setting('openai_timeout', 180),
+                    from_lang=self.from_lang,
+                    to_lang=self.to_lang,
+                    retry_instruction=retry_instruction,
+                    capabilities=self._endpoint_capabilities,
+                    description=description,
+                )
+            except requests.exceptions.HTTPError as error:
+                response = error.response
+                status_code = response.status_code if response is not None else None
+                detail = (
+                    _extract_error_detail(response, api_key=api_key)
+                    if response is not None
+                    else _scrub_secret(error, api_key)
+                )
+                if status_code == 429:
+                    if attempt + 1 < max_attempts:
+                        delay = _parse_retry_after(response, attempt)
+                        logger.warning('BAZARR OpenAI-compatible rate limit (HTTP 429); retrying in %ss', delay)
+                        time.sleep(delay)
+                        continue
+                    raise RuntimeError(f'OpenAI-compatible API rate limit exceeded: {detail}') from None
+                if status_code is not None and 400 <= status_code < 500:
+                    raise RuntimeError(f'OpenAI-compatible API error ({status_code}): {detail}') from None
+                if attempt + 1 < max_attempts:
+                    delay = 2 ** attempt
+                    logger.warning('BAZARR OpenAI-compatible HTTP %s; retrying in %ss', status_code, delay)
+                    time.sleep(delay)
+                    continue
+                raise RuntimeError(f'OpenAI-compatible API server error ({status_code}): {detail}') from None
+            except requests.exceptions.RequestException as error:
+                safe_detail = _scrub_secret(error, api_key)
+                if attempt + 1 < max_attempts:
+                    delay = 2 ** attempt
+                    logger.warning(
+                        'BAZARR OpenAI-compatible request failed (%s); retrying in %ss',
+                        safe_detail,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise RuntimeError(f'OpenAI-compatible API request failed: {safe_detail}') from None
 
     def _translate_batch(self, cues: list[str]) -> list[str]:
         """Translate a batch, requesting a correction and then splitting it if the response is invalid.
@@ -366,11 +471,15 @@ class OpenAICompatibleTranslatorService:
         return self._translate_batch(cues[:midpoint]) + self._translate_batch(cues[midpoint:])
 
     def translate(self, job_id=None):
+        api_key = self._setting('openai_api_key', '')
         try:
             subs = pysubs2.load(self.source_srt_file, encoding='utf-8')
             cues = [line.text for line in subs]
             batch_size = max(1, int(self._setting('openai_batch_size', 12)))
-            lines = [i for i, cue in enumerate(cues) if cue.strip()]
+            lines = [
+                i for i, event in enumerate(subs)
+                if not event.is_comment and not event.is_drawing and (event.plaintext or '').strip()
+            ]
             jobs_queue.update_job_progress(job_id=job_id, progress_max=len(lines) or 1,
                                            progress_message=self.source_srt_file)
             for start in range(0, len(lines), batch_size):
@@ -382,13 +491,16 @@ class OpenAICompatibleTranslatorService:
                 jobs_queue.update_job_progress(job_id=job_id, progress_value=start + len(indices))
             os.makedirs(os.path.dirname(self.dest_srt_file) or '.', exist_ok=True)
             subs.save(self.dest_srt_file)
-            add_translator_info(self.dest_srt_file,
-                                f'# Subtitles translated with '
-                                f'{self._setting("openai_model", "OpenAI-compatible model")} # ')
-            message = (f'{language_from_alpha2(self.from_lang)} subtitles translated to '
+            if self._setting('translator_info', False):
+                add_translator_info(
+                    self.dest_srt_file,
+                    f'# Subtitles translated with '
+                    f'{self._setting("openai_model", "OpenAI-compatible model")} # ',
+                )
+            message = (f'{format_source_language_name(self.from_lang)} subtitles translated to '
                        f'{language_from_alpha3(self.to_lang)} using OpenAI-compatible translator.')
             result = create_process_result(message, self.video_path, self.orig_to_lang, self.forced, self.hi,
-                                           self.dest_srt_file, self.media_type)
+                                           self.dest_srt_file, self.media_type, provider='openai_compatible')
             if self.media_type == 'episode':
                 history_log(action=6, sonarr_series_id=self.sonarr_series_id,
                             sonarr_episode_id=self.sonarr_episode_id, result=result)
@@ -401,8 +513,9 @@ class OpenAICompatibleTranslatorService:
             jobs_queue.update_job_progress(job_id=job_id, progress_message='OpenAI-compatible translation canceled')
             raise
         except Exception as e:
+            safe_error = _scrub_secret(e, api_key)
             logger.error(f'BAZARR encountered an error during OpenAI-compatible translation for '
-                         f'{self.source_srt_file}: {str(e)}')
+                         f'{self.source_srt_file}: {safe_error}')
             jobs_queue.update_job_progress(job_id=job_id,
-                                           progress_message=f'OpenAI-compatible translation failed: {str(e)}')
-            raise
+                                           progress_message=f'OpenAI-compatible translation failed: {safe_error}')
+            raise RuntimeError(safe_error) from None

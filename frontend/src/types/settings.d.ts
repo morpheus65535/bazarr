@@ -212,8 +212,12 @@ declare namespace Settings {
     openai_timeout: number;
     translate_fallback_enabled: boolean;
     translate_fallback_source_language: string;
+    libretranslate_url: string;
+    libretranslate_api_key: string;
+    libretranslate_batch_size: number;
     translator_info: boolean;
     translator_type: string;
+    fallback_translators: string[];
   }
 
   interface Plex {
