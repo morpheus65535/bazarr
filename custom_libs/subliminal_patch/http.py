@@ -1,5 +1,6 @@
 # coding=utf-8
 from __future__ import absolute_import
+import hashlib
 import json
 import math
 import time
@@ -189,6 +190,50 @@ class CFSession(CloudScraper):
 
         return resp
 
+    def _solve_anubis(self, resp):
+        """Solve an Anubis proof-of-work page (https://github.com/TecharoHQ/anubis) found in `resp`.
+
+        Only the "fast" and "slow" SHA-256 challenges with a small difficulty are handled.
+        The auth cookie is stored in the session. Returns True if the challenge was passed.
+        """
+        if 'text/html' not in resp.headers.get('Content-Type', ''):
+            return False
+
+        found = re.search(rb'<script id="anubis_challenge"[^>]*>(.*?)</script>', resp.content[:40000], re.S)
+        if not found:
+            return False
+
+        try:
+            data = json.loads(found.group(1))
+            challenge = data['challenge']
+            algorithm = challenge.get('method') or data.get('rules', {}).get('algorithm')
+            difficulty = int(challenge.get('difficulty') or data.get('rules', {}).get('difficulty') or 0)
+        except (ValueError, KeyError, TypeError):
+            return False
+
+        parsed_url = urlparse(resp.url)
+        if algorithm not in ('fast', 'slow') or not 0 < difficulty <= 6:
+            logger.warning("anubis: %s uses an unsupported challenge (%s, difficulty %s)", parsed_url.netloc,
+                           algorithm, difficulty)
+            return False
+
+        started = time.time()
+        prefix = '0' * difficulty
+        nonce = 0
+        while True:
+            digest = hashlib.sha256((challenge['randomData'] + str(nonce)).encode()).hexdigest()
+            if digest.startswith(prefix):
+                break
+            nonce += 1
+
+        self._request('GET', '{}://{}/.within.website/x/cmd/anubis/api/pass-challenge'.format(
+            parsed_url.scheme, parsed_url.netloc),
+            params={'id': challenge['id'], 'response': digest, 'nonce': nonce, 'redir': '/',
+                    'elapsedTime': max(int((time.time() - started) * 1000), 1)},
+            allow_redirects=False, timeout=20, headers={'Referer': resp.url})
+        logger.debug("anubis: solved the challenge of %s", parsed_url.netloc)
+        return True
+
     def request(self, method, url, *args, **kwargs):
         parsed_url = urlparse(url)
         domain = parsed_url.netloc
@@ -206,6 +251,8 @@ class CFSession(CloudScraper):
                 self.headers = hdrs
 
         ret = self._request(method, url, *args, **kwargs)
+        if self._solve_anubis(ret):
+            ret = self._request(method, url, *args, **kwargs)
 
         try:
             cf_data = self.get_cf_live_tokens(domain)
