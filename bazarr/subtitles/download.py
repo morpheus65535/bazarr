@@ -381,11 +381,19 @@ def _remove_superseded_subtitle(previous_path: str, saved_subtitles: list, forma
     case differences on case-insensitive filesystems, symlinks and hardlinks). Otherwise the
     normalized absolute paths are compared.
 
+    A file tagged ``.forced`` is never deleted by a replacement that is not forced. Otherwise the upgrade
+    job would swap a forced subtitle for a normal one and the missing-subtitles search would download the
+    forced one again, in a loop.
+
     :param previous_path: path of the subtitle being replaced.
     :param saved_subtitles: subtitles returned by ``save_subtitles``.
     :param formats: formats requested from ``save_subtitles``.
     :return: None
     """
+    previous_is_forced = os.path.splitext(os.path.splitext(previous_path)[0])[1] == '.forced'
+    if previous_is_forced and not any(getattr(subtitle.language, 'forced', False) for subtitle in saved_subtitles):
+        return
+
     for subtitle in saved_subtitles:
         stem = os.path.splitext(subtitle.storage_path)[0]
         for fmt in formats:
