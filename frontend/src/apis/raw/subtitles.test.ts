@@ -62,4 +62,32 @@ describe("SubtitlesApi", () => {
       expect(capturedBody.current!.get("path")).toBe("/subtitles/sub.srt");
     });
   });
+
+  describe("autoTranslate", () => {
+    it("posts snake_case payload to /api/subtitles/auto-translate", async () => {
+      const capturedBody = { current: null as FormData | null };
+
+      server.use(
+        http.post("/api/subtitles/auto-translate", async ({ request }) => {
+          capturedBody.current = await request.formData();
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+
+      await api.subtitles.autoTranslate({
+        type: "episode",
+        id: 42,
+        sourceLanguage: "en",
+        targetLanguage: "es",
+        originalFormat: "True",
+      });
+
+      expect(capturedBody.current).not.toBeNull();
+      expect(capturedBody.current!.get("type")).toBe("episode");
+      expect(capturedBody.current!.get("id")).toBe("42");
+      expect(capturedBody.current!.get("source_language")).toBe("en");
+      expect(capturedBody.current!.get("target_language")).toBe("es");
+      expect(capturedBody.current!.get("original_format")).toBe("True");
+    });
+  });
 });

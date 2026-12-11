@@ -8,6 +8,7 @@ from app.database import TableMovies, database, select
 from radarr.sync.movies import update_one_movie
 from subtitles.mass_download import movies_download_subtitles
 from subtitles.indexer.movies import store_subtitles_movie
+from subtitles.tools.translate.auto_translate import trigger_auto_translate_on_import
 from utilities.path_mappings import path_mappings
 
 from ..utils import authenticate
@@ -104,6 +105,7 @@ class WebHooksRadarr(Resource):
             return message, 200
 
         store_subtitles_movie(movie.radarrId)
+        trigger_auto_translate_on_import('movie', movie.radarrId)
         movies_download_subtitles(
             no=movie.radarrId,
             fallback_allowed=settings.general.use_whisper_fallback

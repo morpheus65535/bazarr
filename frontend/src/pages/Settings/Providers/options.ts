@@ -17,6 +17,10 @@ export const translatorOption: SelectorOption<string>[] = [
     label: "OpenAI-compatible API",
     value: "openai_compatible",
   },
+  {
+    label: "LibreTranslate",
+    value: "libretranslate",
+  },
 ];
 
 export const antiCaptchaOption: SelectorOption<string>[] = [
@@ -31,5 +35,37 @@ export const antiCaptchaOption: SelectorOption<string>[] = [
   {
     label: "CaptchaAI",
     value: "captchaai",
+  },
+];
+
+export const normalizeTranslatorKey = (value?: string | null): string => {
+  const trimmed = (value ?? "").trim().toLowerCase();
+  if (!trimmed) {
+    return "";
+  }
+  if (trimmed === "google") {
+    return "google_translate";
+  }
+  if (
+    trimmed === "openai" ||
+    trimmed === "deepseek" ||
+    trimmed === "opencode"
+  ) {
+    return "openai_compatible";
+  }
+  if (trimmed === "libre_translate") {
+    return "libretranslate";
+  }
+  return trimmed;
+};
+
+export const postTranslationModeOptions: SelectorOption<string>[] = [
+  {
+    label: "Reuse Global Custom Post-Processing Command",
+    value: "global",
+  },
+  {
+    label: "Use Custom Post-Translation Command",
+    value: "custom",
   },
 ];

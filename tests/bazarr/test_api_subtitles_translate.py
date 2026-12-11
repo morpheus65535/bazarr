@@ -93,7 +93,7 @@ def test_combined_job_self_enqueues_without_job_id(mocker):
 
     # A single job is enqueued and neither step runs synchronously.
     enqueue.assert_called_once()
-    assert "ENG" in enqueue.call_args[0][0] and "FRA" in enqueue.call_args[0][0]
+    assert "Foo" in enqueue.call_args[0][0] and "eng->fra" in enqueue.call_args[0][0]
     extract.assert_not_called()
     translate.assert_not_called()
 

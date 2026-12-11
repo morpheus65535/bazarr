@@ -124,7 +124,132 @@ def convert_language_codes(to_lang, forced=False, hi=False):
     return lang_obj, orig_to_lang
 
 
-def create_process_result(message, video_path, orig_to_lang, forced, hi, dest_srt_file, media_type):
+def format_source_language_name(from_lang):
+    """Return display name for source language, handling 'auto' cleanly."""
+    if not from_lang:
+        return 'Unknown'
+    if str(from_lang).strip().lower() == 'auto':
+        return 'Auto-detected'
+    return language_from_alpha2(from_lang) or str(from_lang)
+
+
+def format_provider_display_name(provider):
+    """Return human-readable translator provider label for Jobs Queue."""
+    normalized = str(provider or '').strip().lower()
+    mapping = {
+        'google_translate': 'Google Translate',
+        'google': 'Google Translate',
+        'lingarr': 'Lingarr',
+        'gemini': 'Gemini',
+        'openai_compatible': 'OpenAI Compatible',
+        'openai': 'OpenAI Compatible',
+        'deepseek': 'OpenAI Compatible',
+        'opencode': 'OpenAI Compatible',
+        'libretranslate': 'LibreTranslate',
+        'libre_translate': 'LibreTranslate',
+    }
+    if normalized in mapping:
+        return mapping[normalized]
+    return normalized.replace('_', ' ').title() if normalized else 'Google Translate'
+
+
+def _extract_metadata_field(metadata, *field_names):
+    if metadata is None:
+        return None
+    for name in field_names:
+        if isinstance(metadata, dict):
+            value = metadata.get(name)
+        else:
+            value = getattr(metadata, name, None)
+        if value is not None and value != '':
+            return value
+    return None
+
+
+def format_translation_job_name(
+    media_type,
+    from_lang,
+    to_lang,
+    provider=None,
+    metadata=None,
+    sonarr_series_id=None,
+    sonarr_episode_id=None,
+    radarr_id=None,
+    video_path=None,
+):
+    """Format a user-friendly Jobs Queue label for episode or movie translation jobs."""
+    normalized_type = str(media_type or '').strip().lower()
+    is_episode = normalized_type == 'episode'
+
+    name = None
+    season = None
+    episode = None
+
+    if is_episode:
+        name = _extract_metadata_field(metadata, 'seriesTitle', 'series_title')
+        season = _extract_metadata_field(metadata, 'season')
+        episode = _extract_metadata_field(metadata, 'episode')
+
+        if not name or season is None or episode is None:
+            try:
+                if sonarr_episode_id is not None:
+                    row = database.execute(
+                        select(
+                            TableShows.title.label('seriesTitle'),
+                            TableEpisodes.season,
+                            TableEpisodes.episode,
+                        )
+                        .join(TableShows, TableShows.sonarrSeriesId == TableEpisodes.sonarrSeriesId)
+                        .where(TableEpisodes.sonarrEpisodeId == sonarr_episode_id)
+                    ).first()
+                    if row is not None:
+                        if not name:
+                            name = getattr(row, 'seriesTitle', None)
+                        if season is None:
+                            season = getattr(row, 'season', None)
+                        if episode is None:
+                            episode = getattr(row, 'episode', None)
+                if not name and sonarr_series_id is not None:
+                    series_row = database.execute(
+                        select(TableShows.title).where(TableShows.sonarrSeriesId == sonarr_series_id)
+                    ).first()
+                    if series_row is not None:
+                        name = getattr(series_row, 'title', None)
+            except Exception:
+                logger.debug('Unable to resolve episode job title from DB', exc_info=True)
+    else:
+        name = _extract_metadata_field(metadata, 'title')
+        if not name and radarr_id is not None:
+            try:
+                movie_row = database.execute(
+                    select(TableMovies.title).where(TableMovies.radarrId == radarr_id)
+                ).first()
+                if movie_row is not None:
+                    name = getattr(movie_row, 'title', None)
+            except Exception:
+                logger.debug('Unable to resolve movie job title from DB', exc_info=True)
+
+    if not name:
+        if video_path:
+            name = os.path.splitext(os.path.basename(video_path))[0]
+        else:
+            fallback_id = sonarr_episode_id if is_episode else radarr_id
+            name = f"{normalized_type or 'media'} {fallback_id}".strip() if fallback_id is not None else (
+                normalized_type or 'media'
+            )
+
+    src = str(from_lang or 'auto').strip().lower()
+    dst = str(to_lang or '').strip().lower()
+    provider_label = format_provider_display_name(
+        provider or getattr(settings.translator, 'translator_type', None) or 'google_translate'
+    )
+
+    if is_episode and season is not None and episode is not None:
+        return f'{name} {season}:{episode} {src}->{dst} ({provider_label})'
+    return f'{name} {src}->{dst} ({provider_label})'
+
+
+def create_process_result(message, video_path, orig_to_lang, forced, hi, dest_srt_file, media_type, provider=None):
     """Create a ProcessSubtitlesResult object with common parameters."""
     if media_type == 'episode':
         prr = path_mappings.path_replace_reverse
@@ -137,7 +262,7 @@ def create_process_result(message, video_path, orig_to_lang, forced, hi, dest_sr
         message=message,
         reversed_path=prr(video_path),
         downloaded_language_code2=orig_to_lang,
-        downloaded_provider=None,
+        downloaded_provider=provider,
         score=score,
         forced=forced,
         subtitle_id=None,

@@ -15,9 +15,15 @@ def _service():
 
 
 def _settings(mocker):
-    for name, value in {'openai_base_url': 'http://127.0.0.1/v1', 'openai_model': 'local-model',
-                        'openai_api_key': '', 'openai_timeout': 30}.items():
-        mocker.patch.object(openai_compatible_translator.settings.translator, name, value, create=True)
+    mocker.patch.dict(
+        openai_compatible_translator.settings.translator,
+        {
+            'openai_base_url': 'http://127.0.0.1/v1',
+            'openai_model': 'local-model',
+            'openai_api_key': '',
+            'openai_timeout': 30,
+        },
+    )
 
 
 def _response(mocker, content, finish_reason='stop'):
@@ -454,3 +460,286 @@ def test_escape_interior_quotes_leaves_valid_json_unchanged(content):
     """Valid JSON has every interior quote escaped already, so the pre-pass must not change it."""
     assert openai_compatible_translator._escape_interior_quotes(content) == content
     assert json.loads(content) == json.loads(openai_compatible_translator._escape_interior_quotes(content))
+
+
+def test_openai_config_defaults_and_factory_registration(tmp_path):
+    from app.config import settings
+    from subtitles.tools.translate.core import translator_utils
+    from subtitles.tools.translate.services.openai_compatible_translator import OpenAICompatibleTranslatorService
+    from subtitles.tools.translate.services.translator_factory import TranslatorFactory
+
+    assert settings.translator.openai_base_url == ''
+    assert settings.translator.openai_api_key == ''
+    assert settings.translator.openai_model == ''
+    assert settings.translator.openai_batch_size == 12
+    assert settings.translator.openai_timeout == 180
+
+    assert 'openai_compatible' in TranslatorFactory.SUPPORTED_TRANSLATORS
+    assert TranslatorFactory.normalize_translator_type('openai') == 'openai_compatible'
+    assert TranslatorFactory.normalize_translator_type('deepseek') == 'openai_compatible'
+    assert TranslatorFactory.normalize_translator_type('opencode') == 'openai_compatible'
+
+    service = TranslatorFactory.create_translator(
+        'openai_compatible',
+        source_srt_file=str(tmp_path / 'src.ass'),
+        dest_srt_file=str(tmp_path / 'dst.ass'),
+        to_lang='spa',
+        media_type='episode',
+        sonarr_series_id=1,
+        sonarr_episode_id=2,
+        radarr_id=None,
+        forced=False,
+        hi=False,
+        video_path=str(tmp_path / 'ep.mkv'),
+        from_lang='auto',
+        orig_to_lang='es',
+    )
+    assert isinstance(service, OpenAICompatibleTranslatorService)
+    assert translator_utils.format_provider_display_name('openai_compatible') == 'OpenAI Compatible'
+    assert translator_utils.get_translation_extension('/m/Ep.fr.ass', True, 'openai_compatible') == '.ass'
+
+
+def test_translate_auto_detect_ass_preservation_4xx_fail_fast_and_429_retry(monkeypatch, tmp_path, caplog):
+    import logging
+    import os
+    from types import SimpleNamespace
+    import pysubs2
+    from app.config import settings
+    from subtitles.tools.translate.services import openai_compatible_translator as svc_mod
+
+    video = tmp_path / 'Nia.Liston.S01E10.mkv'
+    video.write_bytes(b'v')
+    source_ass = tmp_path / 'Nia.Liston.S01E10.fr.ass'
+    subs_in = pysubs2.SSAFile()
+    subs_in.styles['CustomSign'] = pysubs2.SSAStyle(fontname='Arial', fontsize=28)
+    subs_in.append(pysubs2.SSAEvent(start=1000, end=2000, style='CustomSign', text='Bonjour'))
+    subs_in.append(pysubs2.SSAEvent(start=2100, end=2400, style='CustomSign', text='', type='Comment'))
+    subs_in.append(pysubs2.SSAEvent(start=2500, end=3000, style='CustomSign', text='{\\p1}m 0 0 l 10 0{\\p0}'))
+    subs_in.save(str(source_ass), encoding='utf-8')
+    dest_ass = tmp_path / 'Nia.Liston.S01E10.es.ass'
+
+    secret_key = 'sk-secret-zen-999'
+    monkeypatch.setitem(settings.translator, 'openai_base_url', 'https://opencode.ai/inference/openai/v1/')
+    monkeypatch.setitem(settings.translator, 'openai_api_key', secret_key)
+    monkeypatch.setitem(settings.translator, 'openai_model', 'deepseek-v4.1-flash-free')
+    monkeypatch.setitem(settings.translator, 'openai_batch_size', 12)
+    monkeypatch.setitem(settings.translator, 'openai_timeout', 60)
+    monkeypatch.setitem(settings.translator, 'translator_info', False)
+
+    monkeypatch.setattr(svc_mod, '_validate_endpoint_url', lambda url: None)
+    monkeypatch.setattr(svc_mod, 'get_description', lambda *_a: 'Light novel fantasy')
+    recorded_history = []
+    monkeypatch.setattr(svc_mod, 'history_log', lambda **kw: recorded_history.append(kw))
+    monkeypatch.setattr(svc_mod.jobs_queue, 'update_job_progress', lambda **kw: None)
+
+    captured_payloads = []
+    sleeps = []
+    monkeypatch.setattr(svc_mod.time, 'sleep', lambda sec: sleeps.append(sec))
+
+    # 1) Auto-detect prompt + ASS style/comment/drawing preservation + history attribution
+    def _post_auto(url, json=None, headers=None, timeout=None, **kwargs):
+        captured_payloads.append({'url': url, 'json': json, 'headers': headers})
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {'choices': [{'finish_reason': 'stop', 'message': {'content': '[{"id": 1, "text": "Hola"}]'}}]},
+            raise_for_status=lambda: None,
+            text='ok',
+        )
+
+    monkeypatch.setattr(svc_mod.requests, 'post', _post_auto)
+    svc = svc_mod.OpenAICompatibleTranslatorService(
+        source_srt_file=str(source_ass),
+        dest_srt_file=str(dest_ass),
+        to_lang='spa',
+        media_type='episode',
+        sonarr_series_id=10,
+        sonarr_episode_id=20,
+        radarr_id=None,
+        forced=False,
+        hi=False,
+        video_path=str(video),
+        from_lang='auto',
+        orig_to_lang='es',
+    )
+    out = svc.translate(job_id=10)
+    assert out == str(dest_ass)
+    assert os.path.isfile(dest_ass)
+    saved = pysubs2.load(str(dest_ass), encoding='utf-8')
+    assert 'CustomSign' in saved.styles
+    assert saved[0].text == 'Hola'
+    assert saved[1].is_comment
+    assert saved[2].is_drawing
+    assert 'auto-detect' in captured_payloads[0]['json']['messages'][0]['content'].lower()
+    assert len(recorded_history) == 1
+    assert recorded_history[0]['result'].provider == 'openai_compatible'
+    assert 'Auto-detected' in recorded_history[0]['result'].message
+
+    # 2) 401 fail-fast without secret leaks
+    dest_srt = tmp_path / 'Nia.Liston.S01E10.es.srt'
+    calls = []
+    caplog.clear()
+    caplog.set_level(logging.DEBUG)
+
+    def _post_401(*a, **kw):
+        calls.append(1)
+        resp = SimpleNamespace(
+            status_code=401,
+            headers={},
+            text=f'Invalid key {secret_key}',
+            json=lambda: {'error': {'message': f'Denied {secret_key}'}},
+        )
+        raise svc_mod.requests.exceptions.HTTPError(response=resp)
+
+    monkeypatch.setattr(svc_mod.requests, 'post', _post_401)
+    svc_401 = svc_mod.OpenAICompatibleTranslatorService(
+        source_srt_file=str(source_ass),
+        dest_srt_file=str(dest_srt),
+        to_lang='spa',
+        media_type='episode',
+        sonarr_series_id=10,
+        sonarr_episode_id=20,
+        radarr_id=None,
+        forced=False,
+        hi=False,
+        video_path=str(video),
+        from_lang='fr',
+        orig_to_lang='es',
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        svc_401.translate(job_id=11)
+    assert len(calls) == 1
+    assert sleeps == []
+    assert secret_key not in str(exc_info.value)
+    assert not dest_srt.exists()
+    for rec in caplog.records:
+        assert secret_key not in rec.getMessage()
+
+    # 3) 429 Retry-After retry succeeds cleanly
+    attempts = {'n': 0}
+
+    def _post_429(*a, **kw):
+        attempts['n'] += 1
+        if attempts['n'] == 1:
+            resp = SimpleNamespace(
+                status_code=429,
+                headers={'Retry-After': '2'},
+                text='Rate limit',
+                json=lambda: {'error': {'message': 'Rate limit'}},
+            )
+            raise svc_mod.requests.exceptions.HTTPError(response=resp)
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {'choices': [{'finish_reason': 'stop', 'message': {'content': '[{"id": 1, "text": "Hola"}]'}}]},
+            raise_for_status=lambda: None,
+            text='ok',
+        )
+
+    monkeypatch.setattr(svc_mod.requests, 'post', _post_429)
+    svc_401.translate(job_id=12)
+    assert attempts['n'] == 2
+    assert sleeps == [2]
+    assert dest_srt.exists()
+
+
+def test_fallback_chain_lingarr_google_to_openai_compatible_with_live_jobs_queue(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+    from app.config import settings
+    from subtitles.tools.translate import main as translate_main
+    from subtitles.tools.translate.services import (
+        google_translator,
+        lingarr_translator,
+        openai_compatible_translator as svc_mod,
+    )
+
+    monkeypatch.setitem(sys.modules, 'init', SimpleNamespace(startTime=0))
+    from api.subtitles import subtitles as subtitles_api
+
+    video_path = tmp_path / 'Nia.Liston.S01E10.mkv'
+    video_path.write_bytes(b'video')
+    source_srt = tmp_path / 'Nia.Liston.S01E10.fr.srt'
+    source_srt.write_text('1\n00:00:01,000 --> 00:00:02,000\nBonjour\n', encoding='utf-8')
+
+    monkeypatch.setitem(settings.general, 'subfolder', 'current')
+    monkeypatch.setitem(settings.translator, 'translator_type', 'lingarr')
+    monkeypatch.setitem(settings.translator, 'fallback_translators', ['google_translate', 'openai_compatible'])
+    monkeypatch.setitem(settings.translator, 'lingarr_url', 'http://lingarr:9876')
+    monkeypatch.setitem(settings.translator, 'lingarr_token', '')
+    monkeypatch.setitem(settings.translator, 'openai_base_url', 'https://opencode.ai/inference/openai/v1')
+    monkeypatch.setitem(settings.translator, 'openai_api_key', 'zen-secret')
+    monkeypatch.setitem(settings.translator, 'openai_model', 'deepseek-v4.1-flash-free')
+    monkeypatch.setitem(settings.translator, 'openai_batch_size', 12)
+    monkeypatch.setitem(settings.translator, 'translator_info', False)
+    monkeypatch.setitem(settings.translator, 'default_score', 50)
+
+    monkeypatch.setattr(svc_mod, '_validate_endpoint_url', lambda url: None)
+    monkeypatch.setattr(lingarr_translator, 'get_title', lambda **_kw: 'Nia Liston - The Merciless Maiden')
+    monkeypatch.setattr(
+        google_translator.GoogleTranslatorService,
+        '_translate_text',
+        lambda self, text, job_id=None: (_ for _ in ()).throw(google_translator.RequestError('302 google sorry')),
+    )
+
+    def _dispatch_post(url, *a, **kw):
+        if 'lingarr' in str(url):
+            return SimpleNamespace(status_code=400, text='fr not supported')
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {'choices': [{'finish_reason': 'stop', 'message': {'content': '[{"id": 1, "text": "Hola"}]'}}]},
+            raise_for_status=lambda: None,
+            text='ok',
+        )
+
+    monkeypatch.setattr(svc_mod.requests, 'post', _dispatch_post)
+
+    recorded_history = []
+    hook_calls = []
+    postprocess_calls = []
+    job_names = []
+    monkeypatch.setattr(svc_mod, 'history_log', lambda **kw: recorded_history.append(kw))
+    monkeypatch.setattr(translate_main, 'run_post_translation_hook', lambda **kw: hook_calls.append(kw))
+    monkeypatch.setattr(subtitles_api, 'postprocess_subtitles', lambda *a: postprocess_calls.append(a))
+    monkeypatch.setattr(translate_main.jobs_queue, 'update_job_name', lambda **kw: job_names.append(kw))
+    monkeypatch.setattr(translate_main.jobs_queue, 'update_job_progress', lambda **kw: None)
+    monkeypatch.setattr(lingarr_translator.jobs_queue, 'update_job_progress', lambda **kw: None)
+    monkeypatch.setattr(google_translator.jobs_queue, 'update_job_progress', lambda **kw: None)
+    monkeypatch.setattr(svc_mod.jobs_queue, 'update_job_progress', lambda **kw: None)
+
+    metadata = SimpleNamespace(
+        seriesTitle='Nia Liston - The Merciless Maiden',
+        season=1,
+        episode=10,
+        sonarrSeriesId=10,
+        path=str(video_path),
+    )
+
+    dest = translate_main.translate_subtitles_file(
+        video_path=str(video_path),
+        source_srt_file=str(source_srt),
+        from_lang='fr',
+        to_lang='es',
+        forced=False,
+        hi=False,
+        media_type='episode',
+        sonarr_series_id=10,
+        sonarr_episode_id=20,
+        radarr_id=None,
+        metadata=metadata,
+        original_format=False,
+        job_id=505,
+    )
+
+    expected_dest = str(tmp_path / 'Nia.Liston.S01E10.Translated.es.srt')
+    assert dest == expected_dest
+    assert 'Hola' in (tmp_path / 'Nia.Liston.S01E10.Translated.es.srt').read_text(encoding='utf-8')
+    assert [item['new_job_name'] for item in job_names] == [
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (Lingarr)',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (Google Translate)',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (OpenAI Compatible)',
+        'Nia Liston - The Merciless Maiden 1:10 fr->es (OpenAI Compatible)',
+    ]
+    assert len(recorded_history) == 1
+    assert recorded_history[0]['result'].provider == 'openai_compatible'
+    assert len(hook_calls) == 1
+    assert hook_calls[0]['translator_type'] == 'openai_compatible'
+    assert len(postprocess_calls) == 1
