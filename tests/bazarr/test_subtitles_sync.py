@@ -14,11 +14,11 @@ class FakeSubSyncer:
 def test_sync_subtitles_reads_default_settings_at_runtime(monkeypatch):
     monkeypatch.setattr(sync_module, "_create_subsyncer", FakeSubSyncer)
     monkeypatch.setattr(sync_module.jobs_queue, "update_job_name", lambda **kwargs: None)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync", True)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_threshold", False)
-    monkeypatch.setattr(sync_module.settings.subsync, "max_offset_seconds", 300)
-    monkeypatch.setattr(sync_module.settings.subsync, "no_fix_framerate", False)
-    monkeypatch.setattr(sync_module.settings.subsync, "gss", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync", True)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync_threshold", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "max_offset_seconds", 300)
+    monkeypatch.setitem(sync_module.settings.subsync, "no_fix_framerate", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "gss", False)
     FakeSubSyncer.calls = []
 
     result = sync_module.sync_subtitles(
@@ -42,11 +42,11 @@ def test_sync_subtitles_reads_default_settings_at_runtime(monkeypatch):
 def test_sync_subtitles_preserves_explicit_sync_options(monkeypatch):
     monkeypatch.setattr(sync_module, "_create_subsyncer", FakeSubSyncer)
     monkeypatch.setattr(sync_module.jobs_queue, "update_job_name", lambda **kwargs: None)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync", True)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_threshold", False)
-    monkeypatch.setattr(sync_module.settings.subsync, "max_offset_seconds", 600)
-    monkeypatch.setattr(sync_module.settings.subsync, "no_fix_framerate", True)
-    monkeypatch.setattr(sync_module.settings.subsync, "gss", True)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync", True)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync_threshold", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "max_offset_seconds", 600)
+    monkeypatch.setitem(sync_module.settings.subsync, "no_fix_framerate", True)
+    monkeypatch.setitem(sync_module.settings.subsync, "gss", True)
     FakeSubSyncer.calls = []
 
     result = sync_module.sync_subtitles(
@@ -92,10 +92,10 @@ def _patch_subsyncer(monkeypatch, sync_result):
     monkeypatch.setattr(subsyncer_module, "get_binary", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(subsyncer_module.SubSyncer, "_run_in_subprocess", fake_run_in_subprocess)
     monkeypatch.setattr(subsyncer_module, "history_log", lambda **kwargs: captured.setdefault("history", kwargs))
-    monkeypatch.setattr(subsyncer_module.settings.subsync, "debug", False)
-    monkeypatch.setattr(subsyncer_module.settings.subsync, "force_audio", False)
-    monkeypatch.setattr(subsyncer_module.settings.subsync, "use_original_language", False)
-    monkeypatch.setattr(subsyncer_module.settings.subsync, "auto_use_original_language", False)
+    monkeypatch.setitem(subsyncer_module.settings.subsync, "debug", False)
+    monkeypatch.setitem(subsyncer_module.settings.subsync, "force_audio", False)
+    monkeypatch.setitem(subsyncer_module.settings.subsync, "use_original_language", False)
+    monkeypatch.setitem(subsyncer_module.settings.subsync, "auto_use_original_language", False)
     return subsyncer_module.SubSyncer(), captured
 
 
@@ -168,7 +168,7 @@ def _patch_common(monkeypatch, subsyncer=FakeSubSyncer):
     monkeypatch.setattr(sync_module, "_create_subsyncer", subsyncer)
     monkeypatch.setattr(sync_module.jobs_queue, "update_job_name", lambda **kwargs: None)
     monkeypatch.setattr(sync_module.jobs_queue, "update_job_progress", lambda **kwargs: None)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync", True)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync", True)
     FakeSubSyncer.calls = []
 
 
@@ -188,7 +188,7 @@ def _sync_with_callback(callback, percent_score=100):
 
 def test_sync_subtitles_runs_callback_after_sync(monkeypatch):
     _patch_common(monkeypatch)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
     calls = []
 
     assert _sync_with_callback(lambda: calls.append(len(FakeSubSyncer.calls))) is True
@@ -198,8 +198,8 @@ def test_sync_subtitles_runs_callback_after_sync(monkeypatch):
 
 def test_sync_subtitles_runs_callback_when_threshold_skips_sync(monkeypatch):
     _patch_common(monkeypatch)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", True)
-    monkeypatch.setattr(sync_module.settings.subsync, "subsync_movie_threshold", 70)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync_movie_threshold", True)
+    monkeypatch.setitem(sync_module.settings.subsync, "subsync_movie_threshold", 70)
     calls = []
 
     assert _sync_with_callback(lambda: calls.append(True), percent_score=100) is False
@@ -209,7 +209,7 @@ def test_sync_subtitles_runs_callback_when_threshold_skips_sync(monkeypatch):
 
 def test_sync_subtitles_runs_callback_when_sync_fails(monkeypatch):
     _patch_common(monkeypatch, subsyncer=FailingSubSyncer)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
     calls = []
 
     assert _sync_with_callback(lambda: calls.append(True)) is False
@@ -242,7 +242,7 @@ def test_sync_subtitles_without_job_id_queues_a_job_and_defers_callback(monkeypa
 
 def test_sync_subtitles_runs_callback_when_sync_disabled(monkeypatch):
     _patch_common(monkeypatch)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync", False)
     queued = []
     monkeypatch.setattr(sync_module.jobs_queue, "add_job_from_function", lambda **kwargs: queued.append(kwargs))
     calls = []
@@ -270,7 +270,7 @@ class CanceledSubSyncer:
 
 def test_sync_subtitles_propagates_cancel_and_runs_callback(monkeypatch):
     _patch_common(monkeypatch, subsyncer=CanceledSubSyncer)
-    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
+    monkeypatch.setitem(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
     calls = []
 
     with pytest.raises(sync_module.JobCanceled):

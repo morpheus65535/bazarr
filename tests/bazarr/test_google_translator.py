@@ -104,3 +104,149 @@ def test_translate_succeeds_when_all_lines_translate(mocker, tmp_path):
 
     assert result == str(output_file)
     assert output_file.exists()
+
+
+def test_translate_batches_multiple_lines_into_bounded_requests(mocker, tmp_path):
+    import pysubs2
+
+    input_file = tmp_path / "input.srt"
+    output_file = tmp_path / "output.srt"
+    subs = pysubs2.SSAFile()
+    for i in range(60):
+        text = "   " if i % 10 == 0 else f"Line {i}"
+        subs.events.append(pysubs2.SSAEvent(start=i * 1000, end=(i + 1) * 1000, text=text))
+    subs.save(str(input_file))
+
+    service = _build_service(tmp_path)
+    sent_payloads = []
+
+    def fake_translate_text(text, job_id=None):
+        sent_payloads.append(text)
+        return "\n".join(f"TR:{part}" for part in text.split("\n"))
+
+    mocker.patch.object(service, "_translate_text", side_effect=fake_translate_text)
+    mocker.patch.object(google_translator, "add_translator_info")
+    mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
+    mocker.patch.object(google_translator, "history_log")
+    mocker.patch.object(google_translator, "history_log_movie")
+
+    out = service.translate(job_id="job-batch")
+
+    assert out == str(output_file)
+    assert 1 <= len(sent_payloads) <= 4
+    sent_lines = [line for payload in sent_payloads for line in payload.split("\n")]
+    assert len(sent_lines) == 54
+    assert all(line.strip() for line in sent_lines)
+    saved = pysubs2.load(str(output_file), encoding="utf-8")
+    texts = [cue.plaintext for cue in saved]
+    assert "TR:Line 1" in texts
+    assert "TR:Line 59" in texts
+
+
+def test_translate_splits_long_batches_respecting_char_limit(mocker, tmp_path):
+    import pysubs2
+
+    input_file = tmp_path / "input.srt"
+    subs = pysubs2.SSAFile()
+    for i in range(10):
+        subs.events.append(pysubs2.SSAEvent(start=i * 1000, end=(i + 1) * 1000, text=("X" * 490) + f"_{i:02d}"))
+    subs.save(str(input_file))
+
+    service = _build_service(tmp_path)
+    sent_payloads = []
+
+    def fake_translate_text(text, job_id=None):
+        sent_payloads.append(text)
+        return "\n".join(f"T:{part}" for part in text.split("\n"))
+
+    mocker.patch.object(service, "_translate_text", side_effect=fake_translate_text)
+    mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
+    mocker.patch.object(google_translator, "history_log")
+    mocker.patch.object(google_translator, "history_log_movie")
+
+    service.translate(job_id="job-chars")
+
+    assert len(sent_payloads) >= 3
+    assert all(len(payload) <= google_translator.GOOGLE_MAX_BATCH_CHARS for payload in sent_payloads)
+
+
+def test_translate_bisects_batch_on_line_count_mismatch_and_preserves_multiline_cues(mocker, tmp_path):
+    import pysubs2
+
+    input_file = tmp_path / "input.srt"
+    output_file = tmp_path / "output.srt"
+    subs = pysubs2.SSAFile()
+    subs.events.append(pysubs2.SSAEvent(start=0, end=1000, text="First\\NSecond"))
+    subs.events.append(pysubs2.SSAEvent(start=1000, end=2000, text="Third"))
+    subs.save(str(input_file))
+
+    service = _build_service(tmp_path)
+
+    def fake_translate_text(text, job_id=None):
+        if "\n" in text:
+            return "COLLAPSED_INTO_ONE_LINE"
+        return f"ES:{text}"
+
+    mocker.patch.object(service, "_translate_text", side_effect=fake_translate_text)
+    mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
+    mocker.patch.object(google_translator, "history_log")
+    mocker.patch.object(google_translator, "history_log_movie")
+
+    service.translate(job_id="job-bisect")
+
+    saved = pysubs2.load(str(output_file), encoding="utf-8")
+    assert saved[0].plaintext == "ES:First\nES:Second"
+    assert saved[1].plaintext == "ES:Third"
+
+
+def test_translate_rejects_error_response_inside_batch_and_aborts_without_saving(mocker, tmp_path):
+    import pysubs2
+
+    input_file = tmp_path / "input.srt"
+    output_file = tmp_path / "output.srt"
+    subs = pysubs2.SSAFile()
+    for i, text in enumerate(("Hello", "World", "Bye")):
+        subs.events.append(pysubs2.SSAEvent(start=i * 1000, end=(i + 1) * 1000, text=text))
+    subs.save(str(input_file))
+
+    service = _build_service(tmp_path)
+    mocker.patch.object(
+        service,
+        "_translate_text",
+        return_value="Hola\nToo Many Requests\nAdiós",
+    )
+    mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
+    save_mock = mocker.patch("pysubs2.SSAFile.save", autospec=True)
+
+    with pytest.raises(RequestError):
+        service.translate(job_id="job-err")
+
+    save_mock.assert_not_called()
+    assert not output_file.exists()
+
+
+def test_rate_limiter_enforces_interval_below_5_req_per_sec_and_penalizes_429():
+    now = [100.0]
+
+    def fake_sleep(seconds):
+        now[0] += seconds
+
+    limiter = google_translator._GoogleRateLimiter(
+        max_per_second=3.0,
+        clock=lambda: now[0],
+        sleeper=fake_sleep,
+    )
+
+    timestamps = []
+    for _ in range(5):
+        limiter.acquire()
+        timestamps.append(now[0])
+
+    for prev, curr in zip(timestamps, timestamps[1:]):
+        assert curr - prev >= (1.0 / 3.0) - 1e-6
+
+    assert now[0] - 100.0 >= (4.0 / 3.0) - 1e-6
+
+    limiter.penalize(2.0)
+    limiter.acquire()
+    assert now[0] - timestamps[-1] >= 2.0 - 1e-6

@@ -8,6 +8,7 @@ import {
   faEllipsis,
   faHardDrive,
   faHistory,
+  faLanguage,
   faSearch,
   faSync,
   faToolbox,
@@ -17,9 +18,11 @@ import {
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { isNumber } from "lodash";
 import {
+  useAutoTranslateSubtitle,
   useDownloadMovieSubtitles,
   useIsMovieActionRunning,
   useMoviesProvider,
+  useSystemSettings,
 } from "@/apis/hooks";
 import {
   useMovieAction,
@@ -53,6 +56,14 @@ const MovieDetailView: FunctionComponent = () => {
   const mutation = useMovieModification();
   const { mutateAsync: action } = useMovieAction();
   const { mutateAsync: downloadAsync } = useDownloadMovieSubtitles();
+  const { data: settings } = useSystemSettings();
+  const { mutateAsync: autoTranslateAsync, isPending: isAutoTranslating } =
+    useAutoTranslateSubtitle();
+
+  const autoTranslateEnabled =
+    settings?.translator?.auto_translate_manual_enabled ?? false;
+  const hasAutoTranslatePairs =
+    (settings?.translator?.auto_translate_pairs?.length ?? 0) > 0;
 
   const download = useCallback(
     (item: Item.Movie, result: SearchResultType) => {
@@ -182,6 +193,38 @@ const MovieDetailView: FunctionComponent = () => {
             >
               Manual
             </Toolbox.Button>
+            {autoTranslateEnabled && (
+              <Toolbox.Button
+                icon={faLanguage}
+                disabled={!movie || !hasAutoTranslatePairs || hasTask}
+                loading={isAutoTranslating}
+                onClick={async () => {
+                  if (movie) {
+                    try {
+                      await autoTranslateAsync({
+                        type: "movie",
+                        id,
+                      });
+                      showNotification(
+                        notification.info(
+                          "Auto-Translation started",
+                          `Submitted ${movie.title} for automatic translation`,
+                        ),
+                      );
+                    } catch {
+                      showNotification(
+                        notification.error(
+                          "Auto-Translation failed",
+                          "Unable to queue automatic translation",
+                        ),
+                      );
+                    }
+                  }
+                }}
+              >
+                Auto-Translate
+              </Toolbox.Button>
+            )}
           </Group>
           <Group gap="xs">
             <Toolbox.Button

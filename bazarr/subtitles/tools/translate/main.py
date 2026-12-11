@@ -40,15 +40,73 @@ def extract_and_translate_embedded(subtitles_id, media_type, video_path, from_la
                              job_id=job_id)
 
 
+def resolve_translator_chain(primary=None, fallbacks=None):
+    """Build deduplicated ordered translator list starting with primary then configured fallbacks."""
+    primary_raw = settings.translator.translator_type if primary is None else primary
+    normalized_primary = TranslatorFactory.normalize_translator_type(primary_raw) or 'google_translate'
+
+    if fallbacks is None:
+        try:
+            fallback_entries = settings.translator.get('fallback_translators', []) or []
+        except AttributeError:
+            fallback_entries = getattr(settings.translator, 'fallback_translators', []) or []
+    else:
+        fallback_entries = fallbacks
+
+    chain = [normalized_primary]
+    if isinstance(fallback_entries, str):
+        fallback_entries = [item for item in fallback_entries.split(',') if item.strip()]
+
+    for entry in fallback_entries:
+        normalized = TranslatorFactory.normalize_translator_type(entry)
+        if normalized and normalized not in chain:
+            chain.append(normalized)
+    return chain
+
+
+TRANSLATED_SUBTITLE_MARKER = 'Translated'
+
+
+def _resolve_dest_srt_file(video_path, lang_obj, dest_extension, forced, hi):
+    video_root, video_ext = os.path.splitext(video_path)
+    # Insert `.Translated` immediately before the language code while preserving a dummy
+    # extension when video_path has none so get_subtitle_path does not strip `.Translated`.
+    translated_video_path = f'{video_root}.{TRANSLATED_SUBTITLE_MARKER}{video_ext or ".mkv"}'
+    dest_srt_file_if_alongside_video = get_subtitle_path(
+        translated_video_path,
+        language=lang_obj if isinstance(lang_obj, Language) else lang_obj.subzero_language(),
+        extension=dest_extension,
+        forced_tag=forced,
+        hi_tag=hi,
+        m49_language_tag=settings.general.use_m49_language_tag,
+    )
+    dest_dir_for_srt = get_target_folder(video_path)
+    if dest_dir_for_srt:
+        return os.path.join(dest_dir_for_srt, os.path.basename(dest_srt_file_if_alongside_video))
+    return dest_srt_file_if_alongside_video
+
+
+def _cleanup_partial_output(dest_path, existed_before):
+    if existed_before or not dest_path or not os.path.exists(dest_path):
+        return
+    try:
+        os.remove(dest_path)
+    except OSError as cleanup_err:
+        logging.debug(f'Unable to remove partial translation output {dest_path}: {cleanup_err}')
+
+
 def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, forced, hi,
                              media_type, sonarr_series_id, sonarr_episode_id, radarr_id, metadata,
                              original_format=False, job_id=None):
+    # add_job_from_function binds caller locals directly to this signature, so no local variables may exist first.
     if not job_id:
         jobs_queue.add_job_from_function(f'Translating from {from_lang.upper()} to {to_lang.upper()} using '
-                                         f'{settings.translator.translator_type.replace("_", " ").title()}',
+                                         f'{resolve_translator_chain()[0].replace("_", " ").title()}',
                                          is_progress=True, is_cancellable=True)
         return
 
+    used_translator = None
+    last_attempted_translator = None
     try:
         logging.debug(f'Translation request: video={video_path}, source={source_srt_file}, from={from_lang}, to={to_lang}')
 
@@ -57,58 +115,66 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
 
         logging.debug(f'BAZARR is translating in {lang_obj} this subtitles {source_srt_file}')
 
-        translator_type = settings.translator.translator_type or 'google'
+        chain = resolve_translator_chain()
+        target_alpha3 = alpha3_from_alpha2(to_lang)
+        errors = []
+        result = None
+        dest_srt_file = None
 
-        # Preserve the source subtitle format (.ass/.vtt) when requested instead of always
-        # writing .srt. Gemini only supports SRT and is handled by get_translation_extension.
-        dest_extension = get_translation_extension(source_srt_file, original_format, translator_type)
-        logging.debug(f'Translation destination extension: {dest_extension} '
-                      f'(original_format={original_format}, translator={translator_type})')
+        for idx, candidate in enumerate(chain):
+            last_attempted_translator = candidate
+            jobs_queue.update_job_name(
+                job_id=job_id,
+                new_job_name=f'Translating from {from_lang.upper()} to {to_lang.upper()} using '
+                             f'{candidate.replace("_", " ").title()}',
+            )
+            # Recompute extension and output path per provider so formats like Gemini (.srt only) work cleanly.
+            dest_extension = get_translation_extension(source_srt_file, original_format, candidate)
+            candidate_dest = _resolve_dest_srt_file(video_path, lang_obj, dest_extension, forced, hi)
+            existed_before = os.path.exists(candidate_dest)
+            logging.debug(f'Trying translator {candidate} -> {candidate_dest} '
+                          f'(original_format={original_format}, ext={dest_extension})')
 
-        # get the destination path if the subtitles are alongside the video
-        dest_srt_file_if_alongside_video = get_subtitle_path(
-            video_path,
-            language=lang_obj if isinstance(lang_obj, Language) else lang_obj.subzero_language(),
-            extension=dest_extension,
-            forced_tag=forced,
-            hi_tag=hi,
-            m49_language_tag=settings.general.use_m49_language_tag,
-        )
-
-        # get the real destination path taking into account if the user set up Bazarr to store external subtitles in
-        #  a custom folder or relative folder
-        dest_dir_for_srt = get_target_folder(video_path)
-        if dest_dir_for_srt:
-            # if the user has set up Bazarr to store external subtitles in a custom folder, we need to add the custom
-            # folder to the destination path
-            dest_srt_file = os.path.join(dest_dir_for_srt, os.path.basename(dest_srt_file_if_alongside_video))
+            try:
+                translator = TranslatorFactory.create_translator(
+                    candidate,
+                    source_srt_file=source_srt_file,
+                    dest_srt_file=candidate_dest,
+                    lang_obj=lang_obj,
+                    from_lang=from_lang,
+                    to_lang=target_alpha3,
+                    media_type=media_type,
+                    video_path=video_path,
+                    orig_to_lang=orig_to_lang,
+                    forced=forced,
+                    hi=hi,
+                    sonarr_series_id=sonarr_series_id,
+                    sonarr_episode_id=sonarr_episode_id,
+                    radarr_id=radarr_id
+                )
+                logging.debug(f'Created translator instance: {translator.__class__.__name__}')
+                attempt_result = translator.translate(job_id=job_id)
+                if attempt_result is False:
+                    raise RuntimeError(f'{translator.__class__.__name__} returned a failed translation result')
+                used_translator = candidate
+                dest_srt_file = attempt_result if isinstance(attempt_result, str) and attempt_result else candidate_dest
+                result = attempt_result
+                if idx > 0:
+                    logging.info(f"Translation succeeded with fallback provider '{candidate}' for {source_srt_file} "
+                                 f"(primary was '{chain[0]}')")
+                break
+            except JobCanceled:
+                _cleanup_partial_output(candidate_dest, existed_before)
+                raise
+            except Exception as attempt_err:
+                _cleanup_partial_output(candidate_dest, existed_before)
+                errors.append(f'{candidate}: {attempt_err}')
+                if idx + 1 < len(chain):
+                    logging.warning(f"Translation provider '{candidate}' failed for {source_srt_file} ({attempt_err}); "
+                                    f"falling back to '{chain[idx + 1]}'")
         else:
-            # otherwise, we just use the destination path as it is
-            dest_srt_file = dest_srt_file_if_alongside_video
+            raise RuntimeError(f"All translation providers failed for {source_srt_file}: {'; '.join(errors)}")
 
-        logging.debug(f'Using translator type: {translator_type}')
-
-        translator = TranslatorFactory.create_translator(
-            translator_type,
-            source_srt_file=source_srt_file,
-            dest_srt_file=dest_srt_file,
-            lang_obj=lang_obj,
-            from_lang=from_lang,
-            to_lang=alpha3_from_alpha2(to_lang),
-            media_type=media_type,
-            video_path=video_path,
-            orig_to_lang=orig_to_lang,
-            forced=forced,
-            hi=hi,
-            sonarr_series_id=sonarr_series_id,
-            sonarr_episode_id=sonarr_episode_id,
-            radarr_id=radarr_id
-        )
-
-        logging.debug(f'Created translator instance: {translator.__class__.__name__}')
-        result = translator.translate(job_id=job_id)
-        if result is False:
-            raise RuntimeError(f'{translator.__class__.__name__} returned a failed translation result')
         logging.debug(f'BAZARR saved translated subtitles to {dest_srt_file}')
         if metadata is not None:
             from api.subtitles.subtitles import postprocess_subtitles
@@ -127,6 +193,7 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
         raise
 
     finally:
+        final_provider = used_translator or last_attempted_translator or settings.translator.translator_type or 'google_translate'
         jobs_queue.update_job_name(job_id=job_id,
                                    new_job_name=f'Translated from {from_lang.upper()} to {to_lang.upper()} using '
-                                                f'{settings.translator.translator_type.replace("_", " ").title()}')
+                                                f'{final_provider.replace("_", " ").title()}')

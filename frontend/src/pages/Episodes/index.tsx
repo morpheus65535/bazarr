@@ -18,6 +18,7 @@ import {
   faCloudUploadAlt,
   faHardDrive,
   faHdd,
+  faLanguage,
   faPlay,
   faSearch,
   faStop,
@@ -26,11 +27,13 @@ import {
   faWrench,
 } from "@fortawesome/free-solid-svg-icons";
 import {
+  useAutoTranslateSubtitle,
   useEpisodesBySeriesId,
   useIsAnyActionRunning,
   useSeriesAction,
   useSeriesById,
   useSeriesModification,
+  useSystemSettings,
 } from "@/apis/hooks";
 import { useInstanceName } from "@/apis/hooks/site";
 import { Toolbox, UploadDropzone } from "@/components";
@@ -58,6 +61,14 @@ const SeriesEpisodesView: FunctionComponent = () => {
 
   const mutation = useSeriesModification();
   const { mutateAsync: action } = useSeriesAction();
+  const { data: settings } = useSystemSettings();
+  const { mutateAsync: autoTranslateAsync, isPending: isAutoTranslating } =
+    useAutoTranslateSubtitle();
+
+  const autoTranslateEnabled =
+    settings?.translator?.auto_translate_manual_enabled ?? false;
+  const hasAutoTranslatePairs =
+    (settings?.translator?.auto_translate_pairs?.length ?? 0) > 0;
 
   const available = episodes?.length !== 0;
 
@@ -184,6 +195,44 @@ const SeriesEpisodesView: FunctionComponent = () => {
             >
               Search
             </Toolbox.Button>
+            {autoTranslateEnabled && (
+              <Toolbox.Button
+                icon={faLanguage}
+                disabled={
+                  series === undefined ||
+                  series.episodeFileCount === 0 ||
+                  !available ||
+                  !hasAutoTranslatePairs ||
+                  hasTask
+                }
+                loading={isAutoTranslating}
+                onClick={async () => {
+                  if (series) {
+                    try {
+                      await autoTranslateAsync({
+                        type: "series",
+                        id,
+                      });
+                      showNotification(
+                        notification.info(
+                          "Auto-Translation started",
+                          `Submitted ${series.title} episodes for automatic translation`,
+                        ),
+                      );
+                    } catch {
+                      showNotification(
+                        notification.error(
+                          "Auto-Translation failed",
+                          "Unable to queue automatic translation",
+                        ),
+                      );
+                    }
+                  }
+                }}
+              >
+                Auto-Translate
+              </Toolbox.Button>
+            )}
           </Group>
           <Group gap="xs">
             <Toolbox.Button
