@@ -285,3 +285,35 @@ def test_proxy_image_streams_upstream_response_with_cache_headers():
             assert result.content_type == 'image/jpeg'
             assert result.headers['Cache-Control'] == 'private, max-age=86400'
             assert b''.join(result.response) == b'image-data'
+
+
+def test_ui_missing_workbox_asset_returns_clean_404(tmp_path, monkeypatch):
+    from bazarr.app import ui as ui_module
+
+    build_dir = tmp_path.resolve() / 'build'
+    build_dir.mkdir()
+    monkeypatch.setattr(ui_module, 'frontend_build_path', str(build_dir))
+
+    app = Flask(__name__)
+    app.register_blueprint(ui_module.ui_bp)
+
+    resp = app.test_client().get('/workbox-8c29f6e4.js')
+
+    assert resp.status_code == 404
+
+
+def test_ui_existing_workbox_asset_returns_200(tmp_path, monkeypatch):
+    from bazarr.app import ui as ui_module
+
+    build_dir = tmp_path.resolve() / 'build'
+    build_dir.mkdir()
+    (build_dir / 'workbox-ok.js').write_text('// workbox sw', encoding='utf-8')
+    monkeypatch.setattr(ui_module, 'frontend_build_path', str(build_dir))
+
+    app = Flask(__name__)
+    app.register_blueprint(ui_module.ui_bp)
+
+    resp = app.test_client().get('/workbox-ok.js')
+
+    assert resp.status_code == 200
+    assert b'// workbox sw' in resp.data
