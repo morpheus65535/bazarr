@@ -3,7 +3,7 @@ import { debounce, forIn, remove, uniq } from "lodash";
 import { io, Socket } from "socket.io-client";
 import { Environment, isDevEnv, isTestEnv } from "@/utilities";
 import { ENSURE, GROUP, LOG } from "@/utilities/console";
-import { createDefaultReducer } from "./reducer";
+import { createDefaultReducer, prepareMediaAfterReconnect } from "./reducer";
 
 class SocketIOClient {
   private socket: Socket;
@@ -11,6 +11,7 @@ class SocketIOClient {
   private debounceReduce: () => void;
 
   private reducers: SocketIO.Reducer[];
+  private hasSocketDisconnected = false;
 
   constructor() {
     this.socket = io({
@@ -147,17 +148,23 @@ class SocketIOClient {
 
   private onConnect() {
     LOG("info", "Socket.IO has connected");
+    if (this.hasSocketDisconnected) {
+      this.hasSocketDisconnected = false;
+      prepareMediaAfterReconnect();
+    }
     onlineManager.setOnline(true);
     this.onEvent({ type: "connect", action: "update" });
   }
 
   private onConnectError() {
+    this.hasSocketDisconnected = true;
     LOG("warning", "Socket.IO has error connecting backend");
     onlineManager.setOnline(false);
     this.onEvent({ type: "connect_error", action: "update" });
   }
 
   private onDisconnect() {
+    this.hasSocketDisconnected = true;
     LOG("warning", "Socket.IO has disconnected");
     onlineManager.setOnline(false);
     this.onEvent({ type: "disconnect", action: "update" });
