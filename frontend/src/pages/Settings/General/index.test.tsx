@@ -192,6 +192,35 @@ describe("SettingsGeneralView", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows the OIDC configuration and hides local login credentials", async () => {
+    renderPage();
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    );
+    fireEvent.click(
+      screen.getByRole("option", {
+        hidden: true,
+        name: "OpenID Connect (OIDC)",
+      }),
+    );
+
+    expect(
+      screen.getByRole("textbox", { name: "Issuer URL" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Client ID" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Redirect URI" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Client secret file (optional)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Username" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("should generate a new API key when clicking regenerate", async () => {
     renderPage();
 
@@ -316,6 +345,31 @@ describe("SettingsGeneralView", () => {
     fireEvent.click(option);
 
     expect(screen.getByRole("textbox", { name: "Host" })).toBeInTheDocument();
+  });
+
+  it("should submit the trusted proxy addresses and networks", async () => {
+    renderPage();
+
+    const proxyInput = screen.getByRole("combobox", {
+      name: "Trusted Networks",
+    });
+
+    await userEvent.type(proxyInput, "172.17.0.0/16");
+    await userEvent.keyboard("{Enter}");
+
+    await userEvent.click(screen.getByRole("button", { name: /^Save/ }));
+
+    const mutate =
+      mockedUseSettingsMutation.mock.results[
+        mockedUseSettingsMutation.mock.results.length - 1
+      ].value.mutate;
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "settings-general-trusted_proxy": ["172.17.0.0/16"],
+      }),
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    );
   });
 
   it("should submit the base URL with a leading slash", async () => {

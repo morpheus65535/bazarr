@@ -1,7 +1,8 @@
 import os
 
 import pytest
-from subliminal.exceptions import ServiceUnavailable
+from subliminal.exceptions import (AuthenticationError, ConfigurationError, DownloadLimitExceeded,
+                                   ServiceUnavailable)
 from subliminal_patch.providers.subdl import SubdlProvider
 from subliminal_patch.providers.subdl import SubdlSubtitle
 from subliminal_patch.core import Episode
@@ -10,7 +11,12 @@ from subzero.language import Language
 
 @pytest.fixture(scope="session")
 def provider():
-    with SubdlProvider(os.environ["SUBDL_TOKEN"]) as provider:
+    # Only the two live-API tests use this; the mocked tests must still run
+    # without a real key.
+    token = os.environ.get("SUBDL_TOKEN")
+    if not token:
+        pytest.skip("SUBDL_TOKEN env var not provided")
+    with SubdlProvider(token) as provider:
         yield provider
 
 
@@ -530,6 +536,42 @@ def test_hi_source_does_not_silence_non_hi_candidate(ai_provider, movies, reques
     assert candidate.hearing_impaired is False
 
 
+def test_english_source_beats_better_matching_other_language(ai_provider, movies, requests_mock):
+    # The Farsi source is the user's exact release, the English one is not.
+    # English still wins: release matching only breaks ties within a language.
+    translation = entitled_translation(
+        missing=["NL"],
+        sources=[
+            {"n_id": "srcEN", "language": "EN", "hi": False, "releases": [OTHER_RELEASE]},
+            {"n_id": "srcFA", "language": "FA", "hi": False, "releases": [MATCHING_RELEASE]},
+        ],
+    )
+    requests_mock.get(SEARCH_URL, json=search_response(translation))
+
+    subtitles = ai_provider.list_subtitles(movies["dune"], {Language("nld")})
+
+    assert len(subtitles) == 1
+    assert subtitles[0].ai_source_n_id == "srcEN"
+    assert subtitles[0].ai_source_language == "EN"
+
+
+def test_non_english_source_used_when_no_english(ai_provider, movies, requests_mock):
+    translation = entitled_translation(
+        missing=["NL"],
+        sources=[
+            {"n_id": "srcAR", "language": "AR", "hi": False, "releases": [OTHER_RELEASE]},
+            {"n_id": "srcFA", "language": "FA", "hi": False, "releases": [MATCHING_RELEASE]},
+        ],
+    )
+    requests_mock.get(SEARCH_URL, json=search_response(translation))
+
+    subtitles = ai_provider.list_subtitles(movies["dune"], {Language("nld")})
+
+    assert len(subtitles) == 1
+    # Among non-English sources, the release match decides.
+    assert subtitles[0].ai_source_n_id == "srcFA"
+
+
 def test_quota_exhausted_pauses_candidates(movies, requests_mock, mocker):
     requests_mock.get(SEARCH_URL, json=search_response(entitled_translation()))
     requests_mock.post(
@@ -753,3 +795,417 @@ def test_remote_policy_disables_ai_candidates(movies, requests_mock):
 
     with SubdlProvider("fake-key", ai_translate=True) as provider:
         assert provider.list_subtitles(movies["dune"], {Language("fas")}) == []
+
+
+def test_is_forced_marker_in_release_name_only():
+    # Subdl often puts the forced marker only in release_name; the name is a zip.
+    item = {
+        "release_name": "ForAllMankindS04E01-Glasnost(EngForced)",
+        "name": "SUBDL::for-all-mankind-fourth-season-english-3218569.zip",
+        "comment": "",
+        "releases": None,
+    }
+    assert SubdlProvider._is_forced(item) is True
+    assert SubdlProvider._is_hi(item) is False
+
+
+@pytest.mark.parametrize("text", [
+    "ForAllMankindS04E01-Glasnost(EngForced)",
+    "For All Mankind (Eng Forced)",
+    "Show.S01E02.Eng.Forced",
+    "Show.S01E02EngForced",
+    "Show.S01E02SpaForced",
+    "Movie.2020.FRAForced",
+    "Movie.2020.por.forced",
+    "Movie.2020.Forced",
+])
+def test_is_forced_glued_or_separated_iso3_code(text):
+    # Three-letter ISO 639 codes, glued or separated, in front of 'forced'.
+    assert SubdlProvider._FORCED_RE.search(text) is not None
+
+
+@pytest.mark.parametrize("text", [
+    "reinforced",
+    "EnhancedForced",
+    "foreign dialogue",
+    "Dune.2021.1080p.WEBRip.SDH",
+])
+def test_is_forced_negative_text(text):
+    # Words merely ending in 'forced', and non-forced text, are not forced markers.
+    assert SubdlProvider._FORCED_RE.search(text) is None
+
+
+# --- 2026-12 dl.subdl.com download tokens: key header, token refusal, -------
+# anonymous per-network cap
+
+
+DL_BASE = "https://dl.subdl.com"
+SRT = b"1\n00:00:01,000 --> 00:00:02,000\nhello\n"
+
+
+def direct_file_subtitle(download_link):
+    return SubdlSubtitle(
+        language=Language("eng"),
+        forced=False,
+        hearing_impaired=False,
+        page_link="https://subdl.com/s/info/abc123",
+        download_link=download_link,
+        file_id="dune-en.zip/file1",
+        release_names=[MATCHING_RELEASE],
+        uploader="someone",
+        is_direct_file=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "download_link",
+    [
+        # The search result url, with the key the API stamps into it.
+        "/subtitle/1234567-890123.zip?api_key=fake-key",
+        # An unpack_files entry url, also stamped.
+        "/subtitle/abc123/file1?api_key=fake-key",
+        # A url without the key must still authenticate.
+        "/subtitle/abc123/file1",
+    ],
+)
+def test_download_sends_api_key_header(requests_mock, download_link):
+    requests_mock.get(DL_BASE + download_link.split("?")[0], content=SRT)
+
+    sub = direct_file_subtitle(download_link)
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert requests_mock.last_request.headers["x-api-key"] == "fake-key"
+    assert b"hello" in sub.content
+
+
+def test_download_keeps_api_key_off_other_hosts(requests_mock):
+    requests_mock.get("https://example.com/sub.srt", content=SRT)
+
+    sub = direct_file_subtitle("https://example.com/sub.srt")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert "x-api-key" not in requests_mock.last_request.headers
+
+
+def test_download_drops_api_key_on_redirect_to_another_host(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": "https://example.com/files/file1.srt"},
+    )
+    requests_mock.get("https://example.com/files/file1.srt", content=SRT)
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    first, second = requests_mock.request_history
+    assert first.headers["x-api-key"] == "fake-key"
+    assert second.hostname == "example.com"
+    assert "x-api-key" not in second.headers
+    assert "fake-key" not in second.url
+    assert b"hello" in sub.content
+
+
+def test_download_keeps_api_key_on_redirect_within_subdl(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": "https://files.subdl.com/abc123/file1.srt"},
+    )
+    requests_mock.get("https://files.subdl.com/abc123/file1.srt", content=SRT)
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert requests_mock.last_request.headers["x-api-key"] == "fake-key"
+    assert b"hello" in sub.content
+
+
+def test_download_drops_api_key_on_redirect_to_plain_http(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": "http://dl.subdl.com/subtitle/abc123/file1"},
+    )
+    requests_mock.get("http://dl.subdl.com/subtitle/abc123/file1", content=SRT)
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        provider.download_subtitle(sub)
+
+    assert "x-api-key" not in requests_mock.last_request.headers
+
+
+def test_download_stops_following_a_redirect_loop(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=302,
+        headers={"Location": DL_BASE + "/subtitle/abc123/file1"},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(ServiceUnavailable):
+            provider.download_subtitle(sub)
+
+    assert requests_mock.call_count == SubdlProvider.MAX_DOWNLOAD_REDIRECTS + 1
+
+
+DOWNLOAD_TOKEN_REQUIRED = {
+    "status": False,
+    "error": "download_token_required",
+    "message": "Download this subtitle from its page, or with an API key.",
+    "page": "https://subdl.com/s/info/abc123",
+    "api": "https://subdl.com/api-doc",
+    "pro": "https://subdl.com/pro?from=dl-token",
+}
+
+
+def test_download_token_required_is_authentication_error(requests_mock):
+    # dl.subdl.com only asks for a page token when the key it got was not
+    # accepted; a 10-minute APIThrottled would just repeat the refusal.
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=403,
+        json=DOWNLOAD_TOKEN_REQUIRED,
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1?api_key=deleted-key")
+    with SubdlProvider("deleted-key") as provider:
+        with pytest.raises(AuthenticationError) as excinfo:
+            provider.download_subtitle(sub)
+
+    message = str(excinfo.value)
+    assert "check the SubDL API key" in message
+    assert DOWNLOAD_TOKEN_REQUIRED["message"] in message
+    assert "deleted-key" not in message
+    assert sub.content is None
+
+
+def test_download_token_required_without_message(requests_mock):
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=403,
+        json={"status": False, "error": "download_token_required"},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(
+            AuthenticationError,
+            match="check the SubDL API key in the provider settings$",
+        ):
+            provider.download_subtitle(sub)
+
+
+ANONYMOUS_DOWNLOAD_LIMIT = {
+    "error": "download_limit_exceeded",
+    "limit": 300,
+    "retryAfterSeconds": 7200,
+    "resetAt": "2026-12-06T00:00:00.000Z",
+    "message": "This network has used today's 300 free downloads. "
+    "The limit resets in about 2 hours.",
+    "pro": "https://subdl.com/pro",
+    "api": "https://subdl.com/api-doc",
+}
+
+
+def test_anonymous_download_limit_is_download_limit_exceeded(requests_mock, mocker):
+    sleep = mocker.patch("time.sleep")
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=429,
+        json=ANONYMOUS_DOWNLOAD_LIMIT,
+        headers={"Retry-After": "7200"},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded) as excinfo:
+            provider.download_subtitle(sub)
+
+    assert ANONYMOUS_DOWNLOAD_LIMIT["message"] in str(excinfo.value)
+    # A daily cap is not retried in-process.
+    sleep.assert_not_called()
+    assert requests_mock.call_count == 1
+
+
+def test_api_key_download_limit_prefers_server_message(requests_mock):
+    message = "Free daily download limit reached. Upgrade to SubDL Pro to remove this limit."
+    requests_mock.get(
+        DL_BASE + "/subtitle/abc123/file1",
+        status_code=429,
+        json={"error": "api_download_limit_exceeded", "message": message},
+    )
+
+    sub = direct_file_subtitle("/subtitle/abc123/file1")
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded, match=message):
+            provider.download_subtitle(sub)
+
+
+def test_api_key_is_trimmed(movies, requests_mock):
+    requests_mock.get(SEARCH_URL, json=search_response())
+
+    with SubdlProvider("  fake-key\n") as provider:
+        provider.list_subtitles(movies["dune"], {Language("eng")})
+
+    assert requests_mock.request_history[0].qs["api_key"] == ["fake-key"]
+
+
+def test_blank_api_key_is_a_configuration_error():
+    with pytest.raises(ConfigurationError):
+        SubdlProvider("   ")
+
+
+def _episode_without_imdb(series_tmdb_id=None):
+    episode = Episode(
+        os.path.join("Some Show", "Some.Show.S01E02.720p.WEB.H264-GRP.mkv"),
+        "Some Show",
+        1,
+        2,
+        year=2020,
+    )
+    episode.series_tmdb_id = series_tmdb_id
+    return episode
+
+
+def _episode_item():
+    return {
+        "name": "SUBDL::some-show-s01e02.zip",
+        "url": "/subtitle/1-2.zip",
+        "subtitlePage": "/s/info/a/b",
+        "language": "EN",
+        "author": "someone",
+        "releases": ["Some.Show.S01E02.720p.WEB.H264-GRP"],
+        "season": 1,
+        "episode": 2,
+        "episode_from": 2,
+        "episode_end": 2,
+    }
+
+
+def test_series_without_imdb_id_is_searched_by_tmdb_id(requests_mock):
+    requests_mock.get(
+        SEARCH_URL, json={"status": True, "subtitles": [_episode_item()]}
+    )
+
+    with SubdlProvider("fake-key") as provider:
+        subtitles = provider.list_subtitles(
+            _episode_without_imdb(series_tmdb_id=4242), {Language("eng")}
+        )
+
+    for request in requests_mock.request_history:
+        assert request.qs["tmdb_id"] == ["4242"]
+        assert request.qs["type"] == ["tv"]
+        assert "film_name" not in request.qs
+        assert "imdb_id" not in request.qs
+    assert len(subtitles) == 1
+    assert subtitles[0].matched_id is True
+    assert {"series", "season", "episode", "year"} <= subtitles[0].matches
+    assert "series_imdb_id" not in subtitles[0].matches
+
+
+def test_series_imdb_id_wins_over_tmdb_id(episodes, requests_mock):
+    requests_mock.get(SEARCH_URL, json={"status": True, "subtitles": []})
+    episode = episodes["got_s03e10"]
+    episode.series_tmdb_id = 1399
+
+    try:
+        with SubdlProvider("fake-key") as provider:
+            provider.list_subtitles(episode, {Language("eng")})
+    finally:
+        episode.series_tmdb_id = None
+
+    for request in requests_mock.request_history:
+        assert request.qs["imdb_id"] == ["tt0944947"]
+        assert "tmdb_id" not in request.qs
+
+
+def test_unknown_tmdb_id_falls_back_to_series_name(requests_mock):
+    def respond(request, context):
+        if "tmdb_id" in request.qs:
+            return {"status": False, "error": "can't find movie or tv"}
+        return {"status": True, "subtitles": [_episode_item()]}
+
+    requests_mock.get(SEARCH_URL, json=respond)
+
+    with SubdlProvider("fake-key") as provider:
+        subtitles = provider.list_subtitles(
+            _episode_without_imdb(series_tmdb_id=4242), {Language("eng")}
+        )
+
+    last = requests_mock.request_history[-1]
+    assert last.qs["film_name"] == ["some show"]
+    assert "tmdb_id" not in last.qs
+    assert len(subtitles) == 1
+    # A name search is fuzzy: the result must not claim an id match.
+    assert subtitles[0].matched_id is False
+    assert subtitles[0].matched_title is True
+    assert "series" in subtitles[0].matches
+
+
+def test_series_without_any_id_still_searches_by_name(requests_mock):
+    requests_mock.get(SEARCH_URL, json={"status": True, "subtitles": []})
+
+    with SubdlProvider("fake-key") as provider:
+        provider.list_subtitles(_episode_without_imdb(), {Language("eng")})
+
+    for request in requests_mock.request_history:
+        assert request.qs["film_name"] == ["some show"]
+        assert "tmdb_id" not in request.qs
+
+
+def test_search_daily_limit_names_the_limit_and_the_plans_page(movies, requests_mock):
+    requests_mock.get(
+        SEARCH_URL,
+        status_code=429,
+        json={"status": False, "error": "daily_limit", "message": "Daily Limit"},
+    )
+
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded) as raised:
+            provider.list_subtitles(movies["dune"], {Language("eng")})
+
+    assert str(raised.value) == (
+        "SubDL daily request limit reached for this API key. "
+        "Limits per plan: https://subdl.com/pro?ref=bazarr"
+    )
+
+
+def test_download_limit_message_carries_the_reset_time(requests_mock):
+    requests_mock.get(
+        "https://dl.subdl.com/subtitle/1-2.zip",
+        status_code=429,
+        json={
+            "error": "api_download_limit_exceeded",
+            "message": "Daily API download limit exceeded",
+            "resetAt": "2026-12-07T00:00:00.000Z",
+        },
+    )
+    subtitle = SubdlSubtitle(
+        Language("eng"), False, False, "https://subdl.com/s/info/a/b",
+        "/subtitle/1-2.zip", "SUBDL::x.zip", ["x"], "someone",
+    )
+
+    with SubdlProvider("fake-key") as provider:
+        with pytest.raises(DownloadLimitExceeded) as raised:
+            provider.download_subtitle(subtitle)
+
+    assert str(raised.value) == (
+        "Daily API download limit exceeded; resets at 2026-12-07T00:00:00.000Z. "
+        "Limits per plan: https://subdl.com/pro?ref=bazarr"
+    )
+
+
+def test_limit_message_does_not_repeat_a_link_the_server_already_sent():
+    message = SubdlProvider._limit_message("unused", {
+        "message": "Free daily download limit reached (100/day). Upgrade to "
+                   "SubDL Pro to remove this limit: https://subdl.com/pro",
+    })
+
+    assert message.count("subdl.com/") == 1

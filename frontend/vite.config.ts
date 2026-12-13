@@ -142,15 +142,14 @@ export default defineConfig(({ mode, command }) => {
       environment: "happy-dom",
       setupFiles: "./src/tests/setup.tsx",
       pool: "threads",
-      experimental: {
-        fsModuleCache: true,
-      },
+      fsModuleCache: false,
     },
     server: {
       proxy: {
         "^/(api|system|images|test|bazarr.log)/.*": {
           target,
-          changeOrigin: true,
+          // Keep the browser's Host so the Socket.IO origin check sees the same host as the Origin header.
+          changeOrigin: false,
           secure,
           ws,
         },

@@ -7,19 +7,21 @@ import errno
 from literals import EXIT_INTERRUPT, EXIT_NORMAL, EXIT_PORT_ALREADY_IN_USE_ERROR
 from utilities.central import restart_bazarr, stop_bazarr
 
-from waitress.server import create_server
 from time import sleep
 
 from api import api_bp
 from .ui import ui_bp
+from .oidc import oidc_bp
 from .get_args import args
 from .config import settings, base_url
 from .database import close_database
 from .app import create_app
+from .wsgi_server import create_web_server
 
 app = create_app()
 app.register_blueprint(api_bp, url_prefix=base_url.rstrip('/') + '/api')
 app.register_blueprint(ui_bp, url_prefix=base_url.rstrip('/'))
+app.register_blueprint(oidc_bp, url_prefix=base_url.rstrip('/'))
 
 
 class Server:
@@ -43,10 +45,9 @@ class Server:
 
     def configure_server(self):
         try:
-            self.server = create_server(app,
-                                        host=self.address,
-                                        port=self.port,
-                                        threads=100)
+            self.server = create_web_server(app,
+                                            host=self.address,
+                                            port=self.port)
             self.connected = True
         except OSError as error:
             if error.errno == errno.EADDRNOTAVAIL:

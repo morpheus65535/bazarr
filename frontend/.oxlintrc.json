@@ -1,13 +1,13 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react-hooks"],
+  "plugins": ["react", "react-hooks"],
+  "options": {
+    "typeAware": true
+  },
   "categories": {
     "correctness": "error"
   },
   "jsPlugins": [
-    "eslint-plugin-simple-import-sort",
-    "eslint-plugin-testing-library",
-    "eslint-plugin-react-refresh",
     {
       "name": "bazarr-custom",
       "specifier": "./oxlint-plugins/bazarr-custom.ts"
@@ -25,9 +25,13 @@
   "rules": {
     "react-hooks/rules-of-hooks": "error",
     "react-hooks/exhaustive-deps": "error",
-    "react-refresh/only-export-components": [
+    "react/only-export-components": [
       "error",
-      { "allowConstantExport": true, "extraHOCs": ["withModal"] }
+      {
+        "allowConstantExport": true,
+        "allowCompoundComponents": true,
+        "customHOCs": ["withModal"]
+      }
     ],
     "no-console": "error",
     "bazarr-custom/camelcase": "error",
@@ -38,27 +42,7 @@
     "no-useless-rename": "error",
     "bazarr-custom/no-let": "error",
     "bazarr-custom/no-function-declaration": "error",
-    "bazarr-custom/no-cross-module-scss-import": "error",
-    "simple-import-sort/imports": [
-      "error",
-      {
-        "groups": [
-          [
-            "^react",
-            "^@mantine/",
-            "^(\\w|@\\w)",
-            "^\\u0000",
-            "^@/\\w",
-            "^\\.\\.(?!/?$)",
-            "^\\.\\./?$",
-            "^\\./(?=.*/)(?!/?$)",
-            "^\\.(?!/?$)",
-            "^\\./?$",
-            "^.+\\.?(css)$"
-          ]
-        ]
-      }
-    ]
+    "bazarr-custom/no-cross-module-scss-import": "error"
   },
   "overrides": [
     {
@@ -68,7 +52,7 @@
         "src/tests/index.tsx"
       ],
       "rules": {
-        "react-refresh/only-export-components": "off"
+        "react/only-export-components": "off"
       }
     },
     {
@@ -76,35 +60,11 @@
         "**/__tests__/**/*.{js,jsx,ts,tsx}",
         "**/*.{test,spec}.{js,jsx,ts,tsx}"
       ],
+      "plugins": ["react", "react-hooks", "typescript"],
       "rules": {
-        "testing-library/await-async-events": [
-          "error",
-          { "eventModule": "userEvent" }
-        ],
-        "testing-library/await-async-queries": "error",
-        "testing-library/await-async-utils": "error",
-        "testing-library/no-await-sync-events": [
-          "error",
-          { "eventModules": ["fire-event"] }
-        ],
-        "testing-library/no-await-sync-queries": "error",
-        "testing-library/no-container": "error",
-        "testing-library/no-debugging-utils": "warn",
-        "testing-library/no-dom-import": ["error", "react"],
-        "testing-library/no-global-regexp-flag-in-query": "error",
-        "testing-library/no-manual-cleanup": "error",
-        "testing-library/no-node-access": "error",
-        "testing-library/no-promise-in-fire-event": "error",
-        "testing-library/no-render-in-lifecycle": "error",
-        "testing-library/no-unnecessary-act": "error",
-        "testing-library/no-wait-for-multiple-assertions": "error",
-        "testing-library/no-wait-for-side-effects": "error",
-        "testing-library/no-wait-for-snapshot": "error",
-        "testing-library/prefer-find-by": "error",
-        "testing-library/prefer-presence-queries": "error",
-        "testing-library/prefer-query-by-disappearance": "error",
-        "testing-library/prefer-screen-queries": "error",
-        "testing-library/render-result-naming-convention": "error"
+        "typescript/no-floating-promises": "error",
+        "typescript/await-thenable": "error",
+        "bazarr-custom/no-wait-for-side-effects": "error"
       }
     }
   ]

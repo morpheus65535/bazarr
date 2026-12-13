@@ -19,6 +19,7 @@ from collections import defaultdict
 from bs4 import UnicodeDammit
 from babelfish import LanguageReverseError
 from guessit.jsonutils import GuessitEncoder
+from guessit.api import GuessitException
 from subliminal import refiner_manager
 from concurrent.futures import as_completed
 
@@ -30,7 +31,7 @@ from subliminal.video import VIDEO_EXTENSIONS, Video, Episode, Movie
 from subliminal.core import guessit, ProviderPool, io, is_windows_special_path, \
     ThreadPoolExecutor, check_video
 
-from subzero.language import Language, ENDSWITH_LANGUAGECODE_RE, FULL_LANGUAGE_LIST
+from subzero.language import Language, ENDSWITH_LANGUAGECODE_RE, FULL_LANGUAGE_LIST, m49_basename
 
 logger = logging.getLogger(__name__)
 
@@ -390,7 +391,11 @@ class SZProviderPool(ProviderPool):
                 if not self.ban_list.is_valid(s):
                     continue
 
-                if s.id in seen:
+                # Providers can expose multiple language variants of one archive
+                # under the same persistent subtitle ID. Language equality includes
+                # the country, script, forced and hearing-impaired flags.
+                key = (s.id, s.language)
+                if key in seen:
                     continue
 
                 s.radarrId = video.radarrId if hasattr(video, 'radarrId') else None
@@ -399,7 +404,7 @@ class SZProviderPool(ProviderPool):
 
                 s.plex_media_fps = float(video.fps) if video.fps else None
                 out.append(s)
-                seen.append(s.id)
+                seen.append(key)
 
             return out
 
@@ -569,6 +574,10 @@ class SZProviderPool(ProviderPool):
 
             except AttributeError:
                 logger.error("%r: Match computation failed: %s", s, traceback.format_exc())
+                continue
+            except GuessitException as e:
+                # guessit cannot parse this subtitle's release text; skip only this subtitle
+                logger.error("%r: Match computation failed, subtitle skipped: %s", s, (str(e).splitlines() or [""])[0][:200])
                 continue
 
             orig_matches = matches.copy()
@@ -1159,7 +1168,8 @@ def download_best_subtitles(videos, languages, min_score=0, hearing_impaired=Fal
     return downloaded_subtitles
 
 
-def get_subtitle_path(video_path, language=None, extension='.srt', forced_tag=False, hi_tag=False, tags=None):
+def get_subtitle_path(video_path, language=None, extension='.srt', forced_tag=False, hi_tag=False, tags=None,
+                      m49_language_tag=False):
     """Get the subtitle path using the `video_path` and `language`.
 
     :param str video_path: path to the video.
@@ -1169,6 +1179,7 @@ def get_subtitle_path(video_path, language=None, extension='.srt', forced_tag=Fa
     :param bool forced_tag: is the subtitles forced/foreign?
     :param bool hi_tag: is the subtitles hearing-impaired?
     :param list tags: list of custom tags
+    :param bool m49_language_tag: write UN M.49 region tags (e.g. ``es-419``) when one is mapped for the country.
     :return: path of the subtitle.
     :rtype: str
 
@@ -1176,7 +1187,7 @@ def get_subtitle_path(video_path, language=None, extension='.srt', forced_tag=Fa
     subtitle_root = os.path.splitext(video_path)[0]
 
     if language:
-        subtitle_root += '.' + str(language.basename)
+        subtitle_root += '.' + (m49_basename(language) if m49_language_tag else str(language.basename))
 
         tags = tags or []
         hi_extension = os.environ.get("SZ_HI_EXTENSION", "hi")
@@ -1194,7 +1205,7 @@ def get_subtitle_path(video_path, language=None, extension='.srt', forced_tag=Fa
 
 
 def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=None, formats=("srt",),
-                   tags=None, path_decoder=None, debug_mods=False):
+                   tags=None, path_decoder=None, debug_mods=False, m49_language_tag=False):
     """Save subtitles on filesystem.
 
     Subtitles are saved in the order of the list. If a subtitle with a language has already been saved, other subtitles
@@ -1230,8 +1241,14 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
             continue
 
         # create subtitle path
+        # Embedded tracks keep the hearing-impaired flag from their container. Their text is not
+        # inspected, so a track the container does not flag is never renamed to .hi.
+        # Forced subtitles are never tagged HI: their bracketed cues and lyrics are not HI markers, and
+        # a .hi tag would make the upgrade job treat them as normal subtitles.
         if (subtitle.text and subtitle.format == 'srt' and (hasattr(subtitle.language, 'hi') and
                                                             not subtitle.language.hi) and
+                not getattr(subtitle.language, 'forced', False) and
+                getattr(subtitle, 'provider_name', None) != 'embeddedsubtitles' and
                 parse_for_hi_regex(subtitle_text=subtitle.text, alpha3_language=subtitle.language.alpha3 if
                                    (hasattr(subtitle, 'language') and hasattr(subtitle.language, 'alpha3')) else None)):
             subtitle.language.hi = True
@@ -1244,7 +1261,8 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
                 subtitle.language.hi = False
 
         subtitle_path = get_subtitle_path(file_path, None if single else subtitle.language,
-                                          forced_tag=subtitle.language.forced, hi_tag=subtitle.language.hi, tags=tags)
+                                          forced_tag=subtitle.language.forced, hi_tag=subtitle.language.hi, tags=tags,
+                                          m49_language_tag=m49_language_tag)
         if directory is not None:
             subtitle_path = os.path.join(directory, os.path.split(subtitle_path)[1])
 

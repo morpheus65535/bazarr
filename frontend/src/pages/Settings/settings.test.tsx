@@ -1,5 +1,4 @@
-import { http } from "msw";
-import { HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import server from "@/tests/mocks/node";
 import { renderTest, RenderTestCase } from "@/tests/render";
 import SettingsLanguagesGeneralView from "./Languages/General";
@@ -22,6 +21,14 @@ import SettingsSonarrView from "./Sonarr";
 import SettingsSubtitleProcessingView from "./SubtitleProcessing";
 import SettingsUIView from "./UI";
 
+const mockSystemStatus = () => {
+  server.use(
+    http.get("/api/system/status", () => {
+      return HttpResponse.json({ data: {} });
+    }),
+  );
+};
+
 const languagesSetup = () => {
   server.use(
     http.get("/api/system/languages", () => {
@@ -35,24 +42,14 @@ const languagesSetup = () => {
       });
     }),
   );
-  server.use(
-    http.get("/api/system/status", () => {
-      return HttpResponse.json({});
-    }),
-  );
+  mockSystemStatus();
 };
 
 const cases: RenderTestCase[] = [
   {
     name: "general page",
     ui: SettingsGeneralView,
-    setupEach: () => {
-      server.use(
-        http.get("/api/system/status", () => {
-          return HttpResponse.json({});
-        }),
-      );
-    },
+    setupEach: mockSystemStatus,
   },
   {
     name: "languages general page",
@@ -166,6 +163,7 @@ const cases: RenderTestCase[] = [
   {
     name: "subtitle processing page",
     ui: SettingsSubtitleProcessingView,
+    setupEach: mockSystemStatus,
   },
   {
     name: "ui page",

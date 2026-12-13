@@ -76,6 +76,31 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     ],
   },
   {
+    key: "altyazidb",
+    name: "AltyaziDB",
+    description: "Turkish Subtitles Provider",
+    message: (
+      <>
+        An API key is required. It can be obtained on{" "}
+        <Anchor
+          href="https://altyazidb.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          AltyaziDB
+        </Anchor>
+        .
+      </>
+    ),
+    inputs: [
+      {
+        type: "password",
+        key: "api_key",
+        name: "API Key",
+      },
+    ],
+  },
+  {
     key: "animekalesi",
     name: "AnimeKalesi",
     description: "Turkish Anime Series Subtitles Provider",
@@ -96,10 +121,10 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     requiredIntegration: "anidb",
   },
   {
-    key: "animetosho_xyz",
-    name: "AnimeTosho.xyz",
+    key: "animetosho_net",
+    name: "AnimeTosho.net",
     description:
-      "AnimeTosho.xyz is a free, completely automated service which mirrors most torrents posted on TokyoTosho's anime category, Nyaa.si's English translated anime category and AniDex's anime category.",
+      "AnimeTosho.net is a free, completely automated service which mirrors most torrents posted on TokyoTosho's anime category, Nyaa.si's English translated anime category and AniDex's anime category.",
     requiredIntegration: "anidb",
   },
   {
@@ -217,13 +242,23 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
         name: "Fallback language",
         defaultValue: "en",
       },
+      {
+        type: "switch",
+        key: "use_mediainfo",
+        name: "Use mediainfo for language detection (detects region variants such as pt-BR that ffprobe may miss; requires the mediainfo binary)",
+      },
+      {
+        type: "switch",
+        key: "prefer_embedded",
+        name: "Prefer embedded subtitles (search embedded tracks first and skip other providers for any language they satisfy)",
+      },
     ],
     message:
       "Warning for cloud users: this provider needs to read the entire file in order to extract subtitles.",
   },
   {
-    key: "gestdown",
-    name: "Gestdown (Addic7ed proxy)",
+    key: "subvault",
+    name: "Subvault (Addic7ed proxy)",
     description: "Proxy for Addic7ed website. No need for login or cookies.",
   },
   {
@@ -453,7 +488,20 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
   {
     key: "prijevodionline",
     name: "Prijevodi Online",
-    description: "Prijevodi Online website. No need for login or cookies.",
+    message:
+      "API key required, in the form po_... Paid translations spend tokens from your account when downloaded.",
+    inputs: [
+      {
+        type: "password",
+        key: "api_key",
+        name: "API key",
+      },
+      {
+        type: "switch",
+        key: "allow_paid_translations",
+        name: "Allow paid translations (downloading one spends tokens from your account)",
+      },
+    ],
   },
   {
     key: "regielive",
@@ -528,6 +576,19 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     message: "Make sure to use a unique and credible user agent.",
   },
   {
+    key: "subhd",
+    name: "SubHD",
+    description: "Chinese Subtitles Provider (subhd.tv)",
+    inputs: [
+      {
+        type: "text",
+        key: "base_url",
+        name: "Base URL",
+        defaultValue: "https://subhd.tv",
+      },
+    ],
+  },
+  {
     key: "subsource",
     name: "subsource.net",
     message:
@@ -584,17 +645,6 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     key: "subssabbz",
     name: "Subs.sab.bz",
     description: "Bulgarian Subtitles Provider",
-  },
-  {
-    key: "subs4free",
-    name: "Subs4Free",
-    description: "Greek Subtitles Provider. Broken, may not work for some.",
-  },
-  {
-    key: "subs4series",
-    name: "Subs4Series",
-    description:
-      "Greek Subtitles Provider.\nRequires Anti-Captcha Provider to solve captchas for each download.",
   },
   { key: "subscenter", description: "Hebrew Subtitles Provider" },
   {

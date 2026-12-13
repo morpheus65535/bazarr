@@ -9,12 +9,12 @@ from typing import Callable
 
 from zipfile import ZipFile, is_zipfile
 from rarfile import RarFile, is_rarfile
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from requests import Session, Response
 from requests.exceptions import RequestException
 from guessit import guessit
 
-from babelfish import language_converters
+from babelfish import language_converters, LANGUAGE_MATRIX
 from subzero.language import Language
 from subliminal import Episode, Movie
 from subliminal.exceptions import (ConfigurationError, ProviderError, DownloadLimitExceeded, AuthenticationError,
@@ -106,10 +106,13 @@ class SubdlSubtitle(Subtitle):
             # series — only when the result is tied to the series by id. A
             # film_name search is fuzzy server-side and can return a different
             # show, and 'series' alone satisfies bazarr's series/episode guard.
-            if self.matched_id and video.series_imdb_id:
+            if self.matched_id:
                 matches.add('series')
-                matches.add('series_imdb_id')
-                # An IMDB match also confirms the year.
+                # The search was keyed on the IMDb id when there is one, and on
+                # the TMDB id otherwise (bazarr scores no series TMDB match).
+                if video.series_imdb_id:
+                    matches.add('series_imdb_id')
+                # An id match also confirms the year.
                 if video.year:
                     matches.add('year')
             elif self.matched_title:
@@ -169,6 +172,9 @@ class SubdlProvider(Provider):
     video_types = (Episode, Movie)
 
     def __init__(self, api_key=None, ai_translate=False, include_ai_translated=False):
+        # A key pasted with a trailing space or newline is sent as-is, refused
+        # as invalid and gets the provider disabled for 12 hours.
+        api_key = api_key.strip() if isinstance(api_key, str) else api_key
         if not api_key:
             raise ConfigurationError('Api_key must be specified')
 
@@ -357,8 +363,14 @@ class SubdlProvider(Provider):
 
         imdb_id = None
         tmdb_id = None
-        if isinstance(video, Episode) and video.series_imdb_id:
-            imdb_id = video.series_imdb_id
+        series_tmdb_id = None
+        if isinstance(video, Episode):
+            if video.series_imdb_id:
+                imdb_id = video.series_imdb_id
+            else:
+                # Only without an IMDb id, and never both: the API refuses a
+                # request whose two ids resolve to different titles.
+                series_tmdb_id = getattr(video, 'series_tmdb_id', None)
         elif isinstance(video, Movie):
             if video.imdb_id:
                imdb_id = video.imdb_id
@@ -382,13 +394,17 @@ class SubdlProvider(Provider):
         }
         if imdb_id:
             base_params['imdb_id'] = imdb_id
+        elif series_tmdb_id:
+            # A series with no IMDb id used to go straight to the fuzzy
+            # film_name search, which can resolve to another show.
+            base_params['tmdb_id'] = series_tmdb_id
         else:
             base_params['film_name'] = title
 
         # Results found via an id-based search may claim the id matches; results
         # found only by (fuzzy, server-side) film_name may not.
-        matched_id = bool(imdb_id)
-        matched_title = not imdb_id
+        matched_id = bool(imdb_id or series_tmdb_id)
+        matched_title = not matched_id
 
         all_items = []
         seen_ids = set()
@@ -439,6 +455,17 @@ class SubdlProvider(Provider):
             if not all_items and self._bazarr_policy['title_fallback_enabled']:
                 logger.debug('All season-filtered searches returned 0 results, falling back to title-only search')
                 merge(self._search(dict(base_params, type='tv'), 'title-only')[0], 'title-only')
+
+            # SubDL may not know the series under this TMDB id. Search by name
+            # as before, so the id is never worse than no id.
+            if not all_items and series_tmdb_id and title:
+                logger.debug('No subtitles found via TMDB id. Search instead with the series name')
+                name_params = dict(base_params, type='tv', film_name=title,
+                                   episode_number=video.episode, season_number=video.season)
+                name_params.pop('tmdb_id', None)
+                if merge(self._search(name_params, 'series name', paginate=True)[0], 'series name'):
+                    matched_id = False
+                    matched_title = True
         else:
             movie_items, first_payload = self._search(dict(base_params, type='movie'), 'movie', paginate=True)
             merge(movie_items, 'movie')
@@ -668,14 +695,17 @@ class SubdlProvider(Provider):
             return
 
         # The server already orders sources deliberately (English first for
-        # translation quality, non-HI before HI). Keep that order and only use
-        # release-name matching to break ties, since translations inherit the
-        # source subtitle's timing.
+        # translation quality, non-HI before HI). Language comes first here
+        # too: release matching only picks among sources of the same language,
+        # since translations inherit the source subtitle's timing. Ranking by
+        # matches alone let a Farsi source of the user's exact release beat
+        # the English one, so the Dutch file was a translation of a translation.
         def source_rank(indexed_source):
             index, source = indexed_source
             matches = set()
             utils.update_matches(matches, video, source.get('releases') or [])
-            return (-len(matches), index)
+            is_english = (source.get('language') or '').upper() == 'EN'
+            return (0 if is_english else 1, -len(matches), index)
 
         # One best source PER HI CLASS, not one overall: when an SDH source
         # happened to match the video's release best, every non-HI profile
@@ -829,7 +859,19 @@ class SubdlProvider(Provider):
     _NON_HI_RE = re.compile(
         r'(?<![a-z0-9])(non[\s._-]?(hi|sdh)|(hi|sdh)[\s._-]?remove[d]?|remove[d]?[\s._-]?(hi|sdh))(?![a-z0-9])',
         re.IGNORECASE)
-    _FORCED_RE = re.compile(r'(?<![a-z0-9])(forced|foreign[\s._-]?parts?)(?![a-z0-9])', re.IGNORECASE)
+    # ISO 639 three-letter codes (alpha-3 bibliographic, terminological and
+    # alpha-3 forms) so markers glued to a language code, like 'EngForced' or
+    # 'S04E01SpaForced', are recognised. The code must start a token, so
+    # ordinary words ending in 'forced' ('reinforced') still don't match.
+    _ISO3_CODES = '|'.join(sorted(
+        {code for row in LANGUAGE_MATRIX
+         for code in (row.alpha3, row.alpha3b, row.alpha3t) if code},
+        key=len, reverse=True))
+    _FORCED_RE = re.compile(
+        r'(?<![a-z0-9])forced(?![a-z0-9])'
+        r'|(?<![a-z])(?:' + _ISO3_CODES + r')[\s._-]?forced(?![a-z0-9])'
+        r'|(?<![a-z0-9])foreign[\s._-]?parts?(?![a-z0-9])',
+        re.IGNORECASE)
 
     @classmethod
     def _is_hearing_impaired(cls, item):
@@ -874,8 +916,13 @@ class SubdlProvider(Provider):
     def _is_forced(cls, item):
         # Forced markers appear in release names at least as often as in
         # comments, so read both. 'foreign' alone is too loose — it matches
-        # ordinary descriptions — hence 'foreign part(s)'.
-        for text in cls._item_texts(item):
+        # ordinary descriptions — hence 'foreign part(s)'. release_name is
+        # only checked here: HI detection must not read it.
+        texts = cls._item_texts(item)
+        release_name = item.get('release_name')
+        if isinstance(release_name, str):
+            texts.append(release_name)
+        for text in texts:
             if cls._FORCED_RE.search(text):
                 return True
 
@@ -924,6 +971,34 @@ class SubdlProvider(Provider):
         pasted into public issues.
         """
         return re.sub(r'(api_key=)[^&\s]+', r'\1<redacted>', str(url))
+
+    @staticmethod
+    def _is_subdl_url(url):
+        """True for https subdl.com and its subdomains: the only hosts given the key."""
+        parsed = urlparse(url)
+        host = (parsed.hostname or '').lower()
+        return parsed.scheme == 'https' and (host == 'subdl.com' or host.endswith('.subdl.com'))
+
+    MAX_DOWNLOAD_REDIRECTS = 5
+
+    def _get_download(self, url):
+        """GET a download url, sending the API key header to subdl.com only.
+
+        Redirects are followed here, one hop at a time, instead of by requests:
+        on a redirect to another host requests drops only ``Authorization`` and
+        would carry a custom ``x-api-key`` header along. Each hop decides again
+        from its own url, so the key never leaves subdl.com over https.
+        """
+        response = None
+        for _ in range(self.MAX_DOWNLOAD_REDIRECTS + 1):
+            headers = {'x-api-key': self.api_key} if self._is_subdl_url(url) else None
+            response = self.session.get(url, headers=headers, timeout=30, allow_redirects=False)
+            location = response.headers.get('location')
+            if not response.is_redirect or not location:
+                return response
+            url = urljoin(url, location)
+        # Still redirecting: checked() reports the 3xx as an unavailable service.
+        return response
 
     # AI translation jobs normally finish in well under a minute; poll with a
     # generous ceiling so a slow job still lands in the same download call.
@@ -979,12 +1054,15 @@ class SubdlProvider(Provider):
 
         download_link = urljoin("https://dl.subdl.com", subtitle.download_link)
         safe_link = self._redact(download_link)
-
+        # Search results already carry api_key= in the url (unpack_files urls
+        # too), but send the key as a header as well. dl.subdl.com reads the
+        # query first and the header second, so a link that lost its key still
+        # downloads as this account. Without a key it counts as anonymous, and
+        # anonymous downloads of older subtitles need a token from the
+        # subtitle's web page.
         subtitle.content = None
         try:
-            r = self.checked(
-                lambda: self.session.get(download_link, timeout=30)
-            )
+            r = self.checked(lambda: self._get_download(download_link))
         except SubdlRequestRejected as error:
             # A subtitle that no longer exists fails this download only; bazarr
             # falls through to the next candidate.
@@ -1051,6 +1129,41 @@ class SubdlProvider(Provider):
         except Exception:
             return {}
         return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _server_message(payload, default):
+        """The human-readable `message` of a JSON error, or `default`."""
+        message = payload.get('message') if isinstance(payload, dict) else None
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+        return default
+
+    PLANS_URL = 'https://subdl.com/pro?ref=bazarr'
+
+    @classmethod
+    def _limit_message(cls, explanation, payload):
+        """Say which limit was hit, when it resets and where the limits are.
+
+        Bazarr writes this text to its log when it throttles the provider. The
+        server's own message for a search limit is just "Daily Limit".
+        """
+        message = cls._server_message(payload, '')
+        if len(message.split()) > 2:
+            explanation = message
+        parts = [explanation.rstrip('.')]
+        reset_at = payload.get('resetAt') if isinstance(payload, dict) else None
+        if isinstance(reset_at, (str, int)) and not isinstance(reset_at, bool) and reset_at:
+            parts.append(f'resets at {reset_at}')
+        text = '; '.join(parts)
+        if 'subdl.com/' not in text:
+            text = f'{text}. Limits per plan: {cls.PLANS_URL}'
+        return text
+
+    @staticmethod
+    def _explained(explanation, payload):
+        """Our explanation, followed by the server's message when it sent one."""
+        message = SubdlProvider._server_message(payload, None)
+        return f'{explanation}: {message}' if message else explanation
 
     def _download_ai_translation(self, subtitle):
         """Submit a translation job for the chosen source subtitle, wait for it
@@ -1209,8 +1322,10 @@ class SubdlProvider(Provider):
         :return: The HTTP response object returned by the callable upon success.
         :rtype: Response
         :raises ProviderError: If a non-recoverable error or unhandled exception occurs.
-        :raises AuthenticationError: If the API key is invalid with a 403 response code.
-        :raises DownloadLimitExceeded: If the daily download limit is exceeded.
+        :raises AuthenticationError: If the API key is invalid with a 403 response code, including a download
+            refused with ``download_token_required`` (the key sent was not accepted).
+        :raises DownloadLimitExceeded: If the account's or the anonymous per-network daily download limit is
+            exceeded.
         :raises APIThrottled: If the API request rate limit is hit and retries are exhausted.
         """
         response = None
@@ -1224,50 +1339,66 @@ class SubdlProvider(Provider):
             if status_code == 402:
                 # Payment required: this request needs an active paid SubDL
                 # subscription. Retrying won't help until the user upgrades.
-                message = "Active paid SubDL subscription required"
                 payload = self._safe_json(response)
-                if payload.get('message'):
-                    message = payload['message']
-                raise ProviderError(message)
+                raise ProviderError(
+                    self._server_message(payload, "Active paid SubDL subscription required"))
             elif status_code == 403:
-                # Only an auth verdict from the API itself should disable the
-                # provider for 12 hours; an edge/WAF 403 is transient.
                 payload = self._safe_json(response)
+                if payload.get('error') == 'download_token_required':
+                    # dl.subdl.com asks for a subtitle-page token only when the
+                    # request carried no API key it accepts (unknown, blocked or
+                    # deleted) and the subtitle is an older one: an accepted key
+                    # is always exempt. This provider always sends its key, so
+                    # the key is what needs fixing, and retrying in 10 minutes
+                    # (APIThrottled) would only repeat the refusal.
+                    raise AuthenticationError(self._explained(
+                        'SubDL did not accept the API key for this download; '
+                        'check the SubDL API key in the provider settings', payload))
                 error = str(payload.get('error') or payload.get('message') or '').lower()
                 # Only a JSON verdict from our own API may disable the provider
                 # for 12 hours. A 403 with no parseable body is an edge/WAF
                 # challenge — transient, and not a statement about the key.
                 if payload and ('key' in error or 'auth' in error or 'forbidden' in error):
-                    raise AuthenticationError("Invalid API key")
-                raise APIThrottled(f"Request rejected with 403: {error or 'no reason given'}")
+                    raise AuthenticationError(self._server_message(payload, "Invalid API key"))
+                raise APIThrottled(
+                    f"Request rejected with 403: {self._server_message(payload, error or 'no reason given')}")
             elif status_code == 404:
                 raise SubdlRequestRejected("Resource not found")
             elif status_code == 429:
                 payload = self._safe_json(response)
-                if isinstance(payload, dict) and 'error' in payload:
-                    if payload['error'] in ['daily_limit', 'api_download_limit_exceeded']:
-                        raise DownloadLimitExceeded("Daily download limit exceeded")
-                    elif payload['error'] == 'rate_limit':
-                        if attempts < self.MAX_RETRY_ATTEMPTS:
-                            logger.debug("API request rate limit hit, waiting and trying again.")
-                            self._sleep_for_retry(response, default=15, label='Rate limit')
-                            return self.checked(fn, is_retry=True, retry_attempt=retry_attempt,
-                                                attempts=attempts + 1)
-                        raise APIThrottled("API request limit hit")
-                    elif payload['error'] == 'service_busy':
-                        if retry_attempt < 5 and attempts < self.MAX_RETRY_ATTEMPTS:
-                            logger.debug("API service is busy, waiting and trying again.")
-                            self._sleep_for_retry(response, default=5, label='Service busy')
-                            return self.checked(fn, is_retry=is_retry,
-                                                retry_attempt=retry_attempt + 1,
-                                                attempts=attempts + 1)
-                        raise ProviderError("API service is busy")
+                error = payload.get('error')
+                if error in ('daily_limit', 'api_download_limit_exceeded'):
+                    raise DownloadLimitExceeded(self._limit_message(
+                        'SubDL daily request limit reached for this API key'
+                        if error == 'daily_limit' else
+                        'SubDL daily download limit reached for this API key', payload))
+                elif error == 'download_limit_exceeded':
+                    # dl.subdl.com's per-network daily cap for downloads it
+                    # does not meter on an account: no key, an unknown or
+                    # blocked one, or a key whose plan has no download quota.
+                    raise DownloadLimitExceeded(self._explained(
+                        'SubDL daily limit for downloads without a usable API key reached', payload))
+                elif error == 'rate_limit':
+                    if attempts < self.MAX_RETRY_ATTEMPTS:
+                        logger.debug("API request rate limit hit, waiting and trying again.")
+                        self._sleep_for_retry(response, default=15, label='Rate limit')
+                        return self.checked(fn, is_retry=True, retry_attempt=retry_attempt,
+                                            attempts=attempts + 1)
+                    raise APIThrottled(self._server_message(payload, "API request limit hit"))
+                elif error == 'service_busy':
+                    if retry_attempt < 5 and attempts < self.MAX_RETRY_ATTEMPTS:
+                        logger.debug("API service is busy, waiting and trying again.")
+                        self._sleep_for_retry(response, default=5, label='Service busy')
+                        return self.checked(fn, is_retry=is_retry,
+                                            retry_attempt=retry_attempt + 1,
+                                            attempts=attempts + 1)
+                    raise ProviderError(self._server_message(payload, "API service is busy"))
                 raise APIThrottled(f'Rate limited without a usable error field: {payload}')
             elif 400 <= status_code < 500:
                 # A client error is about this one request (a rejected title, a
                 # malformed parameter) and says nothing about provider health.
                 payload = self._safe_json(response)
-                message = payload.get('error') or payload.get('message') or f'HTTP {status_code}'
+                message = payload.get('message') or payload.get('error') or f'HTTP {status_code}'
                 raise SubdlRequestRejected(f'Request rejected ({status_code}): {message}')
             elif status_code != 200:
                 payload = self._safe_json(response)

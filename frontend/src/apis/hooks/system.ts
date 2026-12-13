@@ -97,6 +97,10 @@ export const useSettingsMutation = (options?: { silent?: boolean }) => {
         queryKey: [QueryKeys.Plex, "libraries"],
       });
 
+      // Lets the onboarding tour advance only after the backend confirms the
+      // save, rather than on the button click.
+      window.dispatchEvent(new Event("bazarr-settings-saved"));
+
       if (!silent) {
         showNotification(
           notification.info("Settings saved", "Your changes have been saved"),
@@ -223,6 +227,26 @@ export const useCreateBackups = () => {
   });
 };
 
+export const useUploadBackups = () => {
+  const client = useQueryClient();
+  return useMutation({
+    mutationKey: [QueryKeys.System, QueryKeys.Backups],
+    mutationFn: (file: File) => api.system.uploadBackups(file),
+
+    onSuccess: () => {
+      void client.invalidateQueries({
+        queryKey: [QueryKeys.System, QueryKeys.Backups],
+      });
+      showNotification(
+        notification.success(
+          "Backup uploaded",
+          "The backup can now be restored from the backups list",
+        ),
+      );
+    },
+  });
+};
+
 export const useRestoreBackups = () => {
   const client = useQueryClient();
   return useMutation({
@@ -300,7 +324,7 @@ export const useSystem = () => {
 
       const redirectUrl = safeReturnTo
         ? `${Environment.baseUrl}${safeReturnTo}`
-        : Environment.baseUrl;
+        : `${Environment.baseUrl}/`;
 
       window.location.replace(redirectUrl);
     },
@@ -349,4 +373,20 @@ export const useSystem = () => {
 export const useSystemWebhookTestMutation = () =>
   useMutation({
     mutationFn: () => api.system.testWebhook(),
+  });
+
+export const useLapseTestMutation = () =>
+  useMutation({
+    mutationFn: (data: { url: string; path: string }) =>
+      api.system.testLapse(data.url, data.path),
+  });
+
+export const useOpenAICompatibleTranslatorTestMutation = () =>
+  useMutation({
+    mutationFn: (data: {
+      baseUrl: string;
+      model: string;
+      apiKey: string;
+      timeout: number;
+    }) => api.system.testOpenAICompatibleTranslator(data),
   });

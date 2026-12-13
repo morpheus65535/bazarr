@@ -18,6 +18,7 @@ region.configure(
     arguments={
         "filename": os.path.join(tempfile.gettempdir(), "subliminal_patch_tests.db")
     },
+    replace_existing_backend=True,
 )
 
 pytestmark = pytest.mark.skipif(

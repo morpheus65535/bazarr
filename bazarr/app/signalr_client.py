@@ -4,6 +4,7 @@ import logging
 import json
 import time
 import threading
+from urllib.parse import quote
 
 from requests import Session
 from signalr import Connection
@@ -46,6 +47,9 @@ class SonarrSignalrClientLegacy:
         self.connected = False
 
     def start(self):
+        if args.no_signalr or not settings.general.use_sonarr:
+            self.connected = False
+            return
         if get_sonarr_info.is_legacy():
             logging.warning(
                 f'BAZARR can only sync from Sonarr v3 SignalR feed to get real-time update. You should consider '
@@ -78,6 +82,7 @@ class SonarrSignalrClientLegacy:
                         scheduler.execute_job_now(taskid="update_series")
 
     def stop(self, log=True):
+        self.connected = False
         try:
             self.connection.close()
         except Exception:
@@ -89,8 +94,10 @@ class SonarrSignalrClientLegacy:
         if self.connection:
             if self.connection.started:
                 self.stop(log=False)
-        if settings.general.use_sonarr:
+        if settings.general.use_sonarr and not args.no_signalr:
             self.start()
+        else:
+            self.connected = False
 
     def exception_handler(self):
         sonarr_queue.clear()
@@ -120,6 +127,9 @@ class SonarrSignalrClient:
         self.connected = False
 
     def start(self):
+        if args.no_signalr or not settings.general.use_sonarr:
+            self.connected = False
+            return
         self.configure()
         logging.info('BAZARR trying to connect to Sonarr SignalR feed...')
         while self.connection.transport.state.value not in [0, 1, 2]:
@@ -129,15 +139,22 @@ class SonarrSignalrClient:
                 time.sleep(5)
 
     def stop(self):
+        self.connected = False
         logging.info('BAZARR SignalR client for Sonarr is now disconnected.')
         self.connection.stop()
 
     def restart(self):
         if self.connection:
-            if self.connection.transport.state.value in [0, 1, 2]:
+            # Stop the previous connection whatever its state: one that already lost its link still has a
+            # keep-alive checker that would keep reconnecting with the old API key.
+            try:
                 self.stop()
-        if settings.general.use_sonarr:
+            except Exception:
+                logging.debug('BAZARR could not cleanly stop the previous Sonarr SignalR connection.', exc_info=True)
+        if settings.general.use_sonarr and not args.no_signalr:
             self.start()
+        else:
+            self.connected = False
 
     def exception_handler(self):
         sonarr_queue.clear()
@@ -161,7 +178,7 @@ class SonarrSignalrClient:
     def configure(self):
         self.apikey_sonarr = settings.sonarr.apikey
         self.connection = HubConnectionBuilder() \
-            .with_url(f"{url_sonarr()}/signalr/messages?access_token={self.apikey_sonarr}",
+            .with_url(f"{url_sonarr()}/signalr/messages?access_token={quote(self.apikey_sonarr, safe='')}",
                       options={
                           "verify_ssl": False,
                           "headers": HEADERS
@@ -187,6 +204,9 @@ class RadarrSignalrClient:
         self.connected = False
 
     def start(self):
+        if args.no_signalr or not settings.general.use_radarr:
+            self.connected = False
+            return
         self.configure()
         logging.info('BAZARR trying to connect to Radarr SignalR feed...')
         while self.connection.transport.state.value not in [0, 1, 2]:
@@ -196,15 +216,22 @@ class RadarrSignalrClient:
                 time.sleep(5)
 
     def stop(self):
+        self.connected = False
         logging.info('BAZARR SignalR client for Radarr is now disconnected.')
         self.connection.stop()
 
     def restart(self):
         if self.connection:
-            if self.connection.transport.state.value in [0, 1, 2]:
+            # Stop the previous connection whatever its state: one that already lost its link still has a
+            # keep-alive checker that would keep reconnecting with the old API key.
+            try:
                 self.stop()
-        if settings.general.use_radarr:
+            except Exception:
+                logging.debug('BAZARR could not cleanly stop the previous Radarr SignalR connection.', exc_info=True)
+        if settings.general.use_radarr and not args.no_signalr:
             self.start()
+        else:
+            self.connected = False
 
     def exception_handler(self):
         radarr_queue.clear()
@@ -228,7 +255,7 @@ class RadarrSignalrClient:
     def configure(self):
         self.apikey_radarr = settings.radarr.apikey
         self.connection = HubConnectionBuilder() \
-            .with_url(f"{url_radarr()}/signalr/messages?access_token={self.apikey_radarr}",
+            .with_url(f"{url_radarr()}/signalr/messages?access_token={quote(self.apikey_radarr, safe='')}",
                       options={
                           "verify_ssl": False,
                           "headers": HEADERS

@@ -104,12 +104,13 @@ def make_movie(id="movie-1", name="Test Movie", imdb_id="tt0000001",
 
 
 def make_series(id="series-1", name="Test Show", imdb_id="tt0000002",
-                tvdb_id="100", path="/media/shows/Test Show (2020)"):
+                tvdb_id="100", path="/media/shows/Test Show (2020)", year=None):
     return {
         "Name": name,
         "Id": id,
         "Type": "Series",
         "Path": path,
+        **({"ProductionYear": year} if year else {}),
         "ProviderIds": {
             **({"Imdb": imdb_id} if imdb_id else {}),
             **({"Tvdb": str(tvdb_id)} if tvdb_id else {}),
@@ -176,7 +177,9 @@ class FakeJellyfinClient:
         self.episodes = {}  # {"series-1": {1: [make_episode(), ...]}}
 
         # Track calls for assertions
+        self.get_items_calls = []  # params of every get_items() call
         self.refresh_item_calls = []
+        self.refresh_item_modes = []  # (item_id, metadata_refresh_mode, image_refresh_mode)
         self.report_media_updated_calls = []
 
     def get_system_info(self) -> dict:
@@ -194,9 +197,15 @@ class FakeJellyfinClient:
             _validate_params(params, "/Items")
             if "fields" in params:
                 _validate_fields(params["fields"])
+        self.get_items_calls.append(dict(params))
+        items = self.items
+        if "years" in params:
+            # Like Jellyfin, only items with a matching production year pass the filter.
+            years = {int(y) for y in params["years"].split(",")}
+            items = [i for i in items if i.get("ProductionYear") in years]
         response = {
-            "Items": self.items,
-            "TotalRecordCount": len(self.items),
+            "Items": items,
+            "TotalRecordCount": len(items),
             "StartIndex": 0,
         }
         if _has_spec():
@@ -218,10 +227,13 @@ class FakeJellyfinClient:
             validate_response(response, "/Shows/{seriesId}/Episodes")
         return response["Items"]
 
-    def refresh_item(self, item_id: str) -> None:
+    def refresh_item(self, item_id: str, metadata_refresh_mode: str = 'ValidationOnly',
+                     image_refresh_mode: str = 'ValidationOnly') -> None:
         if _has_spec():
-            _validate_enum("ValidationOnly", "/Items/{itemId}/Refresh", "post", "metadataRefreshMode")
+            _validate_enum(metadata_refresh_mode, "/Items/{itemId}/Refresh", "post", "metadataRefreshMode")
+            _validate_enum(image_refresh_mode, "/Items/{itemId}/Refresh", "post", "imageRefreshMode")
         self.refresh_item_calls.append(item_id)
+        self.refresh_item_modes.append((item_id, metadata_refresh_mode, image_refresh_mode))
 
     def report_media_updated(self, path: str) -> None:
         body = {"Updates": [{"Path": path, "UpdateType": "Modified"}]}

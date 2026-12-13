@@ -64,6 +64,10 @@ class SystemApi extends BaseApi {
     await this.post("/backups");
   }
 
+  async uploadBackups(file: File) {
+    await this.post("/backups/upload", { file });
+  }
+
   async restoreBackups(filename: string) {
     await this.patch("/backups", { filename });
   }
@@ -145,6 +149,30 @@ class SystemApi extends BaseApi {
         "/webhooks/test",
       );
     return response.data;
+  }
+
+  async testOpenAICompatibleTranslator(data: {
+    baseUrl: string;
+    model: string;
+    apiKey: string;
+    timeout: number;
+  }) {
+    const response = await this.post<
+      DataWrapper<{ success: boolean; message: string }>
+    >("/translator/test", {
+      base_url: data.baseUrl,
+      model: data.model,
+      api_key: data.apiKey,
+      timeout: data.timeout,
+    });
+    return response.data.data;
+  }
+
+  async testLapse(url: string, path: string) {
+    const response = await this.post<
+      DataWrapper<{ success: boolean; message: string }>
+    >("/lapse/test", { url, path });
+    return response.data.data;
   }
 
   async search(query: string) {

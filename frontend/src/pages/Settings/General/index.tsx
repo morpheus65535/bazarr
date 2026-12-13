@@ -50,6 +50,21 @@ const SettingsGeneralView: FunctionComponent = () => {
           settingKey="settings-general-ip"
         ></Text>
         <Message>Valid IP address or '*' for all interfaces</Message>
+        <Chips
+          label="Allowed hosts"
+          settingKey="settings-general-allowed_hosts"
+          sanitizeFn={(values: string[] | null) =>
+            values
+              ?.map((item) => item.trim().toLowerCase())
+              .filter((item) => item !== "")
+          }
+        ></Chips>
+        <Message>
+          Host names Bazarr answers to, for example bazarr.lan or .example.lan
+          for a domain and its subdomains. Requests for other host names get 400
+          Bad Request. The listen address is always included. An empty list
+          accepts any host name, which leaves Bazarr open to DNS rebinding.
+        </Message>
         <Number
           label="Port"
           placeholder="6767"
@@ -84,12 +99,63 @@ const SettingsGeneralView: FunctionComponent = () => {
           placeholder="No Authentication"
           settingKey="settings-auth-type"
         ></Selector>
-        <CollapseBox settingKey="settings-auth-type">
+        <CollapseBox
+          settingKey="settings-auth-type"
+          on={(value) => value === "basic" || value === "form"}
+        >
           <Text label="Username" settingKey="settings-auth-username"></Text>
           <Password
             label="Password"
             settingKey="settings-auth-password"
           ></Password>
+          <Check
+            label="Allow iframe embedding"
+            settingKey="settings-auth-allow_iframe_embedding"
+          ></Check>
+          <Message>
+            Keep the login working when Bazarr is embedded in another site (e.g.
+            Home Assistant, Organizr). Only takes effect over HTTPS. Leave
+            disabled unless needed: it weakens protection against cross-site
+            request forgery.
+          </Message>
+        </CollapseBox>
+        <CollapseBox
+          settingKey="settings-auth-type"
+          on={(value) => value === "oidc"}
+        >
+          <Message>
+            OIDC disables local password login. API keys continue to work.
+          </Message>
+          <Text label="Issuer URL" settingKey="settings-auth-oidc_issuer" />
+          <Message>HTTPS issuer URL from your OpenID Connect provider.</Message>
+          <Text label="Client ID" settingKey="settings-auth-oidc_client_id" />
+          <Text
+            label="Redirect URI"
+            settingKey="settings-auth-oidc_redirect_uri"
+          />
+          <Message>
+            Your public HTTPS Bazarr URL followed by /auth/oidc/callback.
+            Include the base URL, if configured, and register this exact URI
+            with your provider. The client must support PKCE with S256.
+          </Message>
+          <Chips
+            label="Allowed subjects"
+            settingKey="settings-auth-oidc_allowed_subjects"
+          />
+          <Message>
+            Required: exact subject (sub) values from your provider. Each
+            allowed account has full administrator access. Usernames and email
+            addresses are not subject identifiers.
+          </Message>
+          <Text
+            label="Client secret file (optional)"
+            settingKey="settings-auth-oidc_client_secret_file"
+          />
+          <Message>
+            Leave blank for a public client. For a confidential client, supply
+            the secret through this file or the BAZARR_OIDC_CLIENT_SECRET
+            environment variable.
+          </Message>
         </CollapseBox>
         <Text
           label="API Key"
@@ -138,6 +204,26 @@ const SettingsGeneralView: FunctionComponent = () => {
         <Message>
           Allow third parties to make requests towards your Bazarr installation.
           Requires a restart of Bazarr when changed
+        </Message>
+        <Chips
+          label="Trusted Networks"
+          settingKey="settings-general-trusted_proxy"
+          sanitizeFn={(values: string[] | null) =>
+            values?.map((item) => item.trim()).filter((item) => item !== "")
+          }
+        ></Chips>
+        <Message>
+          IP addresses or CIDR networks of your reverse proxies, for example
+          172.17.0.0/16 for the Docker bridge network or 192.168.1.10 for a
+          single host. Use this when a proxy such as Caddy or Nginx terminates
+          HTTPS in front of Bazarr. Trusted Networks can set X-Forwarded-Proto,
+          which makes HTTPS work, and X-Forwarded-For, so login attempts are
+          throttled per real client. Requests from other addresses have their
+          forwarded headers ignored. Enter * only if the proxy address cannot be
+          pinned, since any client can then set its own X-Forwarded-For and
+          bypass login throttling. Leave empty if you do not use a reverse
+          proxy: Bazarr then accepts X-Forwarded-Proto from any client and logs
+          a warning. Changes apply without a restart.
         </Message>
       </Section>
       <Section header="Jobs Manager">

@@ -18,7 +18,7 @@ from utilities.helper import get_target_folder, force_unicode
 from utilities.path_mappings import path_mappings
 from app.database import (database, get_profiles_list, select, TableEpisodes, TableShows, get_audio_profile_languages,
                           get_profile_id, TableMovies)
-from app.jobs_queue import jobs_queue
+from app.jobs_queue import JobFailed, jobs_queue
 from app.notifier import send_notifications, send_notifications_movie
 from sonarr.history import history_log
 from radarr.history import history_log_movie
@@ -30,8 +30,6 @@ from bazarr.subtitles.cache import subtitle_cache
 from .pool import update_pools, _get_pool
 from .utils import get_video, _get_lang_obj, _get_scores, _set_forced_providers
 from .processing import process_subtitle
-
-
 def _build_release_info(subtitle):
     releases = []
     if hasattr(subtitle, 'release_info') and subtitle.release_info is not None:
@@ -44,6 +42,9 @@ def _build_release_info(subtitle):
         releases.extend(extra_release_info)
 
     return releases
+
+
+from .language_utils import format_episode_part, resolve_audio_language
 
 
 @update_pools
@@ -221,6 +222,7 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
                 saved_subtitles = save_subtitles(video.original_path, [subtitle],
                                                  single=settings.general.single_language,
                                                  tags=None,  # fixme
+                                                 m49_language_tag=settings.general.use_m49_language_tag,
                                                  directory=get_target_folder(path),
                                                  chmod=chmod,
                                                  formats=(subtitle.format,),
@@ -253,6 +255,12 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
     logging.debug(f'BAZARR Ended manually downloading Subtitles for file: {path}')
 
 
+def _fail_manual_download_job(job_id, job_details, error_message):
+    jobs_queue.update_job_name(job_id=job_id,
+                               new_job_name=f"Failed to manually download Subtitles for {job_details}: {error_message}")
+    raise JobFailed(error_message)
+
+
 def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode_id, hi, forced, use_original_format,
                                                 selected_provider, subtitle, job_id=None):
     if not job_id:
@@ -276,37 +284,36 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
         return 'Episode not found', 404
 
     title = episodeInfo.title
-    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {title} - "
-                                                           f"S{episodeInfo.season:02d}E{episodeInfo.episode:02d} - "
-                                                           f"{episodeInfo.episodeTitle}")
+    season_part = format_episode_part(episodeInfo.season)
+    episode_part = format_episode_part(episodeInfo.episode)
+    job_details = f"{title} - S{season_part}E{episode_part} - {episodeInfo.episodeTitle}"
+    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {job_details}")
     episodePath = path_mappings.path_replace(episodeInfo.path)
-    sceneName = episodeInfo.sceneName or "None"
+    sceneName = episodeInfo.sceneName or None
 
-    audio_language_list = get_audio_profile_languages(episodeInfo.audio_language)
-    if len(audio_language_list) > 0:
-        audio_language = audio_language_list[0]['name']
-    else:
-        audio_language = 'None'
+    audio_language = resolve_audio_language(get_audio_profile_languages(episodeInfo.audio_language), fallback=None)
 
     try:
         result = manual_download_subtitle(episodePath, audio_language, hi, forced, subtitle, selected_provider,
                                           sceneName, title, 'series', use_original_format,
                                           profile_id=get_profile_id(episode_id=sonarr_episode_id), job_id=job_id)
     except OSError:
-        return 'Unable to save subtitles file', 500
+        _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                  error_message='Unable to save subtitles file')
     else:
         if isinstance(result, str):
-            return result, 500
+            _fail_manual_download_job(job_id=job_id, job_details=job_details, error_message=result)
         elif result:
             store_subtitles(sonarr_episode_id)
             history_log(2, sonarr_series_id, sonarr_episode_id, result)
-            if not settings.general.dont_notify_manual_actions:
+            if not settings.general.dont_notify_manual_actions and hasattr(result, 'message'):
                 send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
+            jobs_queue.update_job_name(job_id=job_id,
+                                       new_job_name=f"Manually downloaded Subtitles for {job_details}")
             return '', 204
-    finally:
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloaded Subtitles for {title} - "
-                                                               f"S{episodeInfo.season:02d}E{episodeInfo.episode:02d} - "
-                                                               f"{episodeInfo.episodeTitle}")
+        else:
+            _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                      error_message='Something went wrong, check the logs for error')
 
 
 def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_original_format, selected_provider, subtitle,
@@ -327,61 +334,81 @@ def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_origina
         return 'Movie not found', 404
 
     title = movieInfo.title
-    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {title} "
-                                                           f"({movieInfo.year})")
+    job_details = f"{title} ({movieInfo.year})"
+    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloading Subtitles for {job_details}")
     moviePath = path_mappings.path_replace_movie(movieInfo.path)
-    sceneName = movieInfo.sceneName or "None"
+    sceneName = movieInfo.sceneName or None
 
-    audio_language_list = get_audio_profile_languages(movieInfo.audio_language)
-    if len(audio_language_list) > 0:
-        audio_language = audio_language_list[0]['name']
-    else:
-        audio_language = 'None'
+    audio_language = resolve_audio_language(get_audio_profile_languages(movieInfo.audio_language), fallback=None)
 
     try:
         result = manual_download_subtitle(moviePath, audio_language, hi, forced, subtitle, selected_provider,
                                           sceneName, title, 'movie', use_original_format,
                                           profile_id=get_profile_id(movie_id=radarr_id), job_id=job_id)
     except OSError:
-        return 'Unable to save subtitles file', 500
+        _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                  error_message='Unable to save subtitles file')
     else:
         if isinstance(result, str):
-            return result, 500
+            _fail_manual_download_job(job_id=job_id, job_details=job_details, error_message=result)
         elif result:
             store_subtitles_movie(radarr_id)
             history_log_movie(2, radarr_id, result)
-            if not settings.general.dont_notify_manual_actions:
+            if not settings.general.dont_notify_manual_actions and hasattr(result, 'message'):
                 send_notifications_movie(radarr_id, result.message)
+            jobs_queue.update_job_name(job_id=job_id,
+                                       new_job_name=f"Manually downloaded Subtitles for {job_details}")
             return '', 204
-    finally:
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Manually downloaded Subtitles for {title} "
-                                                               f"({movieInfo.year})")
+        else:
+            _fail_manual_download_job(job_id=job_id, job_details=job_details,
+                                      error_message='Something went wrong, check the logs for error')
 
 
 def _get_language_obj(profile_id):
     language_set = set()
     hi_excluded_keys = set()
 
-    profile = get_profiles_list(profile_id=int(profile_id))
-    language_items = profile['items']
-    original_format = profile['originalFormat']
+    try:
+        normalized_profile_id = int(profile_id)
+    except (TypeError, ValueError):
+        return language_set, False, hi_excluded_keys
+
+    profile = get_profiles_list(profile_id=normalized_profile_id)
+    if not isinstance(profile, dict):
+        return language_set, False, hi_excluded_keys
+
+    language_items = profile.get('items')
+    if not isinstance(language_items, list):
+        language_items = []
+    original_format = profile.get('originalFormat', False)
 
     for language in language_items:
-        forced = language['forced']
-        hi = language['hi']
-        language = language['language']
+        if not isinstance(language, dict):
+            continue
 
-        lang = alpha3_from_alpha2(language)
+        forced = language.get('forced')
+        hi = language.get('hi')
+        language_code = language.get('language')
+        if not isinstance(language_code, str) or not language_code.strip():
+            continue
 
-        lang_obj = _get_lang_obj(lang)
+        lang = alpha3_from_alpha2(language_code)
+        if not lang:
+            continue
 
-        if forced == "True":
+        try:
+            lang_obj = _get_lang_obj(lang)
+        except (AttributeError, TypeError, ValueError):
+            continue
+
+        forced = forced is True or forced == "True"
+        if forced:
             lang_obj = Language.rebuild(lang_obj, forced=True)
 
-        if hi == "True":
+        if hi is True or hi == "True":
             lang_obj = Language.rebuild(lang_obj, hi=True)
         elif hi == HI_EXCLUDED:
-            hi_excluded_keys.add((lang, forced == "True"))
+            hi_excluded_keys.add((lang, forced))
 
         language_set.add(lang_obj)
 

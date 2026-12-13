@@ -205,7 +205,7 @@ class TitrariProvider(Provider, ProviderSubtitleArchiveMixin):
 
         search_response = self.session.get(self.api_url, params=params, timeout=15)
 
-        if search_response.status_code == 404 and 'Too many requests' in search_response.content:
+        if search_response.status_code == 404 and 'Too many requests' in search_response.text:
             raise TooManyRequests(search_response.content)
 
         search_response.raise_for_status()

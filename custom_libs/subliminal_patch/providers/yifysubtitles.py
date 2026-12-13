@@ -118,6 +118,20 @@ class YifySubtitlesProvider(Provider):
     def terminate(self):
         self.session.close()
 
+    @staticmethod
+    def _normalize_language_name(name: str) -> str:
+        """Reduce a language label to lowercase ASCII letters for comparison.
+
+        YIFY renders labels in lowercase with underscores (for example
+        ``brazilian_portuguese`` or ``farsi_persian``), while ``YifyLanguages``
+        uses title case with slashes (``Farsi/Persian``). Keeping only letters
+        makes both forms comparable.
+
+        :param name: Language label taken from the page or from ``YifyLanguages``.
+        :return: Lowercase string containing only the letters a-z.
+        """
+        return re.sub(r'[^a-z]', '', name.lower())
+
     def _parse_row(self, row, languages, server_url):
         td = row.findAll('td')
         rating = int(td[0].text)
@@ -127,7 +141,14 @@ class YifySubtitlesProvider(Provider):
         hi = True if td[3].find('span', {'class': 'hi-subtitle'}) else False
         uploader = td[4].text
 
-        _, l, c = next(x for x in self.YifyLanguages if x[0] == sub_lang)
+        target = self._normalize_language_name(sub_lang)
+        match = next((x for x in self.YifyLanguages
+                      if self._normalize_language_name(x[0]) == target), None)
+        if match is None:
+            logger.debug('Skipping YIFY subtitle with unsupported language %r', sub_lang)
+            return []
+
+        _, l, c = match
         lang = Language(l, c)
 
         # set subtitle language to hi if it's hearing_impaired
@@ -163,8 +184,8 @@ class YifySubtitlesProvider(Provider):
         for row in rows:
             try:
                 subtitles = subtitles + self._parse_row(row, languages, self.server_url)
-            except Exception as e:
-                pass
+            except Exception:
+                logger.debug('Failed to parse YIFY subtitle row', exc_info=True)
 
         subtitles.sort(key=lambda x: x.rating, reverse=True)
         return subtitles
