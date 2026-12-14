@@ -9,6 +9,7 @@ import subliminal
 from subzero.language import Language
 from subliminal_patch.core import save_subtitles
 from subliminal_patch.core_persistent import download_best_subtitles
+from subliminal_patch.exceptions import SubtitleNotSaved
 
 from app.config import settings, get_array_from
 from app.database import (TableEpisodes, TableMovies, TableSportsEvents, TableMissingSubtitles, database, select, get_profiles_list,
@@ -310,12 +311,13 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                                              formats=subtitle_formats,
                                                              path_decoder=force_unicode
                                                              )
-                        # for decode/reencode errors ONLY, add the subtitles file to the blacklist so they're not re-tried endlessly.
-                        # Purposely only catches UnicodeError as an IO error etc should not blacklist a file. UnicodeError handles
-                        # UnicodeEncodeError, UnicodeDecodeError and UnicodeTranslateError cases.
-                        except UnicodeError as e:
+                        # for decode/reencode errors and subtitles the mods can't parse ONLY, add the subtitles file to the
+                        # blacklist so they're not re-tried endlessly. Purposely doesn't catch anything else as an IO error etc
+                        # should not blacklist a file. UnicodeError handles UnicodeEncodeError, UnicodeDecodeError and
+                        # UnicodeTranslateError cases.
+                        except (UnicodeError, SubtitleNotSaved) as e:
                             logging.exception(
-                                f'BAZARR Cannot decode Subtitles file for this file {path}: {str(e)}')
+                                f'BAZARR Cannot decode or parse Subtitles file for this file {path}: {str(e)}')
                             _blacklist_unusable_subtitles(video, subtitles, media_type, language,
                                                           getattr(e, 'bazarr_failed_subtitle', None))
                         except Exception as e:
@@ -383,7 +385,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
 
 
 def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed_subtitle=None):
-    # A subtitle we cannot decode will be downloaded and fail to save again,
+    # A subtitle we cannot decode or parse will be downloaded and fail to save again,
     # so record it as bad rather than retrying it forever.
     ids = {
         'radarrId': getattr(video, 'radarrId', None),
@@ -396,7 +398,7 @@ def _blacklist_unusable_subtitles(video, subtitles, media_type, language, failed
     # save_subtitles tags the exception with the subtitle it choked on. Without
     # that tag we cannot tell which one failed, so fall back to the whole batch.
     for subtitle in [failed_subtitle] if failed_subtitle is not None else subtitles:
-        logging.info(f'BAZARR blacklisting undecodable subtitle {subtitle.id} from {subtitle.provider_name}')
+        logging.info(f'BAZARR blacklisting unusable subtitle {subtitle.id} from {subtitle.provider_name}')
         blacklist_subtitle(subtitle.provider_name, subtitle.id, media_type, ids, language)
 
 

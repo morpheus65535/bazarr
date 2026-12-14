@@ -55,7 +55,13 @@ class SubtitleModifications(object):
                 if 'remove_tags' not in mods:
                     from_string_additional_kwargs = {'keep_html_tags': True, 'keep_unknown_html_tags': True,
                                                      'keep_ssa_tags': True}
-                self.f = pysubs2.SSAFile.from_string(content, **from_string_additional_kwargs)
+                try:
+                    self.f = pysubs2.SSAFile.from_string(content, **from_string_additional_kwargs)
+                except pysubs2.exceptions.FormatAutodetectionError as e:
+                    # A timecode in the dialogue of an SRT (a line like "00:00:33:20") also looks like TMP.
+                    if 'srt' not in e.formats:
+                        raise
+                    self.f = pysubs2.SSAFile.from_string(content, format_='srt', **from_string_additional_kwargs)
         except (IOError,
                 UnicodeDecodeError,
                 pysubs2.exceptions.UnknownFPSError,
