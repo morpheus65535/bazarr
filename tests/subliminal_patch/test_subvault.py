@@ -45,6 +45,8 @@ def test_list_subtitles_inexistent(episodes):
 
 @pytest.fixture
 def subtitle():
+    # The provider resolved an episode record for this candidate, so it carries
+    # a confirmed identity. Without that state the adapter only claims the series.
     return SubvaultSubtitle(
         Language.fromietf("fr"),
         {
@@ -54,6 +56,7 @@ def subtitle():
             "downloadUri": "/subtitles/download/d28b4d5b-7dcc-47b3-8232-fb02f081d135",
             "qualities": [],
         },
+        episode_state="confirmed",
     )
 
 
