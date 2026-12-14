@@ -3,7 +3,9 @@
 import os
 import platform
 import logging
+import rarfile
 import requests
+import shutil
 import json
 import hashlib
 import stat
@@ -167,3 +169,42 @@ def get_binary(name: str) -> str:
             else:
                 logging.debug(f'BAZARR returning this new binary: {exe}')
                 return exe
+
+
+_RAR_TOOL_CANDIDATES = (
+    ('unar', 'unar', {'unrar': False, 'unar': True, 'bsdtar': False, 'sevenzip': False, 'force': True}),
+    ('unrar', 'UnRAR', {'unrar': True, 'unar': False, 'bsdtar': False, 'sevenzip': False, 'force': True}),
+    ('7z', '7zip', {'unrar': False, 'unar': False, 'bsdtar': False, 'sevenzip': True, 'force': True}),
+)
+
+
+def _try_configure_rar_tool(cmd, display_name, exe, setup_kwargs):
+    """Configure rarfile for one candidate tool executable and return exe on success."""
+    rarfile.UNAR_TOOL = exe if cmd == 'unar' else None
+    rarfile.UNRAR_TOOL = exe if cmd == 'unrar' else None
+    rarfile.SEVENZIP_TOOL = exe if cmd == '7z' else None
+    rarfile.tool_setup(**setup_kwargs)
+    logging.debug("Using %s from: %s", display_name, exe)
+    return exe
+
+
+def configure_rar_tool():
+    """Prefer an already-installed archive tool on PATH before falling back to binary downloads."""
+    for cmd, display_name, setup_kwargs in _RAR_TOOL_CANDIDATES:
+        exe = shutil.which(cmd)
+        if not exe:
+            continue
+        try:
+            return _try_configure_rar_tool(cmd, display_name, exe, setup_kwargs)
+        except rarfile.RarCannotExec:
+            logging.debug("Archive tool %s from PATH (%s) is not usable", cmd, exe)
+
+    for cmd, display_name, setup_kwargs in _RAR_TOOL_CANDIDATES:
+        try:
+            exe = get_binary(cmd)
+            return _try_configure_rar_tool(cmd, display_name, exe, setup_kwargs)
+        except (BinaryNotFound, rarfile.RarCannotExec):
+            continue
+
+    logging.error("BAZARR requires a rar archive extraction utilities (unrar, unar, 7zip) and it can't be found.")
+    raise BinaryNotFound

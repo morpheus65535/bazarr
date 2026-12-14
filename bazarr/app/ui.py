@@ -82,7 +82,7 @@ def catch_all(path):
     # PWA Assets are returned from frontend root folder
     if path in pwa_assets or path.startswith('workbox-'):
         fullpath = os.path.realpath(os.path.join(frontend_build_path, path))
-        if not Path(fullpath).is_relative_to(os.path.realpath(frontend_build_path)):
+        if not Path(fullpath).is_relative_to(os.path.realpath(frontend_build_path)) or not os.path.isfile(fullpath):
             return '', 404
         return send_file(fullpath)
 
