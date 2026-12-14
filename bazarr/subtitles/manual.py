@@ -47,6 +47,19 @@ def _build_release_info(subtitle):
 from .language_utils import format_episode_part, resolve_audio_language
 
 
+def _matches_series_episode(subtitle, matches):
+    """Return True when a manual search may show this candidate for a series.
+
+    Manual results use the same requirement as the automatic path: an episode
+    candidate must identify the series, the season and the episode. A verifiable
+    hash match is accepted without those fields.
+    """
+    if not subtitle.hash_verifiable and "hash" in matches:
+        return True
+
+    return {"series", "season", "episode"}.issubset(matches)
+
+
 @update_pools
 def manual_search(path, profile_id, providers, sceneName, title, media_type):
     logging.debug(f'BAZARR Manually searching subtitles for this file: {path}')
@@ -99,17 +112,12 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
                     continue
 
                 # skip wrong season/episodes
-                if media_type == "series":
-                    can_verify_series = True
-                    if not s.hash_verifiable and "hash" in matches:
-                        can_verify_series = False
-
-                    if can_verify_series and not {"series", "season", "episode"}.issubset(matches):
-                        try:
-                            logging.debug(f"BAZARR Skipping {s}, because it doesn't match our series/episode")
-                        except TypeError:
-                            logging.debug("BAZARR Ignoring invalid subtitles")
-                        continue
+                if media_type == "series" and not _matches_series_episode(s, matches):
+                    try:
+                        logging.debug(f"BAZARR Skipping {s}, because it doesn't match our series/episode")
+                    except TypeError:
+                        logging.debug("BAZARR Ignoring invalid subtitles")
+                    continue
 
                 if s.hearing_impaired or normal:
                     matches.add('hearing_impaired')

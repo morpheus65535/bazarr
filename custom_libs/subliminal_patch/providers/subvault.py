@@ -31,17 +31,16 @@ _UNRESOLVED = "unresolved"
 
 
 def _normalize_title(value):
-    """Fold a title to lowercase words so case, accents and width do not matter."""
+    """Fold a title so case and composition do not matter, but meaning does."""
     if not isinstance(value, str):
         return ""
-    value = unicodedata.normalize("NFKD", value)
-    value = "".join(char for char in value if not unicodedata.combining(char))
-    # Keep every Unicode letter and digit. An ASCII-only filter collapses
-    # Japanese or Cyrillic titles to an empty string, so two different titles
-    # would compare equal and both be rejected.
-    return " ".join(
-        "".join(char if char.isalnum() else " " for char in value.casefold()).split()
-    )
+    # NFC keeps composed forms together. Strip nothing: combining marks carry
+    # meaning, so removing them turns かぎ into かき and drops Indic vowel signs.
+    folded = [
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " "
+        for char in unicodedata.normalize("NFC", value).casefold()
+    ]
+    return " ".join("".join(folded).split())
 
 
 def _episode_state(episode, video):

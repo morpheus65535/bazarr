@@ -166,3 +166,16 @@ def test_non_latin_title_confirms_identity(requests_mock):
     subtitles = _list_subtitles(requests_mock, video, "パートナー")
     assert subtitles
     assert {"title", "season", "episode"} <= subtitles[0].get_matches(video)
+
+
+def test_voicing_marks_are_not_dropped():
+    assert _normalize_title("かき") != _normalize_title("かぎ")
+    assert _normalize_title("パートナー") != _normalize_title("ハートナー")
+
+
+def test_indic_vowel_signs_are_not_dropped():
+    assert _normalize_title("दिन") != _normalize_title("देन")
+
+
+def test_composed_and_decomposed_titles_are_equal():
+    assert _normalize_title("Café") == _normalize_title("Cafe\u0301")
