@@ -36,6 +36,7 @@ const baseStatus: System.Status = {
   python_version: "3.10",
   radarr_version: "4.0",
   sonarr_version: "3.0",
+  sportarr_version: "",
   start_time: 0,
   timezone: "UTC",
   cpu_cores: 4,
@@ -93,6 +94,19 @@ describe("SystemStatusView", () => {
     renderPage([], { package_version: "" });
 
     expect(screen.queryByText("Package Version")).not.toBeInTheDocument();
+  });
+
+  it("should show the Sportarr version when Sportarr is enabled", () => {
+    renderPage([], { sportarr_version: "4.1.12.1122" });
+
+    expect(screen.getByText("Sportarr Version")).toBeInTheDocument();
+    expect(screen.getByText("4.1.12.1122")).toBeInTheDocument();
+  });
+
+  it("should hide the Sportarr version when Sportarr is disabled", () => {
+    renderPage([], { sportarr_version: "" });
+
+    expect(screen.queryByText("Sportarr Version")).not.toBeInTheDocument();
   });
 
   it("should update uptime on interval", () => {

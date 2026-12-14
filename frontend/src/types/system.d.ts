@@ -41,6 +41,7 @@ declare namespace System {
     python_version: string;
     radarr_version: string;
     sonarr_version: string;
+    sportarr_version: string;
     start_time: number;
     timezone: string;
     cpu_cores: number;

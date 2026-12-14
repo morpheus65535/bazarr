@@ -32,6 +32,10 @@ const AppSpotlight: FunctionComponent = () => {
     if (!searchResults?.length) return [];
 
     return searchResults.reduce<SpotlightActionData[]>((acc, v) => {
+      if ("sportarrLeagueId" in v) {
+        return acc;
+      }
+
       if (v.sonarrSeriesId != null) {
         const link = `/series/${v.sonarrSeriesId}`;
         acc.push({
@@ -60,6 +64,27 @@ const AppSpotlight: FunctionComponent = () => {
     }, []);
   }, [searchResults, navigate]);
 
+  const sportsActions = useMemo<SpotlightActionData[]>(() => {
+    if (!searchResults?.length) return [];
+
+    return searchResults.reduce<SpotlightActionData[]>((acc, v) => {
+      if ("sportarrLeagueId" in v) {
+        const link = `/sports/${v.sportarrLeagueId}`;
+        acc.push({
+          id: link,
+          label: v.sport ? `${v.title} (${v.sport})` : v.title,
+          description: "League",
+          leftSection: (
+            <Image src={v.poster ?? undefined} w={55} h={78} fit="cover" />
+          ),
+          onClick: () => navigate(link),
+        });
+      }
+
+      return acc;
+    }, []);
+  }, [searchResults, navigate]);
+
   const actions = useMemo<
     (SpotlightActionData | SpotlightActionGroupData)[]
   >(() => {
@@ -73,8 +98,12 @@ const AppSpotlight: FunctionComponent = () => {
       result.push({ group: "Series & Movies", actions: searchActions });
     }
 
+    if (sportsActions.length > 0) {
+      result.push({ group: "Sports", actions: sportsActions });
+    }
+
     return result;
-  }, [navActions, searchActions]);
+  }, [navActions, searchActions, sportsActions]);
 
   return (
     <Spotlight
