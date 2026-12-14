@@ -259,6 +259,11 @@ wlm = WhisperLanguageManager(whisper_language_data)
 
 logger = logging.getLogger(__name__)
 
+# whisper-asr-webservice /detect-language uses only the first 30 s of audio (unless its VAD
+# filter is on), so language detection encodes no more than that instead of the whole track.
+DETECT_SECONDS = 30
+
+
 def set_log_level(newLevel="INFO"):
     newLevel = newLevel.upper()
     # print(f'WhisperAI log level changing from {logging._levelToName[logger.getEffectiveLevel()]} to {newLevel}')
@@ -442,7 +447,7 @@ class WhisperAIProvider(Provider):
             return 0
 
     @functools.lru_cache(2)
-    def encode_audio_stream(self, path, ffmpeg_path, audio_stream_language=None):
+    def encode_audio_stream(self, path, ffmpeg_path, audio_stream_language=None, max_seconds=None):
         logger.debug("Encoding audio stream to WAV with ffmpeg")
 
         try:
@@ -485,7 +490,8 @@ class WhisperAIProvider(Provider):
             ) if audio_stream_language else None
             map_arg = f"0:{stream_index}" if stream_index is not None else "0:a:0"  # 0:a:0 = first audio stream, avoids mapping all streams if no language matched
 
-            out = inp.output("-", format="s16le", acodec="pcm_s16le", ac=1, ar=16000, af=audio_filter, map=map_arg)
+            out = inp.output("-", format="s16le", acodec="pcm_s16le", ac=1, ar=16000, af=audio_filter, map=map_arg,
+                             **({"t": max_seconds} if max_seconds else {}))
 
             start_time = time.time()
             out, _ = out.run(cmd=[ffmpeg_path, "-nostdin"], capture_stdout=True, capture_stderr=True) 
@@ -502,7 +508,7 @@ class WhisperAIProvider(Provider):
 
     @functools.lru_cache(2048)
     def detect_language(self, path) -> Language:
-        out = self.encode_audio_stream(path, self.ffmpeg_path)
+        out = self.encode_audio_stream(path, self.ffmpeg_path, None, DETECT_SECONDS)
 
         if out is None:
             logger.info(f'WhisperAI cannot detect language of "{path}" because of missing/bad audio stream')
