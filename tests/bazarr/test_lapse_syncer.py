@@ -35,6 +35,14 @@ def _fake_lapse(tmp_path, returncode=0, result=None, body=""):
     return str(exe)
 
 
+@pytest.fixture(autouse=True)
+def default_track_settings(monkeypatch):
+    # The track options come from the user's config file, so pin the defaults the command assertions rely on.
+    monkeypatch.setattr(lapse_module.settings.subsync, "force_audio", False)
+    monkeypatch.setattr(lapse_module.settings.subsync, "use_original_language", False)
+    monkeypatch.setattr(lapse_module.settings.subsync, "auto_use_original_language", False)
+
+
 @pytest.fixture
 def subtitle(tmp_path):
     srt = tmp_path / "movie.en.srt"

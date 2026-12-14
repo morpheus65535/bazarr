@@ -83,6 +83,29 @@ describe("Settings test buttons", () => {
     await screen.findByRole("button", { name: "1.0" });
   });
 
+  it("ProviderTestButton with checkRoot reads the version from the URL root", async () => {
+    const rootUrlTest = vitest
+      .fn()
+      .mockResolvedValue({ status: true, version: "3.5.2", code: 200 });
+    vi.spyOn(api.utils, "rootUrlTest").mockImplementation(rootUrlTest);
+
+    renderWithSettings(
+      <ProviderTestButton
+        category="flaresolverr"
+        settingKey="settings-flaresolverr-url"
+        checkRoot
+      ></ProviderTestButton>,
+      { flaresolverr: { url: "http://10.0.0.4:8191" } } as unknown as Settings,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Test Connection" }),
+    );
+
+    expect(rootUrlTest).toHaveBeenCalledWith("http", "10.0.0.4:8191/");
+    await screen.findByRole("button", { name: "3.5.2" });
+  });
+
   it("ProviderTestButton keeps the endpoint's scheme and path", async () => {
     const providerUrlTest = vitest
       .fn()

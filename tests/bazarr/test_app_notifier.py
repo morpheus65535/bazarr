@@ -75,3 +75,61 @@ def test_expand_notifier_url_concatenation_blanks_missing_bazarr_key():
 
     assert 'path=%2Fmedia%2FMovies%2FMy%20Movie%20%282024%29.mkv' in result
     assert '{bazarr_episode_path}' not in result
+
+
+class FakeApprise:
+    sent = []
+
+    def __init__(self, asset=None):
+        self.urls = []
+
+    def add(self, url):
+        self.urls.append(url)
+
+    def __len__(self):
+        return len(self.urls)
+
+    def notify(self, **kwargs):
+        FakeApprise.sent.append((self.urls, kwargs))
+
+
+def _run(monkeypatch, enhanced, names, message):
+    FakeApprise.sent = []
+    monkeypatch.setattr(notifier, 'Apprise', FakeApprise)
+    monkeypatch.setattr(notifier.settings.general, 'enhanced_notifications', enhanced, raising=False)
+    providers = [type('P', (), {'name': n, 'url': f'{n.lower()}://x'})() for n in names]
+    notifier._send(providers, {}, 'A & B (2020)', message, [('IMDb', 'https://www.imdb.com/title/tt1')])
+    return {url: kw for urls, kw in FakeApprise.sent for url in urls}
+
+
+RESULT = 'Portuguese subtitles upgraded from OpenSubtitles with a score of 92.5%.'
+
+
+def test_send_enhanced_applies_to_all_providers_except_webhooks(monkeypatch):
+    sent = _run(monkeypatch, True, ['Telegram', 'Discord', 'JSON'], RESULT)
+
+    for name in ('telegram', 'discord'):
+        assert sent[f'{name}://x']['title'] == 'Bazarr - Subtitle Upgraded'
+        assert sent[f'{name}://x']['body'] == ('A & B (2020)\nLanguage: Portuguese\nProvider: OpenSubtitles\n'
+                                               'Score: 92.5%\nIMDb: https://www.imdb.com/title/tt1')
+    assert sent['json://x'] == {'title': 'Bazarr notification', 'body': f'A & B (2020) : {RESULT}'}
+
+
+def test_send_enhanced_no_missing_subtitles_title(monkeypatch):
+    sent = _run(monkeypatch, True, ['Telegram'], 'There are no missing subtitles in this movie.')
+
+    assert sent['telegram://x']['title'] == 'Bazarr - No Missing Subtitles'
+    assert sent['telegram://x']['body'].startswith('A & B (2020)\nThere are no missing subtitles')
+
+
+def test_send_enhanced_unrecognised_message_uses_generic_title(monkeypatch):
+    sent = _run(monkeypatch, True, ['Telegram'], 'Something else happened.')
+
+    assert sent['telegram://x']['title'] == 'Bazarr - Notification'
+
+
+def test_send_unchanged_when_enhanced_disabled(monkeypatch):
+    sent = _run(monkeypatch, False, ['Telegram', 'Discord'], RESULT)
+
+    for name in ('telegram', 'discord'):
+        assert sent[f'{name}://x'] == {'title': 'Bazarr notification', 'body': f'A & B (2020) : {RESULT}'}

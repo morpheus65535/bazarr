@@ -24,6 +24,7 @@ from subliminal import refiner_manager
 from concurrent.futures import as_completed
 
 from .extensions import provider_registry
+from .http import provider_context
 from .exceptions import MustGetBlacklisted
 from .score import compute_score, MAX_SCORES
 from subliminal.utils import hash_napiprojekt, hash_opensubtitles, hash_shooter, hash_thesubdb
@@ -112,7 +113,8 @@ class _ProviderConfigs(dict):
             logger.debug("Config changed. Restarting provider: %s", key)
             try:
                 provider = provider_registry[key](**registered_val)  # type: ignore
-                provider.initialize()
+                with provider_context(key):
+                    provider.initialize()
             except Exception as error:
                 self._pool.throttle_callback(key, error)
             else:
@@ -309,7 +311,8 @@ class SZProviderPool(ProviderPool):
         if name not in self.initialized_providers:
             logger.info('Initializing provider %s', name)
             provider = provider_registry[name](**self.provider_configs.get(name, {}))
-            provider.initialize()
+            with provider_context(name):
+                provider.initialize()
             self.initialized_providers[name] = provider
 
         return self.initialized_providers[name]
@@ -331,6 +334,11 @@ class SZProviderPool(ProviderPool):
         del self.initialized_providers[name]
 
     def list_subtitles_provider(self, provider, video, languages):
+        """Run :meth:`_list_subtitles_provider` with `provider` tracked for FlareSolverr routing."""
+        with provider_context(provider):
+            return self._list_subtitles_provider(provider, video, languages)
+
+    def _list_subtitles_provider(self, provider, video, languages):
         """List subtitles with a single provider.
 
         The video and languages are checked against the provider.
@@ -401,6 +409,8 @@ class SZProviderPool(ProviderPool):
                 s.radarrId = video.radarrId if hasattr(video, 'radarrId') else None
                 s.sonarrSeriesId = video.sonarrSeriesId if hasattr(video, 'sonarrSeriesId') else None
                 s.sonarrEpisodeId = video.sonarrEpisodeId if hasattr(video, 'sonarrEpisodeId') else None
+                s.sportarrLeagueId = video.sportarrLeagueId if hasattr(video, 'sportarrLeagueId') else None
+                s.sportsEventId = video.sportsEventId if hasattr(video, 'sportsEventId') else None
 
                 s.plex_media_fps = float(video.fps) if video.fps else None
                 out.append(s)
@@ -413,6 +423,8 @@ class SZProviderPool(ProviderPool):
                 'radarrId': video.radarrId if hasattr(video, 'radarrId') else None,
                 'sonarrSeriesId': video.sonarrSeriesId if hasattr(video, 'sonarrSeriesId') else None,
                 'sonarrEpisodeId': video.sonarrEpisodeId if hasattr(video, 'sonarrEpisodeId') else None,
+                'sportarrLeagueId': video.sportarrLeagueId if hasattr(video, 'sportarrLeagueId') else None,
+                'sportsEventId': video.sportsEventId if hasattr(video, 'sportsEventId') else None,
             }
             logger.exception('Unexpected error in provider %r: %s', provider, traceback.format_exc())
             self.throttle_callback(provider, e, ids=ids, language=list(languages)[0] if len(languages) else None)
@@ -457,6 +469,11 @@ class SZProviderPool(ProviderPool):
         return subtitles
 
     def download_subtitle(self, subtitle):
+        """Run :meth:`_download_subtitle` with the subtitle's provider tracked for FlareSolverr routing."""
+        with provider_context(subtitle.provider_name):
+            return self._download_subtitle(subtitle)
+
+    def _download_subtitle(self, subtitle):
         """Download `subtitle`'s :attr:`~subliminal.subtitle.Subtitle.content`.
 
         patch: add retry functionality
@@ -478,6 +495,8 @@ class SZProviderPool(ProviderPool):
             'radarrId': subtitle.radarrId if hasattr(subtitle, 'radarrId') else None,
             'sonarrSeriesId': subtitle.sonarrSeriesId if hasattr(subtitle, 'sonarrSeriesId') else None,
             'sonarrEpisodeId': subtitle.sonarrEpisodeId if hasattr(subtitle, 'sonarrEpisodeId') else None,
+            'sportarrLeagueId': subtitle.sportarrLeagueId if hasattr(subtitle, 'sportarrLeagueId') else None,
+            'sportsEventId': subtitle.sportsEventId if hasattr(subtitle, 'sportsEventId') else None,
         }
 
         # retry downloading on failure until settings' download retry limit hit

@@ -444,3 +444,135 @@ def test_provider_download_uses_requested_variant_from_search(monkeypatch, archi
         "zh-TW": fix_line_ending(_CHT_SRT),
     }
     assert all(subtitle.mixed_chinese for subtitle in subtitles)
+
+
+# Anime is listed on Zimuku under Chinese/Japanese titles and released as season packs.
+from subliminal_patch.providers.zimuku import _episodes_in_name, _season_from_title  # noqa: E402
+
+
+@pytest.mark.parametrize("title,season", [
+    ("示例番剧 第三季 サンプル番組 3 (2024)", 3),
+    ("示例番剧 第二季 サンプル番組 2期 (2022)", 2),
+    ("示例番剧 第十二季 (2020)", 12),
+    ("示例番剧 サンプル番組 2期 (2022)", 2),
+    ("示例番剧 第四季 サンプル番組 Season 4 (2025)", 4),
+    ("示例番剧 Ⅲ サンプル番組 III (2022)", 3),
+    ("示例番剧 サンプル番組 (2016)", 1),
+    ("示例番剧 OVA2 サンプル番組 (2019)", 1),
+    ("示例剧 第六季 Example Show Season 6 (2022)", 6),
+])
+def test_season_from_result_title(title, season):
+    assert _season_from_title(title) == season
+
+
+@pytest.mark.parametrize("name,episodes", [
+    ("[Group][示例番剧 第三季][01-11TV全集+特典映像][1080P][BDRip][HEVC-10bit][简繁中文字幕]", set(range(1, 12))),
+    ("示例番剧第四季特效字幕[Group] Sample Bangumi S4 [01-12][WebRip 1080p HEVC-10bit AAC].zip", set(range(1, 13))),
+    ("[Group][示例番剧][11][1080P][BDRip].sc.ass", {11}),
+    ("[Group] Example Show 100 III - 05 [WebRip 1080p].ass", {5}),
+    ("Example.Show.S03E04.1080p.srt", {4}),
+    ("示例番剧 第05集.ass", {5}),
+    ("[Group] Example Show 100 Special [1080p].ass", set()),
+    ("Example.Show.2016-2018.x264-5.1.srt", set()),
+])
+def test_episodes_in_name(name, episodes):
+    assert _episodes_in_name(name) == episodes
+
+
+def _sc(text):
+    return "1\n00:00:01,000 --> 00:00:04,000\n{}\n".format(text).encode("utf-8")
+
+
+def _anime_pack_zip():
+    import zipfile
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        for episode in (10, 11):
+            archive.writestr("[Group][示例番剧][{:02d}][1080P].sc.ass".format(episode), _sc("简体 第{}集".format(episode)))
+            archive.writestr("[Group][示例番剧][{:02d}][1080P].tc.ass".format(episode), _sc("繁體 第{}集".format(episode)))
+    return stream.getvalue()
+
+
+def _anime_site(searches):
+    """Fake Zimuku: search results by query, one season page, and a season pack."""
+    from requests import Response
+
+    base = "https://zimuku.org"
+
+    def result(href, title):
+        return '<div class="item"><p class="tt clearfix"><a href="{}"><b>{}</b></a></p></div>'.format(href, title)
+
+    pages = {
+        base + "/search?q=Example Show": result("/subs/2", "示例番剧 第二季 サンプル番組 2期 (2018)"),
+        base + "/search?q=サンプル番組": (
+            result("/subs/1", "示例番剧 サンプル番組 (2016)")
+            + result("/subs/3", "示例番剧 第三季 サンプル番組 3 (2024)")
+        ),
+        base + "/subs/3": (
+            '<table><tbody><tr><td><a href="/detail/3.html">'
+            '[Group][示例番剧 第三季][01-12][1080P][简繁中文字幕].zip</a></td>'
+            '<td class="tac lang"><img src="/china.png"><img src="/hongkong.png"></td>'
+            '</tr><tr><td><a href="/detail/4.html">[Group] 示例番剧 特别篇 [1080P].ass</a></td>'
+            '<td class="tac lang"><img src="/china.png"></td></tr></tbody></table>'
+        ),
+        base + "/detail/3.html": '<a id="down1" href="/down/3">Download</a>',
+        base + "/down/3": '<a rel="nofollow" href="/file/3">Download</a>',
+    }
+
+    def fetch(url, *args, **kwargs):
+        if "/search?q=" in url:
+            searches.append(url.split("=", 1)[1])
+        response = Response()
+        response.status_code = 200
+        response.url = url
+        response._content = _anime_pack_zip() if url.endswith("/file/3") else pages.get(url, "<html></html>").encode()
+        response.headers["Content-Disposition"] = 'attachment; filename="pack.zip"'
+        return response
+
+    return fetch
+
+
+def test_anime_season_pack_found_through_alternative_title(monkeypatch):
+    from requests import Session
+    from subliminal.subtitle import fix_line_ending
+    from subliminal_patch.core import Episode
+    from subliminal_patch.providers.zimuku import ZimukuProvider
+
+    searches = []
+    provider = ZimukuProvider()
+    provider.session = Session()
+    monkeypatch.setattr(provider, "yunsuo_bypass", _anime_site(searches))
+    video = Episode("Example.Show.S03E11.mkv", "Example Show", 3, 11,
+                    alternative_series=["サンプル番組", "Unused Alias"])
+
+    subtitles = provider.list_subtitles(video, {Language("zho"), Language("zho", "TW")})
+
+    # ".S03" finds nothing for either title, the bare titles are retried, and the
+    # search stops at the first title whose results are listed under the show.
+    assert searches == ["Example Show.S03", "Example Show", "サンプル番組.S03", "サンプル番組"]
+    pack = [s for s in subtitles if "01-12" in s.raw_name]
+    assert {str(s.language) for s in pack} == {"zh", "zh-TW"}
+    for subtitle in pack:
+        assert {"series", "season", "episode"} <= subtitle.get_matches(video)
+
+    special = [s for s in subtitles if "特别篇" in s.raw_name]
+    assert special and "episode" not in special[0].get_matches(video)
+
+    for subtitle in pack:
+        provider.download_subtitle(subtitle)
+    assert {str(s.language): s.content for s in pack} == {
+        "zh": fix_line_ending(_sc("简体 第11集")),
+        "zh-TW": fix_line_ending(_sc("繁體 第11集")),
+    }
+
+
+def test_season_pack_without_requested_episode_yields_nothing():
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(_anime_pack_zip())) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho"), episode=12) is None
+        assert _get_subtitle_from_archive(archive, Language("zho"), episode=10) == _sc("简体 第10集")
+
+
+def test_single_unnumbered_member_is_kept_for_episode_search():
+    with SevenZipArchive(_make_7z([("Example.Show.chs.srt", _CHS_SRT)])) as archive:
+        assert _get_subtitle_from_archive(archive, Language("zho"), episode=4) == _CHS_SRT

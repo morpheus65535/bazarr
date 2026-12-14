@@ -32,6 +32,7 @@ const baseSettings = {
     instance_name: "Bazarr",
     dont_notify_manual_actions: false,
     notify_if_nothing_is_missing_for_signalr_event: false,
+    enhanced_notifications: false,
   },
   notifications: {
     providers: [] as Settings.NotificationInfo[],
