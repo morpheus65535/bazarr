@@ -45,21 +45,23 @@ def test_sports_missing_subtitles_respects_hi_profile(
                                                                  "sports", 2)
         updates.append(missing_subtitles)
 
-    profile = {
-        "items": [{
-            "language": profile_code, "forced": str(profile_forced), "hi": profile_hi,
-            "audio_exclude": "False", "audio_only_include": "False",
-        }]
-    }
+    items = [{
+        "language": profile_code, "forced": str(profile_forced), "hi": profile_hi,
+        "audio_exclude": "False", "audio_only_include": "False",
+    }]
     if extra_code:
-        profile["items"].append({
+        items.append({
             "language": extra_code, "forced": "False", "hi": "False",
             "audio_exclude": "False", "audio_only_include": "False",
         })
+    # One AND group per item. The cutoff is the first group, which is the first item of the basic profile.
+    profile = {
+        "groups": [{"id": index, "operator": "AND", "items": [item]} for index, item in enumerate(items, start=1)],
+        "cutoff": 1 if cutoff else None,
+    }
     monkeypatch.setattr(sports.database, "execute", lambda statement: SimpleNamespace(all=lambda: [event]))
     monkeypatch.setattr(sports, "store_missing_subtitles", store_missing_subtitles)
     monkeypatch.setattr(sports, "get_profiles_list", lambda **kwargs: profile)
-    monkeypatch.setattr(sports, "get_profile_cutoff", lambda **kwargs: profile["items"][:1] if cutoff else [])
     monkeypatch.setattr(sports, "get_language_equals", lambda: equals)
     monkeypatch.setattr(sports, "get_audio_profile_languages", lambda _: [])
     monkeypatch.setattr(sports, "get_sports_subtitles", lambda **kwargs: [{
