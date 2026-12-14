@@ -1,17 +1,24 @@
-"""Manual search must hide Subvault candidates that cannot identify the episode.
+"""Manual search must not show a Subvault candidate for the wrong episode.
 
-Bazarr's manual results apply the same series/season/episode requirement as the
-automatic path, so the reproduced bad candidate must stay out of the manual list
-too. Responses are mocked from api.subvault.tv payloads captured 2026-12-14;
-this module never touches the network.
+Bazarr's manual results use the same series/season/episode requirement as the
+automatic path. These checks call manual_search() itself with mocked provider
+responses, so the entry point is covered and not only the filter.
+
+The payloads are captured from api.subvault.tv on 2026-12-14. No test uses the
+network.
 """
 
+from types import SimpleNamespace
+
+import pytest
+import subliminal
+from dogpile.cache.exception import RegionNotConfigured
 from subzero.language import Language
 
+import subtitles.manual as manual
+import subtitles.pool as subtitle_pool
 from subliminal_patch.core import Episode
 from subliminal_patch.providers.subvault import SubvaultProvider
-
-from bazarr.subtitles.manual import _matches_series_episode
 
 EN = {Language.fromietf("en")}
 SHOW_ID = "032V1sqscMHvOecw7NGcQf"
@@ -62,38 +69,76 @@ BLACK_CLOVER = dict(
 )
 
 
-def _manual_candidates(requests_mock, video, episode_title):
+def _no_op(*args, **kwargs):
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _memory_cache_region(monkeypatch):
+    """The application configures the subliminal cache region at startup.
+
+    A bare test process has no backend, so give it an in-memory one. The
+    production file backend provides sync(), the in-memory one does not.
+    """
+    try:
+        subliminal.region.backend
+    except RegionNotConfigured:
+        subliminal.region.configure("dogpile.cache.memory")
+
+    monkeypatch.setattr(subliminal.region.backend, "sync", _no_op, raising=False)
+
+
+@pytest.fixture
+def manual_search_env(monkeypatch):
+    """Replace the parts of manual_search that need the running application."""
+    monkeypatch.setattr(subtitle_pool, "_update_pool", _no_op)
+    monkeypatch.setattr(manual, "_get_pool", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(
+        manual, "_get_language_obj", lambda *args, **kwargs: (set(EN), False, set())
+    )
+    monkeypatch.setattr(manual, "_set_forced_providers", _no_op)
+    return monkeypatch
+
+
+def _manual_search(requests_mock, monkeypatch, episode_title):
+    video = Episode(**BLACK_CLOVER)
     payload = {
         "matchingSubtitles": [dict(CANDIDATE)],
         "episode": {"season": 2, "number": 11, "title": episode_title, "show": "Black Clover"},
     }
     requests_mock.get(SHOWS_URL, json=SHOWS_PAYLOAD)
     requests_mock.get(SUBTITLES_URL, json=payload)
+
     with SubvaultProvider() as provider:
-        return provider.list_subtitles(video, EN)
+        subtitles = provider.list_subtitles(video, EN)
+
+    monkeypatch.setattr(manual, "get_video", lambda *args, **kwargs: video)
+    monkeypatch.setattr(
+        manual, "list_all_subtitles", lambda videos, languages, pool: {video: subtitles}
+    )
+
+    return manual.manual_search(
+        "/tv/Black Clover (2017)/Black Clover - S02E11 - Partner.mkv",
+        1,
+        ["subvault"],
+        "Black Clover S02E11 1080p WEB-DL",
+        "Black Clover",
+        "series",
+    )
 
 
-def _visible_in_manual_search(video, subtitles):
-    return [sub for sub in subtitles
-            if _matches_series_episode(sub, sub.get_matches(video))]
+def test_manual_search_shows_the_confirmed_candidate(manual_search_env, requests_mock):
+    results = _manual_search(requests_mock, manual_search_env, "Partner")
+    assert len(results) == 1
+    assert results[0]["provider"] == "subvault"
+    assert results[0]["language"] == "en"
 
 
-def test_confirmed_candidate_is_visible_in_manual_search(requests_mock):
-    video = Episode(**BLACK_CLOVER)
-    subtitles = _manual_candidates(requests_mock, video, "Partner")
-    assert subtitles
-    assert _visible_in_manual_search(video, subtitles) == subtitles
+def test_manual_search_hides_the_unresolved_candidate(manual_search_env, requests_mock):
+    results = _manual_search(requests_mock, manual_search_env, "N/A")
+    assert results == []
 
 
-def test_wrong_episode_candidate_is_hidden_in_manual_search(requests_mock):
-    video = Episode(**BLACK_CLOVER)
-    subtitles = _manual_candidates(requests_mock, video, "N/A")
-    assert subtitles
-    assert _visible_in_manual_search(video, subtitles) == []
-
-
-def test_conflicting_title_candidate_is_hidden_in_manual_search(requests_mock):
-    video = Episode(**BLACK_CLOVER)
-    subtitles = _manual_candidates(requests_mock, video, "Bettering One Another")
-    assert subtitles
-    assert _visible_in_manual_search(video, subtitles) == []
+def test_manual_search_hides_the_conflicting_candidate(manual_search_env, requests_mock):
+    results = _manual_search(requests_mock, manual_search_env, "Bettering One Another")
+    assert results == []
