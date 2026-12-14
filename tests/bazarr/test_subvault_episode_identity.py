@@ -16,7 +16,7 @@ import pytest
 from subzero.language import Language
 
 from subliminal_patch.core import Episode, SZProviderPool
-from subliminal_patch.providers.subvault import SubvaultProvider
+from subliminal_patch.providers.subvault import SubvaultProvider, _normalize_title
 from subliminal_patch.score import MAX_SCORES, compute_score
 
 EN = {Language.fromietf("en")}
@@ -151,3 +151,18 @@ def test_provider_record_never_supplies_tvdb_id(requests_mock):
     subtitles = _list_subtitles(requests_mock, video, "Partner")
     assert subtitles
     assert "tvdb_id" not in subtitles[0].get_matches(video)
+
+
+def test_non_latin_titles_do_not_collapse():
+    left = _normalize_title("パートナー")
+    right = _normalize_title("仲間")
+    assert left
+    assert right
+    assert left != right
+
+
+def test_non_latin_title_confirms_identity(requests_mock):
+    video = Episode(**{**BLACK_CLOVER, "title": "パートナー"})
+    subtitles = _list_subtitles(requests_mock, video, "パートナー")
+    assert subtitles
+    assert {"title", "season", "episode"} <= subtitles[0].get_matches(video)

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 
 import logging
-import re
 import time
 import unicodedata
 
@@ -32,12 +31,17 @@ _UNRESOLVED = "unresolved"
 
 
 def _normalize_title(value):
-    """Fold a title to lowercase words so punctuation and accents do not matter."""
+    """Fold a title to lowercase words so case, accents and width do not matter."""
     if not isinstance(value, str):
         return ""
     value = unicodedata.normalize("NFKD", value)
     value = "".join(char for char in value if not unicodedata.combining(char))
-    return " ".join(re.sub(r"[^0-9a-z]+", " ", value.lower()).split())
+    # Keep every Unicode letter and digit. An ASCII-only filter collapses
+    # Japanese or Cyrillic titles to an empty string, so two different titles
+    # would compare equal and both be rejected.
+    return " ".join(
+        "".join(char if char.isalnum() else " " for char in value.casefold()).split()
+    )
 
 
 def _episode_state(episode, video):
