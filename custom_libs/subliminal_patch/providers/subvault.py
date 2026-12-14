@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 
 import logging
+import re
 import time
+import unicodedata
 
 from requests import HTTPError, JSONDecodeError
 from requests import Session
@@ -18,13 +20,65 @@ logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://api.subvault.tv"
 
+# Values the API returns when it has no episode record for the requested slot.
+_NO_EPISODE_TITLE = {"", "n/a", "na", "unknown", "tbd", "tba", "-"}
+
+# Fields that decide episode identity. A release name must never supply them.
+_IDENTITY_FIELDS = {"title", "season", "episode", "tvdb_id", "imdb_id"}
+
+_CONFIRMED = "confirmed"
+_CONFLICT = "conflict"
+_UNRESOLVED = "unresolved"
+
+
+def _normalize_title(value):
+    """Fold a title to lowercase words so punctuation and accents do not matter."""
+    if not isinstance(value, str):
+        return ""
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(char for char in value if not unicodedata.combining(char))
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", value.lower()).split())
+
+
+def _episode_state(episode, video):
+    """Classify the episode record the API returned for the requested slot.
+
+    The endpoint answers 200 for any episode number. When the show has no
+    matching episode it echoes the request, reports title "N/A" and serves one
+    subtitle for every episode of that season. A titled record for another
+    episode is a conflict and must be rejected outright.
+    """
+    if not isinstance(episode, dict):
+        return _UNRESOLVED
+
+    title = episode.get("title")
+    if not isinstance(title, str) or title.strip().lower() in _NO_EPISODE_TITLE:
+        return _UNRESOLVED
+
+    if episode.get("season") != video.season or episode.get("number") != video.episode:
+        return _CONFLICT
+
+    # video.title normally comes from Bazarr's own database row, so it is the
+    # synced episode title, not the file name.
+    video_title = _normalize_title(video.title)
+    if not video_title or _normalize_title(title) != video_title:
+        return _CONFLICT
+
+    return _CONFIRMED
+
 
 class SubvaultSubtitle(Subtitle):
     provider_name = "subvault"
     hash_verifiable = False
     hearing_impaired_verifiable = True
 
-    def __init__(self, language, data: dict, tvdbid_matching: bool = False):
+    def __init__(
+        self,
+        language,
+        data: dict,
+        tvdbid_matching: bool = False,
+        episode_state: str = _UNRESOLVED,
+    ):
         super().__init__(language, hearing_impaired=data["hearingImpaired"])
         self.page_link = _BASE_URL + data["downloadUri"]
         self._id = data["subtitleId"]
@@ -33,11 +87,31 @@ class SubvaultSubtitle(Subtitle):
         self.release_info = "\n".join(self.releases)
         self.matches = set()
         self.tvDbId_matching = tvdbid_matching
+        self.episode_state = episode_state
 
     def get_matches(self, video):
-        self.matches = {"title", "series", "season", "episode", "tvdb_id"}
+        # The API echoes the requested season/episode back, so those fields are
+        # only real matches when the returned episode carries our title.
+        # tvdb_id is never claimed: the API exposes no episode-level id, and
+        # Bazarr's scorer expands a tvdb_id match into series/year/season/
+        # episode/title, which would award identity from nothing.
+        if self.episode_state == _CONFLICT:
+            # The provider named a different episode. Nothing may resurrect it.
+            self.matches = set()
+            return self.matches
+
+        if self.episode_state == _CONFIRMED:
+            self.matches = {"title", "series", "season", "episode"}
+        else:
+            self.matches = {"series"}
 
         update_matches(self.matches, video, self.release_info)
+
+        if self.episode_state != _CONFIRMED:
+            # A release name can carry "S02E11". That is the release's claim,
+            # not the provider confirming the episode, and it is exactly what
+            # let a subtitle for another cut pass the season/episode gate.
+            self.matches -= _IDENTITY_FIELDS
 
         # release_group
         if (
@@ -124,7 +198,8 @@ class SubvaultProvider(Provider):
         response.raise_for_status()
 
         try:
-            matching_subtitles = response.json()["matchingSubtitles"]
+            payload = response.json()
+            matching_subtitles = payload["matchingSubtitles"]
         except JSONDecodeError:
             logger.debug("Couldn't parse JSON from response for %s", video)
             return None
@@ -137,12 +212,15 @@ class SubvaultProvider(Provider):
             return None
 
         tvdbid_matching = video.series_tvdb_id and tvdbid == video.series_tvdb_id
+        episode_state = _episode_state(payload.get("episode"), video)
 
         for subtitle_dict in matching_subtitles:
             if not subtitle_dict["completed"]:
                 continue
 
-            sub = SubvaultSubtitle(language, subtitle_dict, tvdbid_matching)
+            sub = SubvaultSubtitle(
+                language, subtitle_dict, tvdbid_matching, episode_state
+            )
             logger.debug("Found subtitle: %s", sub)
             yield sub
 
