@@ -129,7 +129,9 @@ def test_conflicting_title_is_not_eligible(requests_mock):
     assert subtitles
 
     percent, matches = _score_percent(video, subtitles[0])
-    assert matches == set()
+    # compute_score adds hearing_impaired to the set it is given, so assert on
+    # the identity fields rather than on an empty set.
+    assert matches & {"title", "season", "episode", "tvdb_id"} == set()
     assert percent < 1.0
     assert _is_eligible(video, subtitles) is False
 
