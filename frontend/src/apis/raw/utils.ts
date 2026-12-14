@@ -33,6 +33,14 @@ class RequestUtils {
     }
   }
 
+  // For services that report their version at the root URL (no separate status path)
+  async rootUrlTest(protocol: string, url: string) {
+    const result = await client.axios.get<UrlTestResponse>(
+      `../test/${protocol}/${url}`,
+    );
+    return result.data;
+  }
+
   async providerUrlTest(protocol: string, url: string, params?: unknown) {
     const result = await client.axios.get<UrlTestResponse>(
       `../test/${protocol}/${url}status`,
