@@ -61,8 +61,8 @@ const SettingsNotificationsView: FunctionComponent = () => {
         ></Check>
         <Message>
           Format notifications like Radarr and Sonarr: event title, language,
-          provider, score and links to IMDb, TMDb, TVDb and Trakt. Form, XML
-          and JSON providers are not affected.
+          provider, score and links to IMDb, TMDb, TVDb and Trakt. Form, XML and
+          JSON providers are not affected.
         </Message>
         <Alert color="yellow" variant="light" mt="xs">
           This changes the title and content of your notifications. Third-party
