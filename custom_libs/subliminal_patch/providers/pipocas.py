@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from time import sleep
+from urllib.parse import urlsplit
 from zipfile import ZipFile, is_zipfile
 from rarfile import RarFile, is_rarfile
 from bs4 import BeautifulSoup
@@ -315,7 +316,14 @@ class PipocasProvider(Provider, ProviderSubtitleArchiveMixin):
         res = self.session.get(SEARCH_URL, params=params)
         res.raise_for_status()
 
-        if "Cria uma conta" in res.text:
+        login_path = urlsplit(LOGIN_URL).path
+        if urlsplit(res.url).path.rstrip("/") == login_path:
+            logger.info("Pipocas.tv :: search redirected to login, renewing session")
+            self._login()
+            res = self.session.get(SEARCH_URL, params=params)
+            res.raise_for_status()
+
+        if urlsplit(res.url).path.rstrip("/") == login_path or "Cria uma conta" in res.text:
             raise AuthenticationError("Pipocas.tv :: not authenticated during search")
 
         soup = BeautifulSoup(res.text, "html.parser")
