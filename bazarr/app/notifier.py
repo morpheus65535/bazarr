@@ -6,7 +6,8 @@ import re
 from urllib.parse import quote
 
 from .config import settings
-from .database import TableSettingsNotifier, TableEpisodes, TableShows, TableMovies, database, insert, delete, select
+from .database import TableSettingsNotifier, TableEpisodes, TableShows, TableMovies, TableSportsEvents, \
+    TableSportsLeagues, database, insert, delete, select
 
 
 def update_notifier():
@@ -169,6 +170,47 @@ def _send(providers, media_variables, media_title, message, links):
                      f"Score: {m['score']}%"]
         lines += [f"{label}: {url}" for label, url in links]
         enhanced.notify(title=title, body='\n'.join(lines), body_format=NotifyFormat.TEXT)
+
+
+def send_notifications_sports(sportarr_league_id, sports_event_id, message):
+    providers = get_notifier_providers()
+    if not len(providers):
+        return
+    league = database.execute(
+        select(TableSportsLeagues)
+        .where(TableSportsLeagues.sportarrLeagueId == sportarr_league_id))\
+        .scalars()\
+        .first()
+    if not league:
+        return
+    event = database.execute(
+        select(TableSportsEvents)
+        .where(TableSportsEvents.id == sports_event_id))\
+        .scalars()\
+        .first()
+    if not event:
+        return
+
+    media_variables = {}
+    media_variables.update(_build_media_variables(league, 'league'))
+    media_variables.update(_build_media_variables(event, 'event'))
+
+    asset = AppriseAsset(async_mode=False)
+
+    apobj = Apprise(asset=asset)
+
+    for provider in providers:
+        if provider.name in {"Form", "XML", "JSON"}:
+            apobj.add(_expand_notifier_url(provider.url, media_variables))
+        else:
+            apobj.add(provider.url)
+
+    # One event can have several files. The part name tells them apart.
+    part = f" - {event.partName}" if event.partName else ""
+    apobj.notify(
+        title='Bazarr notification',
+        body=f"{league.title} - {event.title}{part} : {message}",
+    )
 
 
 def _build_media_variables(record, prefix):

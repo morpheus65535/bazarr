@@ -23,7 +23,8 @@ import app.libs  # noqa W0611
 
 from app.get_args import args  # noqa E402
 from app.check_update import apply_update, check_releases, check_if_new_update  # noqa E402
-from app.config import settings, configure_proxy_func, configure_sz_ssl_verify_func, base_url  # noqa E402
+from app.config import settings, configure_proxy_func, configure_sz_ssl_verify_func, base_url, \
+    configure_flaresolverr_func  # noqa E402
 from init import *  # noqa E402
 import logging  # noqa E402
 
@@ -40,12 +41,14 @@ else:
     # there's missing embedded packages after a commit
     check_if_new_update()
 
-from app.database import (System, database, update, migrate_db, create_db_revision, upgrade_languages_profile_values,
-                          fix_languages_profiles_with_duplicate_ids, fix_code3_languages_in_languages_profiles)  # noqa E402
+from app.database import (System, database, update, migrate_db, create_db_revision,
+                          fix_code3_languages_in_languages_profiles,
+                          convert_basic_languages_profiles_to_enhanced)  # noqa E402
 from app.notifier import update_notifier  # noqa E402
 from languages.get_languages import load_language_in_db  # noqa E402
 from app.jobs_queue import jobs_queue  # noqa E402
 from app.signalr_client import sonarr_signalr_client, radarr_signalr_client  # noqa E402
+from sportarr.sse_client import sportarr_sse_client  # noqa E402
 from app.server import webserver, app  # noqa E402
 from app.announcements import get_announcements_to_file  # noqa E402
 from utilities.central import stop_bazarr  # noqa E402
@@ -56,12 +59,12 @@ if args.create_db_revision:
     stop_bazarr(EXIT_NORMAL)
 else:
     migrate_db(app)
-    upgrade_languages_profile_values()
-    fix_languages_profiles_with_duplicate_ids()
 
 configure_sz_ssl_verify_func()
 
 configure_proxy_func()
+
+configure_flaresolverr_func()
 
 get_announcements_to_file(startup=True)
 
@@ -81,6 +84,9 @@ load_language_in_db()
 # Fix languages profiles if required
 fix_code3_languages_in_languages_profiles()
 
+# Convert the remaining basic profiles to the enhanced format. Does nothing when there are none.
+convert_basic_languages_profiles_to_enhanced()
+
 update_notifier()
 
 jobs_queue_thread = Thread(target=jobs_queue.consume_jobs_pending_queue)
@@ -97,6 +103,10 @@ if not args.no_signalr:
         radarr_signalr_thread = Thread(target=radarr_signalr_client.start)
         radarr_signalr_thread.daemon = True
         radarr_signalr_thread.start()
+    if settings.general.use_sportarr:
+        sportarr_sse_thread = Thread(target=sportarr_sse_client.start)
+        sportarr_sse_thread.daemon = True
+        sportarr_sse_thread.start()
 
 
 if __name__ == "__main__":

@@ -166,3 +166,54 @@ def test_language_equals_pool_intance_list_subtitles_return_nothing(movies):
     assert not language_equals_pool_intance.download_best_subtitles(
         subs, movies["dune"], {core.Language("spa")}
     )
+
+
+@pytest.mark.parametrize("blacklisted", [False, True])
+def test_pool_keeps_language_variants_sharing_archive_id(monkeypatch, blacklisted):
+    from subliminal_patch.providers.zimuku import ZimukuProvider, ZimukuSubtitle
+
+    chs = core.Language("zho")
+    cht = core.Language("zho", "TW")
+    page = "https://zimuku.org/detail/123.html"
+    candidates = [
+        ZimukuSubtitle(language, page, "Movie.2026", None, 2026)
+        for language in (chs, cht, chs, cht)
+    ]
+    monkeypatch.setattr(ZimukuProvider, "list_subtitles", lambda self, video, languages: candidates)
+    pool = core.SZProviderPool({"zimuku"}, {},
+                               blacklist=[("zimuku", page)] if blacklisted else [])
+    movie = core.Movie("Movie.2026.mkv", "Movie", year=2026)
+    try:
+        results = pool.list_subtitles_provider("zimuku", movie, {chs, cht})
+        assert [(s.id, s.language) for s in results] == (
+            [] if blacklisted else [(page, chs), (page, cht)]
+        )
+    finally:
+        pool.terminate()
+
+
+def test_pool_keeps_forced_and_hi_variants_sharing_id(monkeypatch):
+    from subliminal_patch.providers.zimuku import ZimukuProvider, ZimukuSubtitle
+
+    page = "https://zimuku.org/detail/456.html"
+    candidates = [
+        ZimukuSubtitle(language, page, "Movie.2026", None, 2026)
+        for language in (
+            core.Language("eng"),
+            core.Language("eng", forced=True),
+            core.Language("eng", hi=True),
+            core.Language("eng"),
+        )
+    ]
+    monkeypatch.setattr(ZimukuProvider, "list_subtitles", lambda self, video, languages: candidates)
+    pool = core.SZProviderPool({"zimuku"}, {})
+    movie = core.Movie("Movie.2026.mkv", "Movie", year=2026)
+    try:
+        results = pool.list_subtitles_provider("zimuku", movie, {core.Language("eng")})
+        assert [s.language for s in results] == [
+            core.Language("eng"),
+            core.Language("eng", forced=True),
+            core.Language("eng", hi=True),
+        ]
+    finally:
+        pool.terminate()

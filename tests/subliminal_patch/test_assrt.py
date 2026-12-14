@@ -1,5 +1,7 @@
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from subliminal_patch.core import Episode, Movie, SZProviderPool
 from subliminal_patch.core_persistent import download_best_subtitles
 from subliminal_patch.providers.assrt import AssrtProvider
@@ -12,6 +14,14 @@ AUTO_FILE_URL = "https://files.assrt.net/download/602333"
 AUTO_VALID_SRT = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello subtitle\r\n\r\n"
 # Bazarr's default general.minimum_score_movie is 70% of MAX_SCORES['movie'].
 DEFAULT_MOVIE_MIN_SCORE = int(MAX_SCORES["movie"] * 70 / 100)
+
+
+@pytest.fixture(autouse=True)
+def _clear_assrt_caches():
+    from subliminal_patch.providers import assrt
+    for cache in (assrt._title_cache, assrt._detail_cache, assrt._archive_cache, assrt._pack_shows):
+        cache.clear()
+    yield
 
 
 def _automatic_pool(provider):
@@ -332,7 +342,7 @@ def test_episode_falls_back_to_alternative_series(mocker, requests_mock):
         subtitles = provider.query({Language("zho", "CN")}, video)
         assert _search_queries(requests_mock) == [
             "The Eminence in Shadow S02E09",
-            "Kage no Jitsuryokusha ni Naritakute! S02E09",
+            "Kage no Jitsuryokusha ni Naritakute S02E09",
             "Other Alt Title S02E09",
         ]
         assert len(subtitles) == 1
@@ -364,7 +374,7 @@ def test_episode_stops_at_first_alternative_with_results(mocker, requests_mock):
         provider.query({Language("zho", "CN")}, video)
         assert _search_queries(requests_mock) == [
             "The Eminence in Shadow S02E09",
-            "Kage no Jitsuryokusha ni Naritakute! S02E09",
+            "Kage no Jitsuryokusha ni Naritakute S02E09",
         ]
     finally:
         provider.terminate()
@@ -481,3 +491,141 @@ def test_request_pacing_is_shared_between_provider_instances(mocker):
     mocker.patch.object(assrt, "_last_request", [995.0])  # another instance asked 5 s ago
     assrt.throttle(5)  # quota 5/min -> 12 s between requests
     sleep.assert_called_once_with(7.0)
+
+
+def test_query_strips_punctuation_that_assrt_rejects(mocker, requests_mock):
+    """Assrt answers 'search engine is unavailable (30002)' for "...world!! S02E03", and the
+    resulting ProviderError throttles the provider for every other item in the run."""
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/search", json={"status": 0, "sub": {"subs": [
+        {"fileid": 1, "sub_name": "x", "m_langn": ["langchs"]}]}})
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Episode("x.mkv", "KonoSuba – God’s blessing on this wonderful world!!", 2, 3)
+    try:
+        provider.query({Language("zho")}, video)
+        assert _search_queries(requests_mock) == ["KonoSuba God s blessing on this wonderful world S02E03"]
+    finally:
+        provider.terminate()
+
+
+# Real Assrt season packs (KonoSuba, VCB-Studio): the names carry no SxxEyy, the season is a
+# bare number after the title, and the files inside are numbered by episode.
+PACK_S1 = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]"
+PACK_S2 = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]"
+PACK_S2_FILE = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [{:02d}][Ma10p_1080p][x265_flac_aac].ass"
+
+
+def _konosuba(season, episode):
+    return Episode(
+        f"KonoSuba.S{season:02d}E{episode:02d}.mkv",
+        "KonoSuba – God’s blessing on this wonderful world!!",
+        season,
+        episode,
+        alternative_series=["Kono Subarashii Sekai ni Shukufuku wo! 2", "Kono Subarashii Sekai ni Shukufuku wo!"],
+    )
+
+
+def _mock_season_packs(requests_mock, archive=b""):
+    def search(request, context):
+        q = parse_qs(urlparse(request.url).query)["q"][0]
+        if "S0" in q:  # "<title> SxxEyy" finds nothing for anime
+            return {"status": 0, "sub": {"subs": {}}}
+        return {"status": 0, "sub": {"subs": [
+            {"id": 11, "videoname": PACK_S1, "lang": {"langlist": {"langchs": True}}},
+            {"id": 12, "videoname": PACK_S2, "lang": {"langlist": {"langchs": True}}},
+            {"id": 13, "videoname": "不知道", "native_name": "", "lang": {"langlist": {"langchs": True}}},
+        ]}}
+
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/search", json=search)
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/detail", json=_detail_with_files(
+        *(PACK_S2_FILE.format(e) for e in (3, 4)), archive_url="https://file0.assrt.net/download/12/pack.zip"))
+    requests_mock.get("https://file0.assrt.net/download/12/pack.zip", content=archive)
+
+
+def test_pack_season_from_title():
+    from subliminal_patch.providers.assrt import pack_season
+
+    assert pack_season(PACK_S2) == 2
+    assert pack_season(PACK_S1) == 1
+    assert pack_season("この素晴らしい世界に祝福を！３") == 3
+    assert pack_season("Spy x Family S2") == 2
+    assert pack_season("Foo Season 03") == 3
+    assert pack_season("Re:Zero 2nd Season") == 2
+    assert pack_season("盾之勇者成名录 第二季") == 2
+    assert pack_season("为美好的世界献上祝福！1+2+剧场版 [BDRip]") is None
+
+
+def test_episode_falls_back_to_bare_title_season_pack(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    _mock_season_packs(requests_mock)
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    try:
+        for season, wanted in ((2, PACK_S2), (1, PACK_S1)):
+            matched = [s.video_name for s in provider.list_subtitles(_konosuba(season, 3), {Language("zho")})
+                       if {"series", "season", "episode"} <= s.get_matches(_konosuba(season, 3))]
+            assert matched == [wanted]  # the other season's pack and the nameless result are dropped
+        # the bare-title search is shared by every episode of the show
+        assert [q for q in _search_queries(requests_mock) if "S0" not in q].count(
+            "KonoSuba God s blessing on this wonderful world") == 1
+    finally:
+        provider.terminate()
+
+
+def test_season_pack_is_fetched_once_for_several_episodes(mocker, requests_mock):
+    import io
+    import zipfile
+
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for e in (3, 4):
+            archive.writestr(PACK_S2_FILE.format(e), AUTO_VALID_SRT.replace(b"Hello", f"Episode {e}".encode()))
+    _mock_season_packs(requests_mock, buf.getvalue())
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    try:
+        for e in (3, 4):
+            video = _konosuba(2, e)
+            subtitle = next(s for s in provider.list_subtitles(video, {Language("zho")}) if s.video_name == PACK_S2)
+            subtitle.get_matches(video)
+            provider.download_subtitle(subtitle)
+            assert f"Episode {e}".encode() in subtitle.content
+        paths = [r.path_url for r in requests_mock.request_history]
+        assert sum(p.startswith("/v1/sub/detail") for p in paths) == 1
+        assert sum(p.startswith("/download/12/") for p in paths) == 1
+        assert not any("/onthefly/" in p for p in paths)
+    finally:
+        provider.terminate()
+
+
+def test_season_pack_without_the_episode_is_not_downloaded(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    _mock_season_packs(requests_mock)
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    try:
+        video = _konosuba(2, 9)  # the pack only has episodes 3 and 4
+        subtitle = next(s for s in provider.list_subtitles(video, {Language("zho")}) if s.video_name == PACK_S2)
+        subtitle.get_matches(video)
+        assert subtitle.download_link is None  # not some other episode's file
+    finally:
+        provider.terminate()
+
+
+def test_detail_picks_sc_tc_marked_files(mocker, requests_mock):
+    mocker.patch("subliminal_patch.providers.assrt.sleep")
+    names = [f"[VCB-Studio] Foo [03][Ma10p_1080p][x265_flac_aac].KissSub&FZSD-{x}.ass" for x in ("TC", "SC")]
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/detail", json=_detail_with_files(*names))
+    requests_mock.get(f"{ASSRT_BASE_URL}/sub/search", json=_search_result("langchs", "langcht"))
+    provider = AssrtProvider(token="fixture-token-not-real")
+    provider.max_request_per_minute = 60
+    video = Movie("Some.Movie.2024.mkv", "Some Movie", year=2024)
+    try:
+        picked = {s.language: s._get_detail()["f"]
+                  for s in provider.list_subtitles(video, {Language("zho"), Language("zho", "TW")})}
+        assert picked[Language("zho")].endswith("-SC.ass")
+        assert picked[Language("zho", "TW")].endswith("-TC.ass")
+    finally:
+        provider.terminate()

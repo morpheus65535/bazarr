@@ -117,3 +117,26 @@ def test_different_files_differing_only_in_case_are_not_conflated(tmp_path):
 
 def test_missing_previous_file_is_ignored(tmp_path):
     _remove_superseded_subtitle(str(tmp_path / 'gone.srt'), _saved(str(tmp_path / 'new.srt')), {'srt'})
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Forced subtitles are never tagged HI and never replaced by a normal subtitle
+# ──────────────────────────────────────────────────────────────────────────────
+def test_forced_subtitle_with_hi_looking_text_is_not_flagged_hi(tmp_path):
+    # The hi flag is what history records as "en:hi"; the upgrade job then searches for a normal subtitle.
+    forced_language = Language.rebuild(Language('eng'), forced=True)
+    subtitle = _Subtitle(provider_name='opensubtitles', language=forced_language)
+    saved = save_subtitles(str(tmp_path / 'video.mkv'), [subtitle], directory=str(tmp_path))
+    assert saved[0].language.forced is True
+    assert saved[0].language.hi is False
+    assert os.path.basename(saved[0].storage_path) == 'video.en.forced.srt'
+
+
+def test_forced_file_is_not_replaced_by_a_normal_subtitle(tmp_path):
+    forced = tmp_path / 'video.en.forced.srt'
+    normal = tmp_path / 'video.en.srt'
+    forced.write_text('forced')
+    normal.write_text('normal')
+    _remove_superseded_subtitle(str(forced), _saved(str(normal)), {'srt'})
+    assert forced.read_text() == 'forced'
+    assert normal.read_text() == 'normal'
