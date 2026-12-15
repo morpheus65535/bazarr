@@ -32,7 +32,9 @@ class CommonFixes(SubtitleTextModification):
         NReProcessor(re.compile(r'(?u)(\w|\b|\s|^)(-\s?-{1,2})'), r"\1—", name="CM_multidash"),
 
         # line = _/-/\s
-        NReProcessor(re.compile(r'(?u)(^\W*[-_.:<>~"\']+\W*$)'), "", name="CM_non_word_only"),
+        # equivalent to ^\W*[-_.:<>~"']+\W*$ without overlapping quantifiers, which backtrack cubically
+        NReProcessor(re.compile(r'(?u)(^(?![\s\S]*_[\s\S]*[^-_.:<>~"\'][\s\S]*_)'
+                                r'(?=[\s\S]*[-_.:<>~"\'])[\W_]*$)'), "", name="CM_non_word_only"),
 
         # remove >>
         NReProcessor(re.compile(r'(?u)^\s?>>\s*'), "", name="CM_leading_crocodiles"),
@@ -161,7 +163,9 @@ class ReverseRTL(SubtitleModification):
         # new? (?u)(^([\s.!?]*)(.+?)(\s*)(-?\s*)$); \5\4\3\2
         #NReProcessor(re.compile(r"(?u)((?=(?<=\b|^)|(?<=\s))([.!?-]+)([^.!?-]+)(?=\b|$|\s))"), r"\3\2",
         #             name="CM_RTL_reverse")
-        NReProcessor(re.compile(r"(?u)(^([\s.!?:,'-]*)(.+?)(\s*)(-?\s*)$)"), r"\5\4\3\2",
+        # same groups as (^([\s.!?:,'-]*)(.+?)(\s*)(-?\s*)$); the lookaheads capture the trailing whitespace and dash
+        # once instead of letting two adjacent \s* backtrack over each other
+        NReProcessor(re.compile(r"(?u)(^([\s.!?:,'-]*)(.+?)(?=(\s*))\4(?=(-?\s*))\5$)"), r"\5\4\3\2",
                      name="CM_RTL_reverse")
     ]
 

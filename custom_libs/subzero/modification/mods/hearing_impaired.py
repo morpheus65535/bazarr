@@ -111,7 +111,9 @@ class HearingImpaired(SubtitleTextModification):
     post_processors = empty_line_post_processors
     last_processors = [
         # remove music symbols
-        NReProcessor(re.compile(r'(?u)(^%(t)s[*#¶♫♪\s]*%(t)s[*#¶♫♪\s]+%(t)s[*#¶♫♪\s]*%(t)s$)' % {"t": TAG}),
+        # equivalent to ^TAG[*#¶♫♪\s]*TAG[*#¶♫♪\s]+TAG[*#¶♫♪\s]*TAG$ where TAG is a run of {\i0}-style tags with
+        # surrounding whitespace; the overlapping quantifiers of the original backtrack cubically
+        NReProcessor(re.compile(r'(?u)(^(?=.*[*#¶♫♪\s])(?:\{\\[iusb][0-1]\}|[*#¶♫♪\s])*$)'),
                      "", name="HI_music_symbols_only"),
 
         # remove music entries

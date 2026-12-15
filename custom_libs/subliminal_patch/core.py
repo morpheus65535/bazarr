@@ -33,6 +33,7 @@ from subliminal.core import guessit, ProviderPool, io, is_windows_special_path, 
     ThreadPoolExecutor, check_video
 
 from subzero.language import Language, ENDSWITH_LANGUAGECODE_RE, FULL_LANGUAGE_LIST, m49_basename
+from subzero.modification.mods import MAX_LINE_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +61,24 @@ HI_REGEX_WITH_PARENTHESIS = re.compile(r'[*¶♫♪].{3,}[*¶♫♪]|[\[\(\{].{3
 HI_REGEX_PARENTHESIS_EXCLUDED_LANGUAGES = ['ara', 'fas']
 
 
-def parse_for_hi_regex(subtitle_text, alpha3_language):
+def parse_for_hi_regex(subtitle_text: str, alpha3_language: str | None) -> bool:
+    """
+    Tell whether a subtitle text looks like it was made for hearing-impaired viewers.
+
+    The patterns quantify over the rest of the line, so they are quadratic in the length of a line. Each line is
+    checked on its own (the patterns never match across a newline anyway) and lines longer than
+    ``MAX_LINE_LENGTH`` are ignored, which keeps a crafted subtitle from freezing the whole process.
+
+    :param subtitle_text: full text of the subtitle.
+    :param alpha3_language: three-letter language code of the subtitle, or ``None``.
+    :return: ``True`` if a sound cue was found, ``False`` otherwise.
+    """
     if alpha3_language in HI_REGEX_PARENTHESIS_EXCLUDED_LANGUAGES:
-        return bool(re.search(HI_REGEX_WITHOUT_PARENTHESIS, subtitle_text))
+        pattern = HI_REGEX_WITHOUT_PARENTHESIS
     else:
-        return bool(re.search(HI_REGEX_WITH_PARENTHESIS, subtitle_text))
+        pattern = HI_REGEX_WITH_PARENTHESIS
+
+    return any(re.search(pattern, line) for line in subtitle_text.split('\n') if len(line) <= MAX_LINE_LENGTH)
 
 
 def remove_crap_from_fn(fn):

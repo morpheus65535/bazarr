@@ -8,6 +8,11 @@ import six
 
 logger = logging.getLogger(__name__)
 
+# Lines and entries longer than these are left untouched by the modifications. Subtitle text comes from third
+# parties, and some regular expressions in the mods are super-linear in the length of the line they receive.
+MAX_LINE_LENGTH = 200
+MAX_ENTRY_LENGTH = 1000
+
 
 class SubtitleModification(object):
     identifier = None
@@ -32,6 +37,11 @@ class SubtitleModification(object):
     def _process(self, content, processors, debug=False, parent=None, index=None, **kwargs):
         if not content:
             return
+
+        if len(content) > MAX_LINE_LENGTH or len(kwargs.get("entry") or "") > MAX_ENTRY_LENGTH:
+            if debug:
+                logger.debug("Skipping modification of overlong line or entry: %d characters", len(content))
+            return content
 
         # processors may be a list or a callable
         #if callable(processors):

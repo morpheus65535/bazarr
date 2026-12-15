@@ -121,7 +121,7 @@ def guess_external_subtitles(dest_folder, subtitles, previously_indexed_subtitle
                 with open(subtitle_path, 'r', encoding=encoding) as f:
                     text = f.read()
 
-                if os.path.splitext(subtitle_path)[1] == 'srt':
+                if os.path.splitext(subtitle_path)[1] == '.srt':
                     if core.parse_for_hi_regex(subtitle_text=text,
                                                alpha3_language=language.alpha3 if hasattr(language, 'alpha3') else
                                                None):
