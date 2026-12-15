@@ -7,6 +7,7 @@ import mimetypes
 from pathlib import Path
 from flask import request, abort, render_template, Response, send_file, stream_with_context, Blueprint, redirect, current_app
 from functools import wraps
+from typing import Any, Callable
 from urllib.parse import unquote, urlparse, urljoin
 
 from constants import HEADERS
@@ -19,6 +20,7 @@ from utilities.central import get_log_file_path
 from .config import settings, base_url
 from .database import database, System, select
 from .form_sessions import is_form_session_active
+from .host_check import effective_allowed_hosts, is_allowed_host
 from .oidc import is_oidc_session_active
 from .get_args import args
 
@@ -68,6 +70,48 @@ def check_login(actual_method):
         elif settings.auth.type == 'oidc':
             if not is_oidc_session_active():
                 return abort(401)
+        return actual_method(*args, **kwargs)
+    return wrapper
+
+
+def is_cross_site_request() -> bool:
+    """Return whether the current request was initiated from a site other than Bazarr's own origin.
+
+    ``Sec-Fetch-Site`` is sent by all current browsers on navigations and subresource requests and is trusted
+    first. When it is absent, the ``Origin`` header is compared with the request host, and also accepted when its
+    host name is in ``general.allowed_hosts``, so reverse proxies that rewrite the Host header keep working. Requests
+    carrying neither header, such as scripts and API clients, are not treated as cross-site.
+
+    :return: True if the request should be refused as cross-site, False otherwise.
+    :rtype: bool
+    """
+    fetch_site = request.headers.get('Sec-Fetch-Site')
+    if fetch_site is not None:
+        return fetch_site.lower() not in ('same-origin', 'none')
+    origin = request.headers.get('Origin')
+    if origin is None:
+        return False
+    origin_host = urlparse(origin).netloc
+    if not origin_host:
+        return True
+    if origin_host == request.host:
+        return False
+    allowed = effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip)
+    return not (allowed and is_allowed_host(origin_host, allowed))
+
+
+def reject_cross_site(actual_method: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse the decorated view with HTTP 403 when the request originates from another site.
+
+    :param actual_method: The view function to protect.
+    :type actual_method: Callable[..., Any]
+    :return: The wrapped view function.
+    :rtype: Callable[..., Any]
+    """
+    @wraps(actual_method)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if is_cross_site_request():
+            return 'Forbidden', 403
         return actual_method(*args, **kwargs)
     return wrapper
 
@@ -245,6 +289,7 @@ def swaggerui_static(filename):
 @ui_bp.route('/test', methods=['GET'])
 @ui_bp.route('/test/<protocol>/<path:url>', methods=['GET'])
 @check_login
+@reject_cross_site
 def proxy(protocol, url):
     if protocol.lower() not in ['http', 'https']:
         return dict(status=False, error='Unsupported protocol', code=0)

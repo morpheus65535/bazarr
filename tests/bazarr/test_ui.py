@@ -6,7 +6,7 @@ import requests
 from unittest.mock import Mock, patch
 from flask import Flask
 
-from bazarr.app.ui import check_login, _proxy_image
+from bazarr.app.ui import check_login, reject_cross_site, _proxy_image
 
 
 def test_check_login_decorator_preserves_function_signature():
@@ -285,3 +285,91 @@ def test_proxy_image_streams_upstream_response_with_cache_headers():
             assert result.content_type == 'image/jpeg'
             assert result.headers['Cache-Control'] == 'private, max-age=86400'
             assert b''.join(result.response) == b'image-data'
+
+
+# --- cross-site request rejection ---
+
+def _call_protected(headers: dict[str, str]) -> object:
+    """Invoke a view wrapped by reject_cross_site inside a request carrying the given headers.
+
+    :param headers: HTTP headers to send with the simulated request.
+    :type headers: dict[str, str]
+    :return: The value returned by the wrapped view, or the 403 tuple.
+    :rtype: object
+    """
+    app = Flask(__name__)
+    with app.test_request_context('/test/http/sonarr:8989/api', headers=headers):
+        return reject_cross_site(lambda: 'reached')()
+
+
+@pytest.mark.parametrize('headers', [
+    {'Sec-Fetch-Site': 'cross-site'},
+    {'Sec-Fetch-Site': 'same-site'},
+    {'Sec-Fetch-Site': 'CROSS-SITE'},
+    {'Origin': 'http://attacker.example'},
+    {'Origin': 'null'},
+])
+def test_reject_cross_site_refuses_foreign_origin(headers):
+    """
+    Test that requests initiated from another site are refused with 403 before the view runs.
+    """
+    assert _call_protected(headers) == ('Forbidden', 403)
+
+
+@pytest.mark.parametrize('headers', [
+    {'Sec-Fetch-Site': 'same-origin'},
+    {'Sec-Fetch-Site': 'none'},
+    {'Origin': 'http://localhost'},
+    {},
+])
+def test_reject_cross_site_allows_same_origin_and_non_browser_requests(headers):
+    """
+    Test that same-origin browser requests, direct navigation and clients sending no origin headers reach the view.
+    """
+    assert _call_protected(headers) == 'reached'
+
+
+def _call_protected_with_hosts(headers: dict[str, str], allowed_hosts: list[str]) -> object:
+    """Invoke a protected view with the given Origin headers and configured allowed hosts.
+
+    :param headers: HTTP headers to send with the simulated request.
+    :type headers: dict[str, str]
+    :param allowed_hosts: Value of ``general.allowed_hosts`` to use for the check.
+    :type allowed_hosts: list[str]
+    :return: The value returned by the wrapped view, or the 403 tuple.
+    :rtype: object
+    """
+    app = Flask(__name__)
+    with app.test_request_context('/test/http/sonarr:8989/api', headers=headers, base_url='http://internal'):
+        with patch('bazarr.app.ui.settings') as mock_settings:
+            mock_settings.general.allowed_hosts = allowed_hosts
+            mock_settings.general.ip = '0.0.0.0'
+            return reject_cross_site(lambda: 'reached')()
+
+
+def test_reject_cross_site_accepts_origin_in_allowed_hosts_behind_rewriting_proxy():
+    """
+    Test that an Origin whose host is in allowed_hosts is accepted when the proxy rewrote the Host header.
+    """
+    assert _call_protected_with_hosts({'Origin': 'https://bazarr.lan'}, ['bazarr.lan']) == 'reached'
+
+
+def test_reject_cross_site_refuses_origin_outside_allowed_hosts():
+    """
+    Test that an Origin whose host is not in allowed_hosts is refused when the Host header differs.
+    """
+    assert _call_protected_with_hosts({'Origin': 'https://attacker.example'}, ['bazarr.lan']) == ('Forbidden', 403)
+
+
+def test_reject_cross_site_does_not_trust_origin_when_allowlist_is_disabled():
+    """
+    Test that with an empty allowed_hosts list only an Origin matching the Host header is accepted.
+    """
+    assert _call_protected_with_hosts({'Origin': 'https://bazarr.lan'}, []) == ('Forbidden', 403)
+
+
+def test_reject_cross_site_prefers_sec_fetch_site_over_origin():
+    """
+    Test that a cross-site Sec-Fetch-Site is refused even when Origin matches the host.
+    """
+    assert _call_protected({'Sec-Fetch-Site': 'cross-site', 'Origin': 'http://localhost'}) == ('Forbidden', 403)
