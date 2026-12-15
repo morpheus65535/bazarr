@@ -205,3 +205,47 @@ def test_save_subtitles_tags_the_failing_subtitle():
             save_subtitles(os.path.join(directory, 'video.mkv'), [good, bad], directory=directory)
 
     assert raised.value.bazarr_failed_subtitle is bad
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# A subtitle that the mods can't parse is never returned as saved
+# ──────────────────────────────────────────────────────────────────────────────
+def _provider_subtitle(content):
+    from subliminal_patch.subtitle import Subtitle
+
+    subtitle = Subtitle(Language('eng'), mods=['OCR_fixes'])
+    subtitle.content = content
+    return subtitle
+
+
+def test_unparsable_subtitle_is_not_returned_as_saved(tmp_path):
+    from subliminal_patch.core import save_subtitles
+    from subliminal_patch.exceptions import SubtitleNotSaved
+
+    subtitle = _provider_subtitle(b'this is not a subtitle')
+    with pytest.raises(SubtitleNotSaved) as raised:
+        save_subtitles(str(tmp_path / 'video.mkv'), [subtitle], directory=str(tmp_path))
+
+    assert raised.value.bazarr_failed_subtitle is subtitle
+    assert not list(tmp_path.iterdir())
+
+
+def test_unparsable_subtitle_is_blacklisted():
+    from subliminal_patch.exceptions import SubtitleNotSaved
+
+    log, _ = _run_generate_subtitles(SubtitleNotSaved(_Subtitle()))
+    log.assert_called_once_with(42, 99, _PROVIDER, _SUBS_ID, 'en')
+
+
+def test_srt_with_a_timecode_as_dialogue_is_saved(tmp_path):
+    # pysubs2 detects both SRT and TMP because of the second cue's text.
+    from subliminal_patch.core import save_subtitles
+
+    subtitle = _provider_subtitle(b'1\n00:00:01,000 --> 00:00:02,000\nComing!\n\n'
+                                  b'2\n00:00:03,000 --> 00:00:04,000\n00:00:33:20\n\n')
+    assert subtitle.is_valid()
+    assert save_subtitles(str(tmp_path / 'video.mkv'), [subtitle], directory=str(tmp_path)) == [subtitle]
+
+    saved = (tmp_path / 'video.en.srt').read_text(encoding='utf-8')
+    assert saved.count('-->') == 2
+    assert '00:00:33:20' in saved

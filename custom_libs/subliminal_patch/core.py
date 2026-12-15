@@ -25,7 +25,7 @@ from concurrent.futures import as_completed
 
 from .extensions import provider_registry
 from .http import provider_context
-from .exceptions import MustGetBlacklisted
+from .exceptions import MustGetBlacklisted, SubtitleNotSaved
 from .score import compute_score, MAX_SCORES
 from subliminal.utils import hash_napiprojekt, hash_opensubtitles, hash_shooter, hash_thesubdb
 from subliminal.video import VIDEO_EXTENSIONS, Video, Episode, Movie
@@ -1314,6 +1314,8 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
                 subtitle.storage_path = subtitle_path
             else:
                 logger.error(u"Something went wrong when getting modified subtitle for %s", subtitle)
+                # Returning it as saved would add a file that doesn't exist to the history.
+                raise SubtitleNotSaved(subtitle)
 
         # change chmod if requested
         if chmod:

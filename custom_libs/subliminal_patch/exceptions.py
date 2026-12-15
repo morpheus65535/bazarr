@@ -35,6 +35,15 @@ class SearchLimitReached(ProviderError):
     pass
 
 
+class SubtitleNotSaved(Exception):
+    """Exception raised when a subtitle has no content left to write once the mods were applied."""
+
+    def __init__(self, subtitle):
+        super().__init__(f'No content to write for {subtitle!r}')
+
+        self.bazarr_failed_subtitle = subtitle
+
+
 class MustGetBlacklisted(ProviderError):
     def __init__(self, id: str, media_type: str):
         super().__init__()
