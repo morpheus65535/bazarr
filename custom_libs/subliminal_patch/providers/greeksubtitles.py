@@ -17,6 +17,8 @@ from subliminal.video import Episode, Movie
 
 from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 
@@ -183,6 +185,6 @@ def _get_subtitle_from_archive(archive):
         if not name.lower().endswith(SUBTITLE_EXTENSIONS):
             continue
 
-        return archive.read(name)
+        return read_archive_member(archive, name)
 
     return None

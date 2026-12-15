@@ -7,7 +7,6 @@ import os
 import zipfile
 import re
 import copy
-from py7zr import SevenZipFile, is_7zfile
 from PIL import Image
 
 try:
@@ -35,7 +34,11 @@ from subliminal_patch.subtitle import (
     Subtitle,
     guess_matches
 )
-from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
+from .utils import (
+    FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST,
+    SevenZipArchive,
+    is_7z_archive,
+)
 from subliminal.video import Episode, Movie
 
 logger = logging.getLogger(__name__)
@@ -114,39 +117,6 @@ def string_to_hex(s):
     for i in s:
         val += hex(ord(i))[2:]
     return val
-
-
-class SevenZipArchive(object):
-    def __init__(self, stream_or_bytes):
-        if isinstance(stream_or_bytes, (bytes, bytearray)):
-            stream = io.BytesIO(stream_or_bytes)
-        else:
-            stream = stream_or_bytes
-            stream.seek(0)
-        self._archive = SevenZipFile(stream, mode="r")
-        self._files = self._archive.readall()
-
-    def namelist(self):
-        return list(self._files.keys())
-
-    def read(self, name):
-        bio = self._files.get(name)
-        if bio is not None:
-            bio.seek(0)
-            return bio.read()
-        return None
-
-    def close(self):
-        try:
-            self._archive.close()
-        except Exception:
-            pass
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.close()
 
 
 # ---------------------------------------------------------------------------
@@ -659,7 +629,7 @@ class ZimukuProvider(Provider):
             subtitle_content = _get_subtitle_from_archive(
                 archive, subtitle.language, mixed_chinese=getattr(subtitle, "mixed_chinese", False),
                 episode=getattr(subtitle, "target_episode", None))
-        elif archive_stream.seek(0) == 0 and is_7zfile(archive_stream) or ".7z" in filename:
+        elif is_7z_archive(archive_stream) or ".7z" in filename:
             logger.debug("Identified 7z archive")
             try:
                 archive = SevenZipArchive(archive_stream)

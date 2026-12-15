@@ -16,6 +16,8 @@ from subliminal.subtitle import fix_line_ending, SUBTITLE_EXTENSIONS
 from subliminal_patch.providers import Provider
 from subzero.language import Language
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 server_url = 'https://api.betaseries.com/'
@@ -162,7 +164,7 @@ class BetaSeriesProvider(Provider):
             subtitle_names = _get_subtitle_names_from_archive(archive)
             subtitle_to_download = _choose_subtitle_with_release_group(subtitle_names, subtitle.video_release_group)
             logger.debug('Subtitle to download: ' + subtitle_to_download)
-            subtitle_content = archive.read(subtitle_to_download)
+            subtitle_content = read_archive_member(archive, subtitle_to_download)
         else:
             subtitle_content = r.content
 

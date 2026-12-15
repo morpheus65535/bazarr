@@ -13,6 +13,7 @@ from subliminal.exceptions import (ServiceUnavailable, DownloadLimitExceeded, Co
                                    Unauthorized)
 from subliminal.subtitle import fix_line_ending
 from subliminal_patch.exceptions import TooManyRequests
+from subliminal_patch.providers.utils import read_archive_member
 
 logger = logging.getLogger(__name__)
 
@@ -174,4 +175,4 @@ class ProviderSubtitleArchiveMixin(object):
             matching_sub = subs_fallback[0]
 
         logger.info(u"Using %s from the archive", matching_sub)
-        return fix_line_ending(archive.read(matching_sub))
+        return fix_line_ending(read_archive_member(archive, matching_sub))

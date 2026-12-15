@@ -23,6 +23,8 @@ from subliminal_patch.subtitle import Subtitle
 from subzero.language import Language
 from .utils import get_archive_from_bytes, get_subtitle_from_archive, FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 # ── Archive cache ──────────────────────────────────────────────────────────────
@@ -438,7 +440,7 @@ class AvistazNetworkProviderBase(Provider):
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 for name in zf.namelist():
                     if Path(name).suffix.lower() in _SUB_EXTS:
-                        (cache_dir / Path(name).name).write_bytes(zf.read(name))
+                        (cache_dir / Path(name).name).write_bytes(read_archive_member(zf, name))
             return
 
         try:
@@ -446,7 +448,7 @@ class AvistazNetworkProviderBase(Provider):
             with rarfile.RarFile(io.BytesIO(data)) as rf:
                 for entry in rf.infolist():
                     if Path(entry.filename).suffix.lower() in _SUB_EXTS:
-                        (cache_dir / Path(entry.filename).name).write_bytes(rf.read(entry))
+                        (cache_dir / Path(entry.filename).name).write_bytes(read_archive_member(rf, entry))
         except Exception as e:
             logger.debug('Failed to extract rar to cache: %s', e)
 

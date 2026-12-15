@@ -22,6 +22,8 @@ from subliminal.cache import region
 
 from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 # Cache expiration times
@@ -357,7 +359,7 @@ class AnimeKalesiProvider(Provider, ProviderSubtitleArchiveMixin):
                                 subtitle_file = f
                                 break
 
-                    subtitle.content = fix_line_ending(zf.read(subtitle_file))
+                    subtitle.content = fix_line_ending(read_archive_member(zf, subtitle_file))
             else:
                 # Regular subtitle file
                 subtitle.content = fix_line_ending(response.content)

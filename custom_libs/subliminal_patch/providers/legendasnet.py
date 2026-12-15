@@ -21,6 +21,8 @@ from subliminal.subtitle import fix_line_ending
 from subliminal_patch.providers import Provider
 from subliminal_patch.providers import utils
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 retry_amount = 3
@@ -261,13 +263,13 @@ class LegendasNetProvider(ProviderRetryMixin, Provider):
             if is_zipfile(archive_stream):
                 archive = ZipFile(archive_stream)
                 for name in archive.namelist():
-                    subtitle_content = archive.read(name)
+                    subtitle_content = read_archive_member(archive, name)
                     subtitle.content = fix_line_ending(subtitle_content)
                     return
             elif is_rarfile(archive_stream):
                 archive = RarFile(archive_stream)
                 for name in archive.namelist():
-                    subtitle_content = archive.read(name)
+                    subtitle_content = read_archive_member(archive, name)
                     subtitle.content = fix_line_ending(subtitle_content)
                     return
             else:

@@ -22,6 +22,8 @@ from subliminal.video import Episode, Movie
 from subliminal_patch.exceptions import ForbiddenError, IPAddressBlocked, ParseResponseError, TooManyRequests
 from subliminal_patch.subtitle import guess_matches
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 API_KEY_PREFIX = 'po_'
@@ -616,7 +618,7 @@ class PrijevodiOnlineProvider(Provider):
                 names = [n for n in rf.namelist() if n.lower().endswith(SUBTITLE_EXTENSIONS)]
                 if not names:
                     raise ProviderError('No subtitle file found in rar archive')
-                return fix_line_ending(rf.read(names[0]))
+                return fix_line_ending(read_archive_member(rf, names[0]))
         if is_zipfile(archive_stream):
             logger.debug('Identified zip archive')
             archive_stream.seek(0)
@@ -624,7 +626,7 @@ class PrijevodiOnlineProvider(Provider):
                 names = [n for n in zf.namelist() if n.lower().endswith(SUBTITLE_EXTENSIONS)]
                 if not names:
                     raise ProviderError('No subtitle file found in zip archive')
-                return fix_line_ending(zf.read(names[0]))
+                return fix_line_ending(read_archive_member(zf, names[0]))
         raise ProviderError(f'Unrecognized archive format for subtitle {name}')
 
     def download_subtitle(self, subtitle: PrijevodiOnlineSubtitle) -> None:

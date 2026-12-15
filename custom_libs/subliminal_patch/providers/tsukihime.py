@@ -13,6 +13,7 @@ from subzero.language import Language
 from subliminal.exceptions import ProviderError
 from subliminal.video import Episode, Movie
 from subliminal_patch.providers import Provider
+from subliminal_patch.providers.utils import SubtitleTooLarge, decompress_xz_capped
 from subliminal_patch.subtitle import Subtitle, guess_matches
 
 logger = logging.getLogger(__name__)
@@ -190,8 +191,8 @@ class TsukiHimeProvider(Provider):
         if not response.content.startswith(b"\xFD\x37\x7A\x58\x5A\x00"):
             raise ProviderError("TsukiHime returned an unidentified archive type")
         try:
-            subtitle.content = lzma.decompress(response.content)
-        except lzma.LZMAError as error:
+            subtitle.content = decompress_xz_capped(response.content)
+        except (lzma.LZMAError, SubtitleTooLarge) as error:
             raise ProviderError("TsukiHime subtitle decompression failed") from error
         return subtitle
 

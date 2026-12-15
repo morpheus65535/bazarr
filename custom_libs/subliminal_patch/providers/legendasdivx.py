@@ -27,6 +27,8 @@ from subliminal_patch.subtitle import Subtitle, guess_matches
 from subzero.language import Language
 from dogpile.cache.api import NO_VALUE
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 
@@ -538,7 +540,7 @@ class LegendasdivxProvider(Provider):
 
         if _max_score > 0:
             logger.debug("Legendasdivx.pt :: returning from archive: %s scored %s", _max_name, _max_score)
-            return archive.read(_max_name)
+            return read_archive_member(archive, _max_name)
 
         logger.error("Legendasdivx.pt :: No subtitle found on compressed file. Max score was 0")
         return None

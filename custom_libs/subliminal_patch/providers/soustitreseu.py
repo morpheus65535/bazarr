@@ -23,6 +23,8 @@ from subliminal.subtitle import sanitize, SUBTITLE_EXTENSIONS
 from subliminal.video import Episode, Movie
 from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 
@@ -287,7 +289,7 @@ class SoustitreseuProvider(Provider, ProviderSubtitleArchiveMixin):
             matches = set()
             matches |= guess_matches(video, _guess)
             _score = sum((_scores.get(match, 0) for match in matches))
-            content = archive.read(name)
+            content = read_archive_member(archive, name)
             subtitles.append(SoustitreseuSubtitle(language, video, name, _guess, content, self.is_perfect_match))
 
         return subtitles

@@ -20,6 +20,8 @@ from subliminal_patch.subtitle import Subtitle, guess_matches
 
 from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 # Anchor text shapes: "Inception (2010)" or "Game of Thrones (2011) [01x01]".
@@ -216,7 +218,7 @@ class SubclubProvider(Provider):
             if not base.lower().endswith(tuple(SUBTITLE_EXTENSIONS)):
                 continue
             try:
-                data = archive.read(name)
+                data = read_archive_member(archive, name)
             except Exception as e:
                 logger.warning('subclub: failed to read %r from archive %s: %s',
                                name, archive_id, e)

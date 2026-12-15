@@ -18,6 +18,8 @@ from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
 from subliminal_patch.utils import sanitize
 from subliminal.video import Episode, Movie
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 
@@ -214,11 +216,11 @@ class WizdomProvider(Provider):
             # remove some filenames from the namelist
             namelist = [n for n in zf.namelist() if os.path.splitext(n)[1] in ['.srt', '.sub']]
             if len(namelist) > 0:
-                subtitle.content = fix_line_ending(zf.read(namelist[0]))
+                subtitle.content = fix_line_ending(read_archive_member(zf, namelist[0]))
                 # this provider sometimes returns both utf-8 and windows-1255 encodings of the same text in one zip file
                 if len(namelist) > 1:
                     # check if the first one we downloaded is good
                     valid = subtitle.is_valid()
                     if not valid:
                         # in case we can't use the first one, return the second one and hope for the best
-                        subtitle.content = fix_line_ending(zf.read(namelist[1]))
+                        subtitle.content = fix_line_ending(read_archive_member(zf, namelist[1]))

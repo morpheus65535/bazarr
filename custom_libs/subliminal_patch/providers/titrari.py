@@ -40,6 +40,8 @@ def fix_inconsistent_naming(title):
                                             "Marvel's Jessica Jones": "Jessica Jones"})
 
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 
@@ -388,7 +390,7 @@ class TitrariProvider(Provider, ProviderSubtitleArchiveMixin):
 
             _guess = guessit(name)
             if subtitle.desired_episode == _guess['episode']:
-                return archive.read(name)
+                return read_archive_member(archive, name)
 
         return None
 

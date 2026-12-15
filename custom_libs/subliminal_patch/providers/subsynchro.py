@@ -20,6 +20,8 @@ from subliminal_patch.providers import Provider
 from subliminal_patch.subtitle import Subtitle, guess_matches
 from subzero.language import Language
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 SERVER_URL = "https://www.subsynchro.com/include/ajax/subMarin.php"
@@ -339,7 +341,7 @@ class SubsynchroProvider(Provider):
                 continue
 
             logger.debug("Returning from archive: %s", name)
-            return archive.read(name)
+            return read_archive_member(archive, name)
 
         raise APIThrottled("Can not find the subtitle in the zip file")
 

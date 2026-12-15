@@ -2,6 +2,7 @@ from collections import namedtuple
 from difflib import SequenceMatcher
 import io
 import logging
+import lzma
 import os
 import re
 import tempfile
@@ -11,6 +12,7 @@ import zipfile
 from guessit import guessit
 import pysubs2
 import rarfile
+from subliminal.exceptions import ProviderError
 from subliminal.subtitle import fix_line_ending
 from subliminal.utils import sanitize_release_group
 from subliminal_patch.exceptions import MustGetBlacklisted
@@ -109,6 +111,173 @@ def _analize_sub_name(sub_name: str, title_: str):
     return None
 
 
+MAX_SUBTITLE_SIZE = 20 * 1024 * 1024
+"""Upper bound, in bytes, for a subtitle read from an archive or a compressed payload."""
+
+MAX_ARCHIVE_UNCOMPRESSED_SIZE = 50 * 1024 * 1024
+"""
+Upper bound, in bytes, for the total declared uncompressed size of a solid archive. Solid
+archives must be decompressed through every preceding member to reach a target.
+"""
+
+
+class SubtitleTooLarge(ProviderError):
+    """
+    Raised when a subtitle extracted from an archive or compressed payload exceeds
+    ``MAX_SUBTITLE_SIZE``.
+    """
+
+
+def read_archive_member(archive, name: str, max_size: int = MAX_SUBTITLE_SIZE) -> bytes | None:
+    """
+    Read one member of a zip or rar archive, refusing to produce more than ``max_size`` bytes.
+
+    The member is streamed with a bounded read, so decompression stops as soon as the cap is
+    exceeded and the declared size in the archive header is not trusted.
+
+    :param archive: A ``ZipFile``, ``RarFile`` or any object exposing ``open(name)``. Objects
+        without ``open`` fall back to ``read(name)``, whose output is checked after the fact.
+    :param name: Member name inside the archive.
+    :param max_size: Maximum number of bytes accepted.
+    :return: The member content, or ``None`` when the fallback reader returns nothing.
+    :raises SubtitleTooLarge: If the member decompresses to more than ``max_size`` bytes.
+    """
+    if not hasattr(archive, "open"):
+        data = archive.read(name)
+        if data is not None and len(data) > max_size:
+            raise SubtitleTooLarge(f"Archive member {name!r} exceeds {max_size} bytes")
+        return data
+
+    with archive.open(name) as member:
+        data = member.read(max_size + 1)
+
+    if len(data) > max_size:
+        raise SubtitleTooLarge(f"Archive member {name!r} exceeds {max_size} bytes")
+    return data
+
+
+def decompress_xz_capped(data: bytes, max_size: int = MAX_SUBTITLE_SIZE) -> bytes:
+    """
+    Decompress an xz payload, refusing to produce more than ``max_size`` bytes.
+
+    Concatenated xz streams are accepted, matching the behaviour of ``lzma.decompress``.
+
+    :param data: Raw xz-compressed bytes.
+    :param max_size: Maximum number of decompressed bytes accepted.
+    :return: The decompressed content.
+    :raises SubtitleTooLarge: If the decompressed output exceeds ``max_size`` bytes.
+    :raises lzma.LZMAError: If the data is not valid xz or ends before the end of a stream.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    remaining = data
+
+    while True:
+        decompressor = lzma.LZMADecompressor()
+        part = decompressor.decompress(remaining, max_length=max_size - total + 1)
+        total += len(part)
+        if total > max_size:
+            raise SubtitleTooLarge(f"Decompressed xz payload exceeds {max_size} bytes")
+        chunks.append(part)
+
+        if not decompressor.eof:
+            raise lzma.LZMAError("Compressed data ended before the end-of-stream marker")
+
+        remaining = decompressor.unused_data
+        if not remaining:
+            break
+
+    return b"".join(chunks)
+
+
+def _open_seven_zip(data: bytes):
+    """
+    Open a 7z archive held in memory, importing py7zr only when a 7z archive is actually read.
+
+    :param data: Raw 7z archive bytes.
+    :return: A read-mode ``py7zr.SevenZipFile`` over ``data``.
+    """
+    from py7zr import SevenZipFile
+
+    return SevenZipFile(io.BytesIO(data), mode="r")
+
+
+def is_7z_archive(stream) -> bool:
+    """
+    Check whether a stream holds a 7z archive, importing py7zr only when called.
+
+    :param stream: A binary file object positioned anywhere; it is rewound before checking.
+    :return: ``True`` if the stream starts with a valid 7z signature.
+    """
+    from py7zr import is_7zfile
+
+    stream.seek(0)
+    return is_7zfile(stream)
+
+
+class SevenZipArchive(object):
+    """
+    Read-only view over a 7z archive that bounds decompression.
+
+    py7zr's ``readall()`` inflates every member at construction time, which an archive
+    with a large declared size can use to exhaust memory. This class instead checks the
+    declared sizes up front and inflates one member at a time on demand.
+    """
+
+    def __init__(self, stream_or_bytes):
+        if isinstance(stream_or_bytes, (bytes, bytearray)):
+            data = bytes(stream_or_bytes)
+        else:
+            stream_or_bytes.seek(0)
+            data = stream_or_bytes.read()
+        self._data = data
+
+        with _open_seven_zip(data) as archive:
+            entries = [entry for entry in archive.list() if not entry.is_directory]
+
+        total = sum(entry.uncompressed for entry in entries)
+        if total > MAX_ARCHIVE_UNCOMPRESSED_SIZE:
+            raise SubtitleTooLarge(
+                f"7z archive declares {total} uncompressed bytes, above {MAX_ARCHIVE_UNCOMPRESSED_SIZE}"
+            )
+        self._sizes = {entry.filename: entry.uncompressed for entry in entries}
+
+    def namelist(self):
+        return list(self._sizes.keys())
+
+    def read(self, name):
+        """
+        Return the content of one member, or ``None`` if the member does not exist.
+
+        :raises SubtitleTooLarge: If the member's declared or actual size exceeds the subtitle cap.
+        """
+        size = self._sizes.get(name)
+        if size is None:
+            return None
+        if size > MAX_SUBTITLE_SIZE:
+            raise SubtitleTooLarge(f"7z member {name!r} declares {size} bytes")
+
+        # A fresh reader per member keeps py7zr's internal state from leaking between calls.
+        with _open_seven_zip(self._data) as archive:
+            extracted = archive.read([name])
+        if not extracted:
+            return None
+        bio = next(iter(extracted.values()))
+        content = bio.getvalue()
+        if len(content) > MAX_SUBTITLE_SIZE:
+            raise SubtitleTooLarge(f"7z member {name!r} exceeds {MAX_SUBTITLE_SIZE} bytes")
+        return content
+
+    def close(self):
+        self._data = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
+
 def get_subtitle_from_archive(
     archive, forced=False, episode=None, get_first_subtitle=False, **kwargs
 ):
@@ -127,13 +296,13 @@ def get_subtitle_from_archive(
 
     if len(subs_in_archive) == 1 or get_first_subtitle:
         logger.debug("Getting first subtitle in archive: %s", subs_in_archive)
-        return fix_line_ending(archive.read(subs_in_archive[0]))
+        return fix_line_ending(read_archive_member(archive, subs_in_archive[0]))
 
     matching_sub = _get_matching_sub(subs_in_archive, forced, episode, **kwargs)
 
     if matching_sub is not None:
         logger.info("Using %s from archive", matching_sub)
-        return fix_line_ending(archive.read(matching_sub))
+        return fix_line_ending(read_archive_member(archive, matching_sub))
 
     logger.debug("No subtitle found in archive")
     return None

@@ -2,7 +2,6 @@
 from __future__ import absolute_import
 
 import logging
-import lzma
 
 from guessit import guessit
 from requests import Session
@@ -12,6 +11,7 @@ from subzero.language import Language
 from subliminal.exceptions import ConfigurationError, ProviderError
 from subliminal_patch.providers import Provider
 from subliminal_patch.providers.mixins import ProviderSubtitleArchiveMixin
+from subliminal_patch.providers.utils import decompress_xz_capped
 from subliminal_patch.subtitle import Subtitle, guess_matches
 from subliminal.video import Episode
 
@@ -121,7 +121,7 @@ class AnimeToshoProvider(Provider, ProviderSubtitleArchiveMixin):
         if not self._is_xz_file(r.content):
             raise ProviderError('Unidentified archive type')
 
-        subtitle.content = lzma.decompress(r.content)
+        subtitle.content = decompress_xz_capped(r.content)
 
         return subtitle
 

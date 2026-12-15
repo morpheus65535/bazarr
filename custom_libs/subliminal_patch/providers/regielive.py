@@ -15,6 +15,8 @@ from subzero.language import Language
 import urllib
 import zipfile
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 
@@ -171,7 +173,7 @@ class RegieLiveProvider(Provider):
             if not name.lower().endswith(_subtitle_extensions):
                 continue
 
-            return archive.read(name)
+            return read_archive_member(archive, name)
 
         raise APIThrottled('Can not find the subtitle in the compressed file')
 

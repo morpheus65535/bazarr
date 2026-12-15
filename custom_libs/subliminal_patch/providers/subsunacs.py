@@ -20,8 +20,7 @@ from subliminal.video import Episode, Movie
 from subliminal.subtitle import fix_line_ending
 from subliminal.cache import region
 from subzero.language import Language
-from py7zr import is_7zfile, SevenZipFile
-from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST
+from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST, SevenZipArchive, is_7z_archive
 
 logger = logging.getLogger(__name__)
 
@@ -242,12 +241,7 @@ class SubsUnacsProvider(Provider):
         subtitles = []
         type = 'episode' if isinstance(video, Episode) else 'movie'
 
-        is_7zip = isinstance(archiveStream, SevenZipFile)
-        if is_7zip:
-            file_content = archiveStream.readall()
-            file_list = sorted(file_content)
-        else:
-            file_list = sorted(archiveStream.namelist())
+        file_list = sorted(archiveStream.namelist())
 
         for file_name in file_list:
             if file_name.lower().endswith(('srt', '.sub', '.txt')):
@@ -257,10 +251,7 @@ class SubsUnacsProvider(Provider):
                     continue
                 logger.info('Found subtitle file %r', file_name)
                 subtitle = SubsUnacsSubtitle(language, file_name, type, video, link, fps, num_cds)
-                if is_7zip:
-                    subtitle.content = fix_line_ending(file_content[file_name].read())
-                else:
-                    subtitle.content = fix_line_ending(archiveStream.read(file_name))
+                subtitle.content = fix_line_ending(archiveStream.read(file_name))
                 if subtitle.is_valid():
                     subtitles.append(subtitle)
 
@@ -285,8 +276,8 @@ class SubsUnacsProvider(Provider):
                 return self.process_archive_subtitle_files(RarFile(archive_stream), language, video, link, fps, num_cds)
             elif is_zipfile(archive_stream):
                 return self.process_archive_subtitle_files(ZipFile(archive_stream), language, video, link, fps, num_cds)
-            elif archive_stream.seek(0) == 0 and is_7zfile(archive_stream):
-                return self.process_archive_subtitle_files(SevenZipFile(archive_stream), language, video, link, fps, num_cds)
+            elif is_7z_archive(archive_stream):
+                return self.process_archive_subtitle_files(SevenZipArchive(archive_stream), language, video, link, fps, num_cds)
         except:
             pass
 

@@ -22,6 +22,8 @@ from subliminal.subtitle import fix_line_ending
 from subliminal_patch.providers import Provider
 from subzero.language import Language
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 language_converters.register('assrt = subliminal_patch.converters.assrt:AssrtConverter')
@@ -499,5 +501,5 @@ class AssrtProvider(Provider):
             except (UnicodeEncodeError, UnicodeDecodeError):
                 alt = base
             if wanted in (base, alt):
-                return archive.read(name)
+                return read_archive_member(archive, name)
         raise ProviderError(f'{wanted} not found in Assrt archive')

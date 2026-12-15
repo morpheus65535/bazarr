@@ -25,6 +25,8 @@ from subliminal.subtitle import fix_line_ending
 from subliminal_patch.providers import Provider
 from subliminal_patch.providers import utils
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 language_converters.register('subdl = subliminal_patch.converters.subdl:SubdlConverter')
@@ -1042,7 +1044,7 @@ class SubdlProvider(Provider):
             if not base or base.startswith('._') or name.startswith('__MACOSX/'):
                 continue
             if base.lower().endswith(('.srt', '.sub', '.ssa', '.ass')):
-                return fix_line_ending(archive.read(name))
+                return fix_line_ending(read_archive_member(archive, name))
         return None
 
     def download_subtitle(self, subtitle):

@@ -47,6 +47,8 @@ def fix_inconsistent_naming(title):
                                             "Marvel's Jessica Jones": "Jessica Jones"})
 
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 language_converters.register('titlovi = subliminal_patch.converters.titlovi:TitloviConverter')
@@ -362,7 +364,7 @@ class TitloviProvider(Provider, ProviderSubtitleArchiveMixin):
         format2 = 's%.2de%.2d' % (subtitle.season, subtitle.episode)
         for sub_name in subs_in_archive:
             if format1 in sub_name.lower() or format2 in sub_name.lower():
-                subtitle.content = fix_line_ending(archive.read(sub_name))
+                subtitle.content = fix_line_ending(read_archive_member(archive, sub_name))
                 return
     
     def get_subtitle_from_bundled_archive(self, subtitle, subs_in_archive, archive):
@@ -388,4 +390,4 @@ class TitloviProvider(Provider, ProviderSubtitleArchiveMixin):
                 sub_to_extract = sr_cyr_subs[0]
 
         logger.info(u'Using %s from the archive', sub_to_extract)
-        subtitle.content = fix_line_ending(archive.read(sub_to_extract))
+        subtitle.content = fix_line_ending(read_archive_member(archive, sub_to_extract))

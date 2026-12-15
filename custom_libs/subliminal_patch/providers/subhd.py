@@ -22,6 +22,8 @@ from subliminal_patch.providers import Provider
 from subliminal_patch.subtitle import Subtitle, guess_matches
 from .utils import FIRST_THOUSAND_OR_SO_USER_AGENTS as AGENT_LIST, get_archive_from_bytes
 
+from subliminal_patch.providers.utils import read_archive_member
+
 logger = logging.getLogger(__name__)
 
 language_converters.register('subhd = subliminal_patch.converters.subhd:SubhdConverter')
@@ -175,7 +177,7 @@ def _extract_subtitle_from_archive(archive, language, video=None):
 
     if extract_subname is not None and max_score > -50:
         logger.debug("Selected %r from archive with score %d", extract_subname, max_score)
-        return archive.read(extract_subname)
+        return read_archive_member(archive, extract_subname)
 
     sup_files = [s for s in archive.namelist() if s.lower().endswith('.sup')]
     if sup_files:
