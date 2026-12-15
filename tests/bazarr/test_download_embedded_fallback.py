@@ -1,10 +1,12 @@
 import logging
 from types import SimpleNamespace
 
+import pytest
 from subzero.language import Language
 
 from subtitles.download import (
     _extract_and_translate_embedded_fallback,
+    _fallback_code2,
     _find_embedded_fallback_source,
     generate_subtitles,
 )
@@ -317,6 +319,65 @@ def test_generate_subtitles_saves_same_language_provider_subtitle_without_transl
     ctx.save.return_value = [subtitle]
 
     _run_fallback_search(target="en")
+
+    ctx.translate.assert_not_called()
+    ctx.process.assert_called_once()
+    assert ctx.process.call_args.kwargs["subtitle"] is subtitle
+
+
+@pytest.mark.parametrize("language, code2", [
+    (Language("por", "BR"), "pb"),
+    (Language.rebuild(Language("por", "BR"), forced=True), "pb"),
+    (Language("zho", "TW"), "zt"),
+    (Language("por"), "pt"),
+    (Language("eng"), "en"),
+])
+def test_fallback_code2_keeps_the_custom_language(language, code2):
+    assert _fallback_code2(language) == code2
+
+
+def test_generate_subtitles_translates_downloaded_source_to_custom_language(mocker, caplog):
+    ctx = _fallback_search(mocker)
+    mocker.patch("subtitles.download._get_language_obj", return_value=[Language("por", "BR")])
+    ctx.download.side_effect = [
+        {ctx.video: []},
+        {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
+    ]
+    ctx.save.return_value = [
+        SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set()),
+    ]
+
+    with caplog.at_level(logging.INFO):
+        _run_fallback_search(target="pb")
+
+    ctx.translate.assert_called_once()
+    assert ctx.translate.call_args.kwargs["to_lang"] == "pb"
+    assert "translating fallback subtitle en to pb" in caplog.text
+
+
+def test_generate_subtitles_translates_embedded_source_to_custom_language(mocker):
+    ctx = _fallback_search(mocker)
+    mocker.patch("subtitles.download._get_language_obj", return_value=[Language("por", "BR")])
+    ctx.download.side_effect = [{ctx.video: []}, {ctx.video: []}]
+    ctx.find_source.return_value = {"id": 7, "code3": "eng", "embedded_track_id": 3}
+    ctx.extract.return_value = "/media/Movie.pt-BR.srt"
+
+    _run_fallback_search(target="pb")
+
+    ctx.extract.assert_called_once()
+    assert ctx.extract.call_args.kwargs["to_lang"] == "pb"
+
+
+def test_generate_subtitles_keeps_provider_custom_language_subtitle_when_source_is_its_base(mocker):
+    # With "pt" as the fallback source, a real pt-BR provider subtitle must be saved as is, not translated again.
+    ctx = _fallback_search(mocker)
+    ctx.settings.translator.translate_fallback_source_language = "pt"
+    mocker.patch("subtitles.download._get_language_obj", return_value=[Language("por", "BR")])
+    subtitle = SimpleNamespace(language=Language("por", "BR"), storage_path="/media/Movie.pt-BR.srt", matches=set())
+    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+    ctx.save.return_value = [subtitle]
+
+    _run_fallback_search(target="pb")
 
     ctx.translate.assert_not_called()
     ctx.process.assert_called_once()

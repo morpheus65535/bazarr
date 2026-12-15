@@ -18,6 +18,7 @@ from app.jobs_queue import jobs_queue
 from constants import HI_EXCLUDED
 from utilities.path_mappings import path_mappings
 from utilities.helper import get_target_folder, force_unicode
+from languages.custom_lang import CustomLanguage
 from languages.get_languages import alpha3_from_alpha2, alpha2_from_alpha3
 from subtitles.serialization import parse_missing_subtitles, missing_subtitle_to_language_tuple
 
@@ -122,6 +123,13 @@ def _extract_and_translate_embedded_fallback(subtitles_id, video_path, from_lang
                                       sports_event_id=sports_event_id)
 
 
+def _fallback_code2(language):
+    """Return the code2 of a language as profiles and the translator use it: pb, zt or ea for a custom language
+    (alpha2_from_alpha3 alone would turn Portuguese (Brazil) into pt)."""
+    custom = CustomLanguage.from_value(language.basename, "language")
+    return custom.alpha2 if custom else alpha2_from_alpha3(language.alpha3)
+
+
 def _translation_media_type(media_type):
     # The translation tools name a series item an episode.
     return {'series': 'episode', 'sports': 'sports'}.get(media_type, 'movie')
@@ -204,6 +212,9 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                 hi_mode = "force non-HI"
                             break
 
+                    # the translation fallback targets the profile language itself (pb, not pt)
+                    fallback_to_lang = _fallback_code2(language)
+
                     try:
                         downloaded_subtitles = None
 
@@ -237,7 +248,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
 
                         if (not (downloaded_subtitles and any(downloaded_subtitles.values())) and
                                 settings.translator.translate_fallback_enabled and
-                                lang_alpha2 != settings.translator.translate_fallback_source_language):
+                                fallback_to_lang != settings.translator.translate_fallback_source_language):
                             downloaded_subtitles = download_best_subtitles(
                                 videos={video},
                                 languages={Language(alpha3_from_alpha2(settings.translator.translate_fallback_source_language))},
@@ -249,7 +260,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             if downloaded_subtitles and any(downloaded_subtitles.values()):
                                 logging.info(f'BAZARR translating fallback subtitle '
                                              f'{settings.translator.translate_fallback_source_language} to '
-                                             f'{alpha2_from_alpha3(language.alpha3)}')
+                                             f'{fallback_to_lang}')
                             else:
                                 embedded_source = _find_embedded_fallback_source(
                                     video,
@@ -261,7 +272,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                             subtitles_id=embedded_source['id'],
                                             video_path=path,
                                             from_lang=settings.translator.translate_fallback_source_language,
-                                            to_lang=alpha2_from_alpha3(language.alpha3),
+                                            to_lang=fallback_to_lang,
                                             forced=language.forced,
                                             hi=language.hi,
                                             media_type=_translation_media_type(media_type),
@@ -276,7 +287,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                             saved_any = True
                                             logging.info(f'BAZARR translating embedded fallback subtitle '
                                                          f'{settings.translator.translate_fallback_source_language} to '
-                                                         f'{alpha2_from_alpha3(language.alpha3)}')
+                                                         f'{fallback_to_lang}')
                                     except Exception:
                                         logging.exception('BAZARR failed translating embedded fallback subtitle')
                                     # The extractor has already saved and indexed the source file. Do not
@@ -332,8 +343,8 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                                             subtitle_formats)
                             for subtitle in saved_subtitles:
                                 if (settings.translator.translate_fallback_enabled and
-                                        lang_alpha2 != settings.translator.translate_fallback_source_language and
-                                        alpha2_from_alpha3(subtitle.language.alpha3) ==
+                                        fallback_to_lang != settings.translator.translate_fallback_source_language and
+                                        _fallback_code2(subtitle.language) ==
                                         settings.translator.translate_fallback_source_language):
                                     try:
                                         fallback_source = subtitle.storage_path
@@ -341,7 +352,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                             video_path=path,
                                             source_srt_file=fallback_source,
                                             from_lang=settings.translator.translate_fallback_source_language,
-                                            to_lang=alpha2_from_alpha3(language.alpha3),
+                                            to_lang=fallback_to_lang,
                                             forced=language.forced,
                                             hi=language.hi,
                                             media_type=_translation_media_type(media_type),
