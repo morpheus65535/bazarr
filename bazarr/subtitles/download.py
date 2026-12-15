@@ -235,7 +235,10 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                                                                            use_original_format=original_format in (1, "1", "True", True),
                                                                            fallback_allowed=fallback_allowed)
 
-                        if (not (downloaded_subtitles and any(downloaded_subtitles.values())) and
+                        # An upgrade only looks for a better provider subtitle. A translation is never an upgrade of
+                        # the existing subtitle, so the fallback is not used.
+                        if (not is_upgrade and
+                                not (downloaded_subtitles and any(downloaded_subtitles.values())) and
                                 settings.translator.translate_fallback_enabled and
                                 lang_alpha2 != settings.translator.translate_fallback_source_language):
                             downloaded_subtitles = download_best_subtitles(
@@ -326,9 +329,11 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                         else:
                             saved_any = True
                             # Remove the replaced subtitle only once its replacement is on disk, and never when
-                            # the upgrade wrote to the same path.
-                            if is_upgrade and previous_subtitles_to_delete and saved_subtitles:
-                                _remove_superseded_subtitle(previous_subtitles_to_delete, saved_subtitles,
+                            # the upgrade wrote to the same path. Only a subtitle in the language being upgraded
+                            # replaces it, never one in another language (such as a fallback source).
+                            replacements = [s for s in saved_subtitles if s.language.basename == language.basename]
+                            if is_upgrade and previous_subtitles_to_delete and replacements:
+                                _remove_superseded_subtitle(previous_subtitles_to_delete, replacements,
                                                             subtitle_formats)
                             for subtitle in saved_subtitles:
                                 if (settings.translator.translate_fallback_enabled and

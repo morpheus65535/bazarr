@@ -179,7 +179,7 @@ def _fallback_search(mocker):
     )
 
 
-def _run_fallback_search(job_id=99, target="fr"):
+def _run_fallback_search(job_id=99, target="fr", **kwargs):
     return list(generate_subtitles(
         path="/media/Movie.mkv",
         languages=[(target, "False", "False")],
@@ -189,6 +189,7 @@ def _run_fallback_search(job_id=99, target="fr"):
         media_type="movie",
         profile_id=1,
         job_id=job_id,
+        **kwargs,
     ))
 
 
@@ -275,6 +276,80 @@ def test_generate_subtitles_skips_fallback_when_no_source_is_available(mocker):
     ctx.extract.assert_not_called()
     ctx.save.assert_not_called()
     ctx.translate.assert_not_called()
+
+
+def test_upgrade_skips_downloaded_source_fallback_and_keeps_previous_subtitle(mocker, tmp_path):
+    # Saving the fallback source during an upgrade used to delete the subtitle being upgraded.
+    ctx = _fallback_search(mocker)
+    previous = tmp_path / "Movie.fr.srt"
+    previous.write_text("current")
+    ctx.download.side_effect = [
+        {ctx.video: []},
+        {ctx.video: [SimpleNamespace(format="srt", mods=None)]},
+    ]
+    ctx.save.return_value = [
+        SimpleNamespace(language=Language("eng"), storage_path=str(tmp_path / "Movie.en.srt"), matches=set()),
+    ]
+
+    assert _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous)) == []
+
+    assert previous.read_text() == "current"
+    assert ctx.download.call_count == 1
+    ctx.save.assert_not_called()
+    ctx.translate.assert_not_called()
+
+
+def test_upgrade_skips_embedded_source_fallback(mocker, tmp_path):
+    ctx = _fallback_search(mocker)
+    previous = tmp_path / "Movie.fr.srt"
+    previous.write_text("current")
+    ctx.download.side_effect = [{ctx.video: []}, {ctx.video: []}]
+    ctx.find_source.return_value = {"id": 7, "code3": "eng", "embedded_track_id": 3}
+
+    assert _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous)) == []
+
+    assert ctx.download.call_count == 1
+    ctx.find_source.assert_not_called()
+    ctx.extract.assert_not_called()
+    ctx.translate.assert_not_called()
+    assert previous.read_text() == "current"
+
+
+def test_upgrade_still_replaces_previous_subtitle_with_a_better_provider_subtitle(mocker, tmp_path):
+    ctx = _fallback_search(mocker)
+    previous = tmp_path / "Movie.fr.hi.srt"
+    previous.write_text("current")
+    better = tmp_path / "Movie.fr.srt"
+    better.write_text("better")
+    subtitle = SimpleNamespace(language=Language("fra"), storage_path=str(better), matches=set())
+    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+    ctx.save.return_value = [subtitle]
+
+    _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous))
+
+    ctx.translate.assert_not_called()
+    ctx.process.assert_called_once()
+    assert ctx.process.call_args.kwargs["subtitle"] is subtitle
+    assert ctx.process.call_args.kwargs["is_upgrade"] is True
+    assert not previous.exists()
+    assert better.read_text() == "better"
+
+
+def test_upgrade_keeps_previous_subtitle_when_the_saved_subtitle_is_another_language(mocker, tmp_path):
+    # Only a subtitle in the language being upgraded replaces the previous one.
+    ctx = _fallback_search(mocker)
+    ctx.settings.translator.translate_fallback_enabled = False
+    previous = tmp_path / "Movie.fr.srt"
+    previous.write_text("current")
+    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+    ctx.save.return_value = [
+        SimpleNamespace(language=Language("eng"), storage_path=str(tmp_path / "Movie.en.srt"), matches=set()),
+    ]
+
+    _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous))
+
+    ctx.save.assert_called_once()
+    assert previous.read_text() == "current"
 
 
 def test_generate_subtitles_keeps_downloaded_source_when_translation_fails(mocker, caplog):
