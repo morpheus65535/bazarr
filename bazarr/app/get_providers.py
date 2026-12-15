@@ -368,6 +368,7 @@ def get_providers_auth():
             'ffprobe_path': _FFPROBE_BINARY,
             'loglevel': settings.whisperai.loglevel,
             'pass_video_name': settings.whisperai.pass_video_name,
+            'detect_seconds': settings.whisperai.detect_seconds,
         },
         "animetosho": {
             'search_threshold': settings.animetosho.search_threshold,

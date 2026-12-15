@@ -259,9 +259,12 @@ wlm = WhisperLanguageManager(whisper_language_data)
 
 logger = logging.getLogger(__name__)
 
-# whisper-asr-webservice /detect-language uses only the first 30 s of audio (unless its VAD
-# filter is on), so language detection encodes no more than that instead of the whole track.
-DETECT_SECONDS = 30
+# whisper-asr-webservice /detect-language uses only the first 30 s of audio, or the first 30 s of
+# speech when its VAD filter is on, so language detection encodes a bounded window instead of the
+# whole track. The window is the whisperai.detect_seconds setting; it must stay above zero, because
+# encode_audio_stream treats max_seconds=0 as "no limit".
+DEFAULT_DETECT_SECONDS = 300
+MIN_DETECT_SECONDS = 30
 
 
 def set_log_level(newLevel="INFO"):
@@ -315,7 +318,7 @@ class WhisperAIProvider(Provider):
     video_types = (Episode, Movie)
 
     def __init__(self, endpoint=None, response=None, timeout=None, ffmpeg_path=None, ffprobe_path=None,
-                 pass_video_name=None, loglevel=None):
+                 pass_video_name=None, loglevel=None, detect_seconds=None):
         set_log_level(loglevel)
         if not endpoint:
             raise ConfigurationError('Whisper Web Service Endpoint must be provided')
@@ -341,6 +344,7 @@ class WhisperAIProvider(Provider):
         # passes it in. Fall back to the bare name when it isn't provided.
         self.ffprobe_path = ffprobe_path or ("ffprobe.exe" if os.name == "nt" else "ffprobe")
         self.pass_video_name = pass_video_name
+        self.detect_seconds = max(int(detect_seconds or DEFAULT_DETECT_SECONDS), MIN_DETECT_SECONDS)
 
         # Use provided ambiguous language codes directly without fallback
         self.ambiguous_language_codes = whisper_ambiguous_language_codes
@@ -508,7 +512,7 @@ class WhisperAIProvider(Provider):
 
     @functools.lru_cache(2048)
     def detect_language(self, path) -> Language:
-        out = self.encode_audio_stream(path, self.ffmpeg_path, None, DETECT_SECONDS)
+        out = self.encode_audio_stream(path, self.ffmpeg_path, None, self.detect_seconds)
 
         if out is None:
             logger.info(f'WhisperAI cannot detect language of "{path}" because of missing/bad audio stream')
