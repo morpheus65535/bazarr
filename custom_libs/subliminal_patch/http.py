@@ -125,6 +125,18 @@ class NeedsCaptchaException(Exception):
 
 class CFSession(CloudScraper):
     def __init__(self, *args, **kwargs):
+        if kwargs.get("ssl_context") is None:
+            # Vendored cloudscraper's CipherSuiteAdapter calls
+            # set_ecdh_curve('prime256v1') whenever ssl_context is omitted.
+            # On OpenSSL 3.5+, that pins TLS 1.3 key exchange to P-256 and
+            # drops OpenSSL's default groups (including X25519 and hybrid
+            # post-quantum X25519MLKEM768). Passing a fresh default context
+            # per session skips that override without modifying vendored
+            # cloudscraper, enforces TLS 1.2+, and avoids sharing mutable
+            # SSLContext state across sessions.
+            ssl_context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+            ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+            kwargs["ssl_context"] = ssl_context
         super(CFSession, self).__init__(*args, **kwargs)
         self.debug = os.environ.get("CF_DEBUG", False)
 
