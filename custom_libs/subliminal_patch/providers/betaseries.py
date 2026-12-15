@@ -136,9 +136,12 @@ class BetaSeriesProvider(Provider):
             if language in languages:
                 # Filter seriessub source because it shut down so the links are all 404
                 if str(sub['source']) != 'seriessub':
-                    subtitles.append(BetaSeriesSubtitle(
-                        sub['id'], language, sub['file'], sub['url'], matches, str(sub['source']),
-                        self.video.release_group))
+                    subtitle = BetaSeriesSubtitle(
+                        sub['id'], language, sub['file'], sub['url'], set(matches), str(sub['source']),
+                        self.video.release_group)
+                    # compute the full matches now so the core does not rely on the partial ID-only set
+                    subtitle.get_matches(video)
+                    subtitles.append(subtitle)
 
         return subtitles
 
