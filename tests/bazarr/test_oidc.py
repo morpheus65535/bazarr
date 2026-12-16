@@ -169,9 +169,21 @@ def test_valid_identity_gets_session_and_return_path(oidc_app, provider):
     assert response.headers['Referrer-Policy'] == 'no-referrer'
 
 
-def test_unexpected_granted_scope_returns_login_error(oidc_app, provider, monkeypatch):
+@pytest.mark.parametrize('scope', ['openid profile', 'openid profile email'])
+def test_superset_granted_scope_is_accepted(oidc_app, provider, monkeypatch, scope):
     monkeypatch.delenv('OAUTHLIB_RELAX_TOKEN_SCOPE', raising=False)
-    provider.scope = 'openid profile'
+    provider.scope = scope
+    client = oidc_app.test_client()
+    start(client, provider)
+
+    assert finish(client, provider).location == '/bazarr/series?wanted=true'
+    assert injected(client)['apiKey'] == 'test-api-key'
+
+
+@pytest.mark.parametrize('scope', ['profile email', 'profile'])
+def test_missing_requested_scope_returns_login_error(oidc_app, provider, monkeypatch, scope):
+    monkeypatch.delenv('OAUTHLIB_RELAX_TOKEN_SCOPE', raising=False)
+    provider.scope = scope
     client = oidc_app.test_client()
     start(client, provider)
 

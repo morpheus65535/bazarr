@@ -241,6 +241,24 @@ def login():
         return _error_response()
 
 
+def _token_with_granted_superset(error: Warning) -> dict:
+    """Return the token from an OAuthLib scope-change warning when every requested scope was granted.
+
+    RFC 6749 section 3.3 allows the provider to grant a scope set that differs from the requested one. Extra
+    scopes are accepted, but a missing requested scope still fails the login.
+
+    :param error: The ``Warning`` raised by OAuthLib, carrying the parsed token and the requested and granted scopes.
+    :return: The token dictionary from the provider response.
+    :raises ValueError: If any requested scope was not granted or the warning lacks scope details.
+    """
+    token = getattr(error, 'token', None)
+    requested = set(getattr(error, 'old_scope', None) or [])
+    granted = set(getattr(error, 'new_scope', None) or [])
+    if not isinstance(token, dict) or not requested or not requested <= granted:
+        raise ValueError('OIDC provider returned an unexpected token scope') from error
+    return token
+
+
 @oidc_bp.route('/auth/oidc/callback')
 def callback():
     pending = None
@@ -277,7 +295,7 @@ def callback():
                                                authorization_response=authorization_response, timeout=10, **kwargs)
         except Warning as error:
             # OAuthLib raises Warning when the granted token scope changes.
-            raise ValueError('OIDC provider returned an unexpected token scope') from error
+            token = _token_with_granted_superset(error)
         if not isinstance(token.get('id_token'), str):
             raise ValueError('OIDC provider did not return an ID token')
         try:
