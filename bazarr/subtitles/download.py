@@ -123,9 +123,15 @@ def _extract_and_translate_embedded_fallback(subtitles_id, video_path, from_lang
                                       sports_event_id=sports_event_id)
 
 
-def _fallback_code2(language):
-    """Return the code2 of a language as profiles and the translator use it: pb, zt or ea for a custom language
-    (alpha2_from_alpha3 alone would turn Portuguese (Brazil) into pt)."""
+def _profile_code2(language: Language) -> str:
+    """Return the code2 of a language as profiles, the translator and the HI/forced lookup use it.
+
+    A custom language returns its own code (pb, zt or ea). Any other language returns the alpha2 of its alpha3.
+    ``alpha2_from_alpha3`` alone would turn Portuguese (Brazil) into pt.
+
+    :param language: The subzero Language object to convert.
+    :return: The two-letter code used in profiles.
+    """
     custom = CustomLanguage.from_value(language.basename, "language")
     return custom.alpha2 if custom else alpha2_from_alpha3(language.alpha3)
 
@@ -200,10 +206,10 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                         attempted_languages.add(language_items_by_object[language])
 
                     # resolve per-language hearing_impaired mode from profile
-                    lang_alpha2 = alpha2_from_alpha3(language.alpha3)
+                    profile_code2 = _profile_code2(language)
                     hi_mode = "don't prefer"
                     for item in profile['items']:
-                        if item['language'] == lang_alpha2 \
+                        if item['language'] == profile_code2 \
                                 and item['forced'] == ("True" if language.forced else "False") \
                                 and (item['hi'] == "True") == bool(language.hi):
                             if item['hi'] == "True":
@@ -213,7 +219,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             break
 
                     # the translation fallback targets the profile language itself (pb, not pt)
-                    fallback_to_lang = _fallback_code2(language)
+                    fallback_to_lang = _profile_code2(language)
 
                     try:
                         downloaded_subtitles = None
@@ -344,7 +350,7 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
                             for subtitle in saved_subtitles:
                                 if (settings.translator.translate_fallback_enabled and
                                         fallback_to_lang != settings.translator.translate_fallback_source_language and
-                                        _fallback_code2(subtitle.language) ==
+                                        _profile_code2(subtitle.language) ==
                                         settings.translator.translate_fallback_source_language):
                                     try:
                                         fallback_source = subtitle.storage_path

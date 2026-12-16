@@ -6,7 +6,7 @@ from subzero.language import Language
 
 from subtitles.download import (
     _extract_and_translate_embedded_fallback,
-    _fallback_code2,
+    _profile_code2,
     _find_embedded_fallback_source,
     generate_subtitles,
 )
@@ -332,8 +332,30 @@ def test_generate_subtitles_saves_same_language_provider_subtitle_without_transl
     (Language("por"), "pt"),
     (Language("eng"), "en"),
 ])
-def test_fallback_code2_keeps_the_custom_language(language, code2):
-    assert _fallback_code2(language) == code2
+def test_profile_code2_keeps_the_custom_language(language, code2):
+    assert _profile_code2(language) == code2
+
+
+@pytest.mark.parametrize("items, hi_mode", [
+    # the pb HI item applies to a pt-BR HI search
+    ([{"language": "pb", "hi": "True", "forced": "False"}], "force HI"),
+    # the pt HI item must not apply to a pt-BR HI search, only the pb item does
+    ([{"language": "pt", "hi": "True", "forced": "False"},
+      {"language": "pb", "hi": "False", "forced": "False"}], "don't prefer"),
+    # the forced pb HI item applies to a forced pt-BR HI search
+    ([{"language": "pb", "hi": "True", "forced": "True"}], "force HI"),
+])
+def test_generate_subtitles_hi_mode_uses_custom_language_profile_item(mocker, items, hi_mode):
+    ctx = _fallback_search(mocker)
+    forced = any(item["forced"] == "True" for item in items)
+    mocker.patch("subtitles.download.get_profiles_list", return_value={"originalFormat": False, "items": items})
+    mocker.patch("subtitles.download._get_language_obj",
+                 return_value=[Language.rebuild(Language("por", "BR"), hi=True, forced=forced)])
+    ctx.download.side_effect = [{ctx.video: []}]
+
+    _run_fallback_search(target="pb")
+
+    assert ctx.download.call_args_list[0].kwargs["hearing_impaired"] == hi_mode
 
 
 def test_generate_subtitles_translates_downloaded_source_to_custom_language(mocker, caplog):
