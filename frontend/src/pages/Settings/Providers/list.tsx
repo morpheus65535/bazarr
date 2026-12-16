@@ -646,6 +646,12 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     name: "Subs.sab.bz",
     description: "Bulgarian Subtitles Provider",
   },
+  {
+    key: "subs4free",
+    name: "Subs4Free",
+    description:
+      "Greek Subtitles Provider (movies only).\nRequires FlareSolverr to be enabled for this provider.",
+  },
   { key: "subscenter", description: "Hebrew Subtitles Provider" },
   {
     key: "subsro",
