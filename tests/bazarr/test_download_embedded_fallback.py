@@ -352,6 +352,56 @@ def test_upgrade_keeps_previous_subtitle_when_the_saved_subtitle_is_another_lang
     assert previous.read_text() == "current"
 
 
+def test_upgrade_keeps_previous_forced_subtitle_when_a_normal_subtitle_is_saved(mocker, tmp_path):
+    # A forced file is never replaced by a normal subtitle, or the missing search would fetch the forced one again.
+    ctx = _fallback_search(mocker)
+    previous = tmp_path / "Movie.fr.forced.srt"
+    previous.write_text("current")
+    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+    ctx.save.return_value = [
+        SimpleNamespace(language=Language("fra"), storage_path=str(tmp_path / "Movie.fr.srt"), matches=set()),
+    ]
+
+    _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous))
+
+    ctx.save.assert_called_once()
+    assert previous.read_text() == "current"
+
+
+def test_upgrade_replaces_previous_forced_subtitle_with_a_forced_subtitle(mocker, tmp_path):
+    ctx = _fallback_search(mocker)
+    mocker.patch("subtitles.download._get_language_obj", return_value={Language("fra", forced=True)})
+    previous = tmp_path / "Movie.fr.forced.srt"
+    previous.write_text("current")
+    better = tmp_path / "Movie.fr.new.forced.srt"
+    better.write_text("better")
+    subtitle = SimpleNamespace(language=Language("fra", forced=True), storage_path=str(better), matches=set())
+    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+    ctx.save.return_value = [subtitle]
+
+    _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous))
+
+    assert not previous.exists()
+    assert better.read_text() == "better"
+
+
+def test_upgrade_replaces_previous_hi_subtitle_with_a_normal_subtitle(mocker, tmp_path):
+    # HI and normal variants share a basename, so a normal subtitle replaces the previous HI one.
+    ctx = _fallback_search(mocker)
+    previous = tmp_path / "Movie.fr.hi.srt"
+    previous.write_text("current")
+    better = tmp_path / "Movie.fr.srt"
+    better.write_text("better")
+    subtitle = SimpleNamespace(language=Language("fra"), storage_path=str(better), matches=set())
+    ctx.download.side_effect = [{ctx.video: [SimpleNamespace(format="srt", mods=None)]}]
+    ctx.save.return_value = [subtitle]
+
+    _run_fallback_search(is_upgrade=True, previous_subtitles_to_delete=str(previous))
+
+    assert not previous.exists()
+    assert better.read_text() == "better"
+
+
 def test_generate_subtitles_keeps_downloaded_source_when_translation_fails(mocker, caplog):
     ctx = _fallback_search(mocker)
     ctx.download.side_effect = [
