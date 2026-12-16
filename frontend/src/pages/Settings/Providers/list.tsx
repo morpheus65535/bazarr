@@ -809,6 +809,12 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
         name: "Transcription/translation timeout in seconds",
       },
       {
+        type: "text",
+        key: "detect_seconds",
+        defaultValue: 300,
+        name: "Language detection audio window in seconds",
+      },
+      {
         type: "select",
         key: "loglevel",
         name: "Logging level",
