@@ -63,7 +63,8 @@ const SettingsGeneralView: FunctionComponent = () => {
           Host names Bazarr answers to, for example bazarr.lan or .example.lan
           for a domain and its subdomains. Requests for other host names get 400
           Bad Request. The listen address is always included. An empty list
-          accepts any host name, which leaves Bazarr open to DNS rebinding.
+          accepts any host name, which leaves Bazarr open to DNS rebinding when
+          authentication is disabled.
         </Message>
         <Number
           label="Port"

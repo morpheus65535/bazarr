@@ -28,7 +28,7 @@ def health_settings(monkeypatch):
         serie_default_enabled=False, serie_default_profile="",
         movie_default_enabled=False, movie_default_profile="",
         allowed_hosts=["localhost"], ip="*",
-    ))
+    ), auth=_Section(type=None))
     monkeypatch.setattr(health, "settings", fake)
     monkeypatch.setattr(health, "path_mappings", mock.MagicMock(
         path_replace=lambda p: p, path_replace_movie=lambda p: p))
@@ -186,6 +186,23 @@ def test_star_allowed_hosts_is_reported(db, health_settings):
 
 def test_configured_allowed_hosts_is_not_reported(db, health_settings):
     health_settings.general["allowed_hosts"] = ["bazarr.lan"]
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+@pytest.mark.parametrize("auth_type", ["basic", "form", "oidc"])
+def test_empty_allowed_hosts_is_not_reported_when_authentication_is_enabled(db, health_settings, auth_type):
+    health_settings.general["allowed_hosts"] = []
+    health_settings.auth["type"] = auth_type
+    _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
+    issues = health.get_health_issues()
+    assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_star_allowed_hosts_is_not_reported_when_authentication_is_enabled(db, health_settings):
+    health_settings.general["allowed_hosts"] = ["*"]
+    health_settings.auth["type"] = "form"
     _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
     issues = health.get_health_issues()
     assert not any(issue["object"] == "Host name checking disabled" for issue in issues)

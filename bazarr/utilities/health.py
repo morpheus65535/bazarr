@@ -76,8 +76,9 @@ def get_health_issues() -> list[HealthIssue]:
     - Every languages profile that has a cutoff defined is inspected for
       duplicate language IDs among its items; profiles without a cutoff are
       ignored.
-    - When ``general.allowed_hosts`` is empty, or contains ``*``, Bazarr answers any host name and is open to
-      DNS rebinding attacks, so an issue is reported.
+    - When ``general.allowed_hosts`` is empty, or contains ``*``, and authentication is disabled, Bazarr answers any
+      host name and is open to DNS rebinding attacks, so an issue is reported. With authentication enabled, a
+      rebinding page cannot use the session, so no issue is reported.
     - When Socket.IO handshakes were refused since startup because the ``Origin`` scheme did not match the request
       scheme, which usually means a reverse proxy's ``X-Forwarded-Proto`` was not applied, an issue is reported with
       the number of refused handshakes.
@@ -135,11 +136,13 @@ def get_health_issues() -> list[HealthIssue]:
                               'issue': 'Although you have created at least one languages profile, you must assign it '
                                        'to your content.'})
 
-    if not effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip):
+    if not effective_allowed_hosts(settings.general.allowed_hosts, settings.general.ip) and \
+            settings.auth.type is None:
         health_issues.append({'object': 'Host name checking disabled',
-                              'issue': 'general.allowed_hosts is empty, so Bazarr answers requests for any host '
-                                       'name, which leaves it open to DNS rebinding attacks. Add the host names '
-                                       'you use for Bazarr under Settings > Application > General > Allowed hosts.'})
+                              'issue': 'general.allowed_hosts is empty and authentication is disabled, so Bazarr '
+                                       'answers requests for any host name, which leaves it open to DNS rebinding '
+                                       'attacks. Enable authentication, or add the host names you use for Bazarr '
+                                       'under Settings > General > Allowed hosts.'})
 
     mismatches = scheme_mismatch_count()
     if mismatches:

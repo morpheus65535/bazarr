@@ -82,9 +82,9 @@ def create_app():
         logger.warning('general.trusted_proxy is empty, so X-Forwarded-Proto is accepted from any client. Add the '
                        'IP address or CIDR network of your reverse proxy under Settings > General > Security > Trusted Networks to also '
                        'trust X-Forwarded-For.')
-    if not current_allowed_hosts():
-        logger.warning('Host name checking is disabled (general.allowed_hosts is empty or contains "*"), '
-                       'so Bazarr answers requests for any host name')
+    if not current_allowed_hosts() and settings.auth.type is None:
+        logger.warning('Host name checking is disabled (general.allowed_hosts is empty or contains "*") and '
+                       'authentication is disabled, so Bazarr answers requests for any host name')
     app.wsgi_app = HostCheckMiddleware(app.wsgi_app, current_allowed_hosts)
 
     socketio.on('connect')(socketio_connect)
