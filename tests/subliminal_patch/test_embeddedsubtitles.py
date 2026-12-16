@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 import json
 import os
+import subprocess
 
 from fese import FFprobeSubtitleStream
 from fese import FFprobeVideoContainer
 from fese import tags
+from fese.exceptions import InvalidSource
 from fese.exceptions import LanguageNotFound
 import pytest
 from subliminal_patch.core import Episode
@@ -1009,3 +1011,88 @@ def test_query_returns_en_us_track_when_mediainfo_enabled(mocker):
     subtitles = provider.query("/fake/episode.mkv", {Language("eng")}, "series")
 
     assert [subtitle.stream.index for subtitle in subtitles] == [6]
+
+
+def _probe_result(mocker, *languages):
+    streams = [
+        {
+            "index": index,
+            "codec_type": "subtitle",
+            "codec_name": "subrip",
+            "tags": {"language": language, "title": language},
+        }
+        for index, language in enumerate(languages, start=2)
+    ]
+    return mocker.Mock(stdout=json.dumps({"streams": streams}).encode())
+
+
+def test_memoized_container_probes_a_file_only_once(mocker, tmp_path):
+    video = tmp_path / "video.mkv"
+    video.write_bytes(b"x" * 100)
+    run = mocker.patch(
+        "fese.container.subprocess.run", return_value=_probe_result(mocker, "eng")
+    )
+
+    container = _MemoizedFFprobeVideoContainer(str(video))
+    first = container.get_subtitles()
+    second = container.get_subtitles()
+
+    assert run.call_count == 1
+    assert [s.index for s in first] == [s.index for s in second] == [2]
+    assert first is not second  # callers get their own list
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_memoized_container_probes_again_when_the_file_changes(
+    mocker, tmp_path, change
+):
+    video = tmp_path / "video.mkv"
+    video.write_bytes(b"x" * 100)
+    run = mocker.patch(
+        "fese.container.subprocess.run",
+        side_effect=[_probe_result(mocker, "eng"), _probe_result(mocker, "eng", "spa")],
+    )
+
+    container = _MemoizedFFprobeVideoContainer(str(video))
+    assert len(container.get_subtitles()) == 1
+
+    if change == "size":
+        video.write_bytes(b"x" * 101)
+    else:
+        stat = video.stat()
+        os.utime(video, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+
+    assert len(container.get_subtitles()) == 2
+    assert run.call_count == 2
+
+
+def test_memoized_container_does_not_remember_failed_probes(mocker, tmp_path):
+    video = tmp_path / "video.mkv"
+    video.write_bytes(b"x" * 100)
+    run = mocker.patch(
+        "fese.container.subprocess.run",
+        side_effect=[
+            subprocess.CalledProcessError(1, "ffprobe"),
+            _probe_result(mocker, "eng"),
+        ],
+    )
+
+    container = _MemoizedFFprobeVideoContainer(str(video))
+    with pytest.raises(InvalidSource):
+        container.get_subtitles()
+
+    assert len(container.get_subtitles()) == 1
+    assert len(container.get_subtitles()) == 1
+    assert run.call_count == 2
+
+
+def test_memoized_container_does_not_remember_inexistent_files(mocker, tmp_path):
+    run = mocker.patch(
+        "fese.container.subprocess.run", return_value=_probe_result(mocker, "eng")
+    )
+
+    container = _MemoizedFFprobeVideoContainer(str(tmp_path / "missing.mkv"))
+    container.get_subtitles()
+    container.get_subtitles()
+
+    assert run.call_count == 2

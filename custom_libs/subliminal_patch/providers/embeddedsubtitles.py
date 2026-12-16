@@ -294,8 +294,38 @@ class EmbeddedSubtitlesProvider(Provider):
 
 
 class _MemoizedFFprobeVideoContainer(FFprobeVideoContainer):
+    """Run ffprobe once per file instead of on every search.
+
+    ``_get_memoized_video_container`` only keeps this *object* alive between
+    searches; without remembering the probe result as well, every "search for
+    missing subtitles" run executed ffprobe again for each wanted item, which
+    reads (and spins up the disk holding) the whole video's stream index. The
+    result is reused until the file's size or modification time changes, so a
+    replaced file is probed again. Failed probes are never remembered.
+    """
+
+    def __init__(self, path: str):
+        super().__init__(path)
+        self._memo = None  # (signature, subtitles) of the last successful probe
+
+    def _signature(self):
+        try:
+            stat = os.stat(self.path)
+        except OSError:
+            return None  # let ffprobe report the real problem
+
+        return stat.st_size, stat.st_mtime_ns
+
     def get_subtitles(self, *args, **kwargs):
-        return super().get_subtitles(*args, **kwargs)
+        signature = self._signature()
+        if signature is not None and self._memo and self._memo[0] == signature:
+            return list(self._memo[1])
+
+        subtitles = super().get_subtitles(*args, **kwargs)
+        if signature is not None:
+            self._memo = (signature, list(subtitles))
+
+        return subtitles
 
 
 @functools.lru_cache(maxsize=8096)
