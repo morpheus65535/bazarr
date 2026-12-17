@@ -35,7 +35,7 @@ from .global_rate_limiter import get_throttler
 from dogpile.cache.api import NO_VALUE
 from subliminal.cache import region
 from subliminal_patch.pitcher import pitchers
-from cloudscraper import CloudScraper
+from cloudscraper import CipherSuiteAdapter, CloudScraper
 import six
 
 try:
@@ -125,7 +125,31 @@ class NeedsCaptchaException(Exception):
 
 class CFSession(CloudScraper):
     def __init__(self, *args, **kwargs):
+        ssl_context_provided = kwargs.get("ssl_context") is not None
         super(CFSession, self).__init__(*args, **kwargs)
+        if not ssl_context_provided:
+            # Vendored cloudscraper's CipherSuiteAdapter calls
+            # set_ecdh_curve('prime256v1') whenever ssl_context is omitted.
+            # On OpenSSL 3.5+, that pins TLS 1.3 key exchange to P-256 and
+            # drops OpenSSL's default groups (including X25519 and hybrid
+            # post-quantum X25519MLKEM768). Rebuilding the SSLContext after
+            # CloudScraper.__init__ preserves cloudscraper's User_Agent
+            # cipherSuite list while skipping the ECDH curve override,
+            # enforcing TLS 1.2+, leaving vendored libs/cloudscraper/
+            # untouched, and keeping each session's context isolated.
+            ssl_context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+            if self.cipherSuite:
+                ssl_context.set_ciphers(self.cipherSuite)
+            ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.ssl_context = ssl_context
+            self.mount(
+                "https://",
+                CipherSuiteAdapter(
+                    cipherSuite=self.cipherSuite,
+                    ssl_context=ssl_context,
+                    source_address=self.source_address,
+                ),
+            )
         self.debug = os.environ.get("CF_DEBUG", False)
 
     def _request(self, method, url, *args, **kwargs):
