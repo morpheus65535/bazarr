@@ -117,7 +117,6 @@ At the request of some users, here is a way to show appreciation for the efforts
 - Whisper (requires [ahmetoner/whisper-asr-webservice](https://github.com/ahmetoner/whisper-asr-webservice))
 - Wizdom
 - XSubs
-- Yavka.net
 - YIFY Subtitles
 - Zimuku
 

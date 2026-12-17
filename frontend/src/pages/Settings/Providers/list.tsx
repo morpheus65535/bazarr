@@ -849,11 +849,6 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
       },
     ],
   },
-  {
-    key: "yavkanet",
-    name: "Yavka.net",
-    description: "Bulgarian Subtitles Provider",
-  },
   { key: "yifysubtitles", name: "YIFY Subtitles" },
   {
     key: "vladoonmooo",

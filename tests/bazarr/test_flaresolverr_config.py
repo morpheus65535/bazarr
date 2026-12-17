@@ -25,14 +25,14 @@ def test_environment_is_exported_when_url_and_providers_are_set(monkeypatch, fla
         monkeypatch.setenv(name, '')
     flaresolverr_settings.set('flaresolverr.url', 'http://10.0.0.4:8191')
     flaresolverr_settings.set('flaresolverr.timeout', 45.0)
-    flaresolverr_settings.set('flaresolverr.protected_providers', ['yavkanet', 'subdl'])
+    flaresolverr_settings.set('flaresolverr.protected_providers', ['subdl', 'addic7ed'])
     flaresolverr_settings.set('flaresolverr.max_sessions', 3)
 
     configure_flaresolverr_func()
 
     assert os.environ['SZ_FLARESOLVERR_URL'] == 'http://10.0.0.4:8191'
     assert os.environ['SZ_FLARESOLVERR_TIMEOUT'] == '45'
-    assert os.environ['SZ_FLARESOLVERR_PROVIDERS'] == 'yavkanet,subdl'
+    assert os.environ['SZ_FLARESOLVERR_PROVIDERS'] == 'subdl,addic7ed'
     assert os.environ['SZ_FLARESOLVERR_MAX_SESSIONS'] == '3'
 
 
@@ -51,7 +51,7 @@ def test_environment_is_cleared_without_providers(monkeypatch, flaresolverr_sett
 def test_environment_is_cleared_without_url(monkeypatch, flaresolverr_settings):
     from app.config import configure_flaresolverr_func
     flaresolverr_settings.set('flaresolverr.url', '  ')
-    flaresolverr_settings.set('flaresolverr.protected_providers', ['yavkanet'])
+    flaresolverr_settings.set('flaresolverr.protected_providers', ['subdl'])
     for name in FLARESOLVERR_ENV:
         monkeypatch.setenv(name, 'stale')
 

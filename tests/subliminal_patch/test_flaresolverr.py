@@ -11,8 +11,8 @@ import subliminal_patch.http as sp_http
 from subliminal_patch.http import provider_context
 
 ENDPOINT = "http://flaresolverr.test:8191"
-URL = "https://yavka.test/subtitles/1"
-CACHE_KEY = sp_http.FLARESOLVERR_CACHE_PREFIX + "yavka.test"
+URL = "https://example.test/subtitles/1"
+CACHE_KEY = sp_http.FLARESOLVERR_CACHE_PREFIX + "example.test"
 
 
 class FakeRegion:
@@ -79,7 +79,7 @@ def valid_entry(cookies: dict | None = None, user_agent: str = "FlareSolverr-UA"
 @pytest.fixture
 def flaresolverr_env(monkeypatch):
     monkeypatch.setenv("SZ_FLARESOLVERR_URL", ENDPOINT)
-    monkeypatch.setenv("SZ_FLARESOLVERR_PROVIDERS", "yavkanet")
+    monkeypatch.setenv("SZ_FLARESOLVERR_PROVIDERS", "subdl")
     monkeypatch.setenv("SZ_FLARESOLVERR_TIMEOUT", "30")
 
 
@@ -182,11 +182,11 @@ def test_no_context_uses_direct_request(flaresolverr_env, fake_region, direct, s
 
 def test_disabled_without_url(monkeypatch, fake_region, direct, solver):
     monkeypatch.delenv("SZ_FLARESOLVERR_URL", raising=False)
-    monkeypatch.setenv("SZ_FLARESOLVERR_PROVIDERS", "yavkanet")
+    monkeypatch.setenv("SZ_FLARESOLVERR_PROVIDERS", "subdl")
     direct_calls, _ = direct
     solver_calls, _ = solver
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
 
     assert len(direct_calls) == 1
@@ -197,7 +197,7 @@ def test_listed_provider_without_cache_returns_flaresolverr_body(flaresolverr_en
     direct_calls, _ = direct
     solver_calls, _ = solver
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert direct_calls == []
@@ -215,7 +215,7 @@ def test_listed_provider_without_cache_returns_flaresolverr_body(flaresolverr_en
 
 
 def test_solve_caches_cookies_and_user_agent(flaresolverr_env, fake_region, direct, solver):
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
 
     cached = fake_region.get(CACHE_KEY)
@@ -232,7 +232,7 @@ def test_cached_data_is_used_for_direct_request(flaresolverr_env, fake_region, d
 
     session = requests.Session()
     session.headers["User-Agent"] = "random-provider-ua"
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = session.get(URL)
 
     assert response.content == b"direct"
@@ -249,7 +249,7 @@ def test_challenged_cached_request_solves_again(flaresolverr_env, fake_region, d
     fake_region.set(CACHE_KEY, valid_entry({"cf_clearance": "stale"}, "old-ua"))
     state["response"] = make_direct_response(403, b"<title>Just a moment...</title>")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert len(direct_calls) == 1
@@ -262,7 +262,7 @@ def test_expired_cache_entry_is_ignored_and_removed(flaresolverr_env, fake_regio
     solver_calls, _ = solver
     fake_region.set(CACHE_KEY, valid_entry(valid_until=time.time() - 1))
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert len(solver_calls) == 1
@@ -273,7 +273,7 @@ def test_cache_from_another_configuration_is_ignored(flaresolverr_env, fake_regi
     solver_calls, _ = solver
     fake_region.set(CACHE_KEY, valid_entry(generation="old-configuration"))
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
 
     assert len(solver_calls) == 1
@@ -284,7 +284,7 @@ def test_cookie_expiry_caps_validity(flaresolverr_env, fake_region, direct, solv
     clearance_expiry = time.time() + 120
     state["payload"] = ok_payload(cookies=[{"name": "cf_clearance", "value": "c", "expires": clearance_expiry}])
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
 
     assert fake_region.get(CACHE_KEY)["valid_until"] == pytest.approx(clearance_expiry)
@@ -292,9 +292,9 @@ def test_cookie_expiry_caps_validity(flaresolverr_env, fake_region, direct, solv
 
 def test_reset_invalidates_cache_and_destroys_sessions(flaresolverr_env, fake_region, direct, solver):
     solver_calls, state = solver
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
-    session_id = sp_http._flaresolverr_sessions["yavka.test"].session_id
+    session_id = sp_http._flaresolverr_sessions["example.test"].session_id
 
     sp_http.reset_flaresolverr_state(wait=True)
 
@@ -310,7 +310,7 @@ def test_invalid_browser_page_falls_back_to_direct_request(flaresolverr_env, fak
     _, solver_state = solver
     solver_state["payload"] = ok_payload(url="chrome://new-tab-page/", response="<html>new tab</html>")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.content == b"direct"
@@ -323,7 +323,7 @@ def test_flaresolverr_error_falls_back_to_direct_request(flaresolverr_env, fake_
     _, solver_state = solver
     solver_state["payload"] = {"status": "error", "message": "Error solving the challenge"}
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.content == b"direct"
@@ -335,7 +335,7 @@ def test_flaresolverr_unreachable_falls_back_to_direct_request(flaresolverr_env,
     _, solver_state = solver
     solver_state["error"] = requests.ConnectionError("refused")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.content == b"direct"
@@ -345,7 +345,7 @@ def test_flaresolverr_unreachable_falls_back_to_direct_request(flaresolverr_env,
 def test_form_post_uses_request_post(flaresolverr_env, fake_region, direct, solver):
     solver_calls, _ = solver
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().post(URL, data={"a": "b", "c": "d"})
 
     assert len(solver_calls) == 1
@@ -357,12 +357,12 @@ def test_json_post_warms_cookies_from_site_root_then_sends_directly(flaresolverr
     direct_calls, _ = direct
     solver_calls, _ = solver
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().post(URL, json={"a": 1})
 
     assert len(solver_calls) == 1
     assert solver_calls[0]["json"]["cmd"] == "request.get"
-    assert solver_calls[0]["json"]["url"] == "https://yavka.test/"
+    assert solver_calls[0]["json"]["url"] == "https://example.test/"
     assert len(direct_calls) == 1
     assert direct_calls[0].method == "POST"
     assert "cf_clearance=clearance-1" in direct_calls[0].headers["Cookie"]
@@ -373,10 +373,10 @@ def test_non_get_post_methods_warm_cookies_then_send_directly(flaresolverr_env, 
     direct_calls, _ = direct
     solver_calls, _ = solver
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().delete(URL)
 
-    assert [c["json"]["url"] for c in solver_calls] == ["https://yavka.test/"]
+    assert [c["json"]["url"] for c in solver_calls] == ["https://example.test/"]
     assert len(direct_calls) == 1
     assert direct_calls[0].method == "DELETE"
 
@@ -387,10 +387,10 @@ def test_authorization_header_warms_cookies_and_sends_directly(flaresolverr_env,
 
     session = requests.Session()
     session.headers["Authorization"] = "Bearer token"
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         session.get(URL)
 
-    assert [c["json"]["url"] for c in solver_calls] == ["https://yavka.test/"]
+    assert [c["json"]["url"] for c in solver_calls] == ["https://example.test/"]
     assert len(direct_calls) == 1
     assert "cf_clearance=clearance-1" in direct_calls[0].headers["Cookie"]
     assert direct_calls[0].headers["Authorization"] == "Bearer token"
@@ -425,8 +425,8 @@ def test_max_sessions_parsing(monkeypatch, raw, expected):
 
 
 def test_provider_names_are_normalized(monkeypatch):
-    monkeypatch.setenv("SZ_FLARESOLVERR_PROVIDERS", " YavkaNet, ,subdl ")
-    assert sp_http.get_flaresolverr_providers() == frozenset({"yavkanet", "subdl"})
+    monkeypatch.setenv("SZ_FLARESOLVERR_PROVIDERS", " Subdl, ,subdl ")
+    assert sp_http.get_flaresolverr_providers() == frozenset({"subdl"})
 
 
 def test_merge_cookie_header_overrides_by_name():
@@ -447,7 +447,7 @@ def test_solution_body_is_reencoded_as_utf8(flaresolverr_env, fake_region, direc
     _, solver_state = solver
     solver_state["payload"] = ok_payload(response="<p>Titulky čšž</p>")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.text == "<p>Titulky čšž</p>"
@@ -456,7 +456,7 @@ def test_solution_body_is_reencoded_as_utf8(flaresolverr_env, fake_region, direc
 def test_session_is_reused_for_the_same_domain(flaresolverr_env, fake_region, direct, solver):
     solver_calls, state = solver
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
         requests.Session().get(URL + "?page=2")
 
@@ -470,7 +470,7 @@ def test_unsupported_sessions_fall_back_to_sessionless_solve(flaresolverr_env, f
     solver_calls, state = solver
     state["session_error"] = True
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.text == "<html>solved</html>"
@@ -482,7 +482,7 @@ def test_session_problem_renews_session_and_retries(flaresolverr_env, fake_regio
     state["fail_solves"] = 1
     state["fail_message"] = "Session does not exist"
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.text == "<html>solved</html>"
@@ -495,7 +495,7 @@ def test_failed_solve_is_not_retried(flaresolverr_env, fake_region, direct, solv
     solver_calls, state = solver
     state["fail_solves"] = 1
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.content == b"direct"
@@ -509,9 +509,9 @@ def test_custom_header_that_cannot_be_solved_logs_error(flaresolverr_env, fake_r
     state["fail_solves"] = 1
 
     session = requests.Session()
-    session.headers["Referer"] = "https://yavka.test/"
+    session.headers["Referer"] = "https://example.test/"
     with caplog.at_level(logging.ERROR, logger="subliminal_patch.http"):
-        with provider_context("yavkanet"):
+        with provider_context("subdl"):
             response = session.get(URL)
 
     assert response.content == b"direct"
@@ -526,7 +526,7 @@ def test_no_error_logged_without_custom_headers(flaresolverr_env, fake_region, d
     state["fail_solves"] = 1
 
     with caplog.at_level(logging.ERROR, logger="subliminal_patch.http"):
-        with provider_context("yavkanet"):
+        with provider_context("subdl"):
             requests.Session().get(URL)
 
     assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
@@ -534,7 +534,7 @@ def test_no_error_logged_without_custom_headers(flaresolverr_env, fake_region, d
 
 def test_solve_outcome_is_logged(flaresolverr_env, fake_region, direct, solver, caplog):
     with caplog.at_level(logging.DEBUG, logger="subliminal_patch.http"):
-        with provider_context("yavkanet"):
+        with provider_context("subdl"):
             requests.Session().get(URL)
 
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
@@ -546,7 +546,7 @@ def test_challenge_still_present_after_solve_is_not_cached(flaresolverr_env, fak
     _, state = solver
     state["payload"] = ok_payload(status=403, response="<title>Just a moment...</title>")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.content == b"direct"
@@ -558,7 +558,7 @@ def test_error_status_is_returned_but_cookies_not_cached(flaresolverr_env, fake_
     _, state = solver
     state["payload"] = ok_payload(status=404, response="<html>not found</html>")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.status_code == 404
@@ -571,7 +571,7 @@ def test_server_error_after_solve_falls_back_to_direct(flaresolverr_env, fake_re
     _, state = solver
     state["payload"] = ok_payload(status=500, response="<html>error</html>")
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL)
 
     assert response.content == b"direct"
@@ -586,7 +586,7 @@ def test_concurrent_requests_to_one_domain_solve_once(flaresolverr_env, fake_reg
     results = []
 
     def worker():
-        with provider_context("yavkanet"):
+        with provider_context("subdl"):
             results.append(requests.Session().get(URL + "?" + str(threading.get_ident())))
 
     threads = [threading.Thread(target=worker) for _ in range(3)]
@@ -605,14 +605,14 @@ def test_unreachable_instance_opens_breaker_and_is_skipped(flaresolverr_env, fak
     state["error"] = requests.ConnectionError("refused")
 
     for index in range(5):
-        with provider_context("yavkanet"):
+        with provider_context("subdl"):
             requests.Session().get(URL + f"?{index}")
         if sp_http._flaresolverr_unavailable():
             break
     assert sp_http._flaresolverr_unavailable()
 
     attempts = len(solver_calls)
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         response = requests.Session().get(URL + "?after")
     assert len(solver_calls) == attempts
     assert response.content == b"direct"
@@ -627,7 +627,7 @@ def test_breaker_closes_after_cooldown(flaresolverr_env, fake_region, direct, so
 def test_success_restarts_the_failure_count(flaresolverr_env, fake_region, direct, solver):
     sp_http._record_flaresolverr_outage()
     sp_http._record_flaresolverr_outage()
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
     sp_http._record_flaresolverr_outage()
 
@@ -639,10 +639,10 @@ def test_session_cap_closes_least_recently_used_session(monkeypatch, flaresolver
     monkeypatch.setenv("SZ_FLARESOLVERR_MAX_SESSIONS", "2")
 
     for host in ("a.test", "b.test"):
-        with provider_context("yavkanet"):
+        with provider_context("subdl"):
             requests.Session().get(f"https://{host}/page")
     oldest = sp_http._flaresolverr_sessions["a.test"].session_id
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get("https://c.test/page")
 
     assert set(sp_http._flaresolverr_sessions) == {"b.test", "c.test"}
@@ -654,16 +654,16 @@ def test_site_without_cookies_is_not_warmed_again(flaresolverr_env, fake_region,
     solver_calls, state = solver
     state["payload"] = ok_payload(cookies=[])
 
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().delete(URL)
         requests.Session().delete(URL + "?second")
 
-    assert [c["json"]["url"] for c in solver_calls] == ["https://yavka.test/"]
+    assert [c["json"]["url"] for c in solver_calls] == ["https://example.test/"]
 
 
 def test_reset_without_wait_closes_sessions_in_background(flaresolverr_env, fake_region, direct, solver):
     _, state = solver
-    with provider_context("yavkanet"):
+    with provider_context("subdl"):
         requests.Session().get(URL)
 
     thread = sp_http.reset_flaresolverr_state()
