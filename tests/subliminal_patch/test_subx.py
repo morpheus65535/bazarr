@@ -536,3 +536,56 @@ def test_rate_limit_headers_are_logged_at_debug_only(provider, movies, requests_
         provider.download_subtitle(make_subtitle(movies["dune"]))
 
     assert "rate limit headers" not in caplog.text
+
+
+def bazarr_episode(series_imdb_id):
+    """An episode as Bazarr builds it: refine_from_db only sets series_imdb_id on episodes."""
+    from subliminal_patch.core import Episode
+
+    return Episode(
+        "Dark.S02E06.1080p.WEB.h264-GROUP.mkv",
+        "Dark",
+        2,
+        6,
+        year=2017,
+        series_imdb_id=series_imdb_id,
+    )
+
+
+DARK_S02E06_TITLE_RESULTS = [
+    item("His Dark Materials S02E06", id_="his-dark-materials", season=2, episode=6),
+    item("Home Before Dark S02E06", id_="home-before-dark", season=2, episode=6),
+    item("Dark Matter S02E06", id_="dark-matter", season=2, episode=6),
+    item("Dark S02E06", id_="dark", season=2, episode=6, year=2017),
+]
+
+
+def test_episode_with_series_imdb_id_validates_title_search(provider, requests_mock):
+    video = bazarr_episode("tt5753856")
+    assert video.imdb_id is None
+    requests_mock.get(
+        SEARCH_URL,
+        json=responder(
+            by_imdb=lambda qs: pytest.fail("episodes are searched by title"),
+            by_title=lambda qs: DARK_S02E06_TITLE_RESULTS,
+        ),
+    )
+
+    subs = provider.list_subtitles(video, {"es"})
+
+    assert [s.page_link.rsplit("/", 1)[-1] for s in subs] == ["dark"]
+
+
+def test_episode_without_any_imdb_id_is_not_validated(provider, requests_mock):
+    video = bazarr_episode(None)
+    requests_mock.get(
+        SEARCH_URL,
+        json=responder(
+            by_imdb=lambda qs: pytest.fail("no IMDb search without an IMDb ID"),
+            by_title=lambda qs: DARK_S02E06_TITLE_RESULTS,
+        ),
+    )
+
+    subs = provider.list_subtitles(video, {"es"})
+
+    assert len(subs) == len(DARK_S02E06_TITLE_RESULTS)

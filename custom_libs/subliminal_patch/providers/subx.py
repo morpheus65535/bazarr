@@ -630,11 +630,15 @@ class SubxSubtitlesProvider(Provider):
                 return subtitles
             logger.debug("Nothing usable for IMDb ID %s, searching by title", video.imdb_id)
 
-        # Title search: validated only when it is a fallback for an IMDb miss
+        # Title search: validated when the video has an IMDb ID to identify it. Bazarr
+        # only sets series_imdb_id on episodes, so for them the title search is the
+        # only search and its results must be validated too ("Dark S02E06" also
+        # returns "His Dark Materials S02E06", "Home Before Dark S02E06"...)
+        validate_titles = bool(video.imdb_id or (is_episode and video.series_imdb_id))
         subtitles = []
         for title in titles:
             logger.debug("Searching for %s by title: %s", video_type, title)
-            subtitles = cascade(title, use_imdb=False, validate_titles=bool(video.imdb_id))
+            subtitles = cascade(title, use_imdb=False, validate_titles=validate_titles)
             if subtitles:
                 break
             time.sleep(1)  # Small delay between different title attempts
