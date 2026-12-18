@@ -4,9 +4,11 @@ from __future__ import absolute_import
 import logging
 import os
 import re
+import threading
 import time
+import unicodedata
 
-from requests import Session
+from requests import Response, Session
 from requests.exceptions import JSONDecodeError
 
 from subliminal.exceptions import ConfigurationError, ProviderError
@@ -27,6 +29,20 @@ logger = logging.getLogger(__name__)
 
 _SUBX_BASE_URL = "https://subx-api.duckdns.org"
 
+# Longest Retry-After (seconds) that is waited out in place instead of throttling the provider
+_MAX_INLINE_WAIT = 60
+
+# Longest pause (seconds) taken to let the rate limit window reset
+_MAX_PACE_WAIT = 60
+
+# Minimum gap (seconds) between two SubX requests
+_MIN_REQUEST_INTERVAL = 1.0
+
+# Per rate limit bucket (search, download): last limit, remaining, reset and request time.
+# SubX enforces separate limits, e.g. 100 searches and 2 downloads per 60 seconds.
+_RATE_STATE: dict[str, dict[str, float]] = {}
+_RATE_LOCK = threading.Lock()
+
 # Regex to detect Spain Spanish in descriptions (same as Subdivx provider)
 _SPANISH_RE = re.compile(r"españa|ib[eé]rico|castellano|gallego|castilla|europ[ae]", re.IGNORECASE)
 
@@ -34,6 +50,81 @@ _SPANISH_RE = re.compile(r"españa|ib[eé]rico|castellano|gallego|castilla|europ
 # ---------------------------
 # Helpers
 # ---------------------------
+
+def _retry_after_seconds(response: Response) -> int | None:
+    """Reads the Retry-After header as a number of seconds.
+
+    Args:
+        response: HTTP response that may carry a Retry-After header.
+
+    Returns:
+        The wait in seconds, or None when the header is missing or is an HTTP date.
+    """
+    value = response.headers.get("Retry-After", "").strip()
+    return int(value) if value.isdigit() else None
+
+
+def _retry_after_text(retry_after: int | None) -> str:
+    """Formats a Retry-After value for log and exception messages.
+
+    Args:
+        retry_after: Wait in seconds, or None when the server sent no Retry-After.
+
+    Returns:
+        The number of seconds, or 'not sent'.
+    """
+    return str(retry_after) if retry_after is not None else "not sent"
+
+
+def _record_rate_limit(response: Response, bucket: str) -> None:
+    """Stores the X-RateLimit-* headers of a response in its rate limit bucket.
+
+    Args:
+        response: HTTP response from SubX.
+        bucket: Rate limit bucket of the request, 'search' or 'download'.
+    """
+    try:
+        limit = int(response.headers["X-RateLimit-Limit"])
+        remaining = int(response.headers["X-RateLimit-Remaining"])
+        reset = int(response.headers["X-RateLimit-Reset"])
+    except (KeyError, ValueError):
+        return
+    with _RATE_LOCK:
+        _RATE_STATE.setdefault(bucket, {}).update(limit=limit, remaining=remaining, reset=reset)
+
+
+def _pace_before_request(bucket: str) -> None:
+    """Pauses before a SubX request so its rate limit bucket is not exhausted.
+
+    Waits for the window to reset when fewer than 20% of the bucket's requests remain
+    (at least one), capped at _MAX_PACE_WAIT. Also keeps _MIN_REQUEST_INTERVAL between
+    requests to the same bucket.
+
+    Args:
+        bucket: Rate limit bucket of the request, 'search' or 'download'.
+    """
+    now = time.time()
+    with _RATE_LOCK:
+        state = dict(_RATE_STATE.get(bucket, {}))
+
+    limit = state.get("limit")
+    remaining = state.get("remaining")
+    reset = state.get("reset")
+    last_request = state.get("last_request", 0.0)
+
+    wait = max(0.0, _MIN_REQUEST_INTERVAL - (now - last_request))
+    if limit and remaining is not None and reset is not None and remaining < max(1, limit * 0.2):
+        window_wait = min(max(0.0, reset - now), _MAX_PACE_WAIT)
+        if window_wait > wait:
+            logger.debug("SubX %s rate limit almost used (%d/%d left), pausing %.0fs",
+                        bucket, remaining, limit, window_wait)
+            wait = window_wait
+    if wait > 0:
+        time.sleep(wait)
+
+    with _RATE_LOCK:
+        _RATE_STATE.setdefault(bucket, {})["last_request"] = time.time()
+
 
 def _series_sanitizer(title):
     """Cleans series title for search."""
@@ -70,6 +161,61 @@ def _collect_titles(video, episode, max_alts=5):
     except Exception:
         pass
     return _unique_nonempty(titles)[:max_alts]
+
+
+def _norm_title(text: str | None) -> str:
+    """Lowercases text, drops accents and punctuation, and collapses spaces.
+
+    Args:
+        text: Title text to normalize.
+
+    Returns:
+        The normalized title, empty when nothing is left.
+    """
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _title_search_item_ok(item: dict, video, video_type: str, wanted_titles: list[str]) -> bool:
+    """Checks that a title search result is really the video.
+
+    A title search is fuzzy ("House" also matches "House of Cards"), so unlike
+    an IMDb ID search its results must be checked before they are trusted.
+
+    Args:
+        item: Search result item returned by the API.
+        video: Video object being searched.
+        video_type: Either 'episode' or 'movie'.
+        wanted_titles: Main and alternative titles of the video.
+
+    Returns:
+        True when the item title matches one of the wanted titles.
+    """
+    raw = item.get("title") or ""
+    if re.search(r"\bforzados?\b", raw, re.I):
+        return False  # forced-only subtitles are not a full translation
+
+    wanted = {_norm_title(t) for t in wanted_titles}
+    wanted.discard("")
+
+    if video_type == "movie":
+        year = getattr(video, "year", None)
+        if year and item.get("year") and int(item["year"]) != int(year):
+            return False
+        # "Sen to Chihiro no Kamikakushi (2001) aka Spirited Away", "Title (1985) - 4K"
+        base = re.split(r"\s+-\s+", raw)[0]
+        names = {
+            _norm_title(re.sub(r"\(\d{4}\)", " ", part))
+            for part in re.split(r"\baka\b", base, flags=re.I)
+        }
+        return bool(wanted & names)
+
+    # "Fringe S01E01", "Fringe S01 E01-10", "Fringe (2008) S01"
+    m = re.match(r"(.+?)\s+S\d{1,2}(?:\s*E\d|\b)", raw, re.I)
+    name = _norm_title(re.sub(r"\(\d{4}\)", " ", m.group(1) if m else raw))
+    return name in wanted
 
 
 # ---------------------------
@@ -193,7 +339,16 @@ class SubxSubtitlesProvider(Provider):
         """Close session."""
         self.session.close()
 
-    def run_query(self, query, video, video_type, season=None, episode=None):
+    def run_query(
+        self,
+        query,
+        video,
+        video_type,
+        season=None,
+        episode=None,
+        use_imdb=True,
+        validate_titles=False,
+    ):
         """
         Execute a search on SubX API.
         
@@ -213,8 +368,9 @@ class SubxSubtitlesProvider(Provider):
             "video_type": video_type,
         }
 
+        using_imdb = use_imdb and bool(getattr(video, "imdb_id", None))
         # Prefer IMDb ID for more accurate results (per API docs)
-        if hasattr(video, 'imdb_id') and video.imdb_id:
+        if using_imdb:
             params["imdb_id"] = video.imdb_id
             logger.debug("Using IMDb ID for search: %s", video.imdb_id)
         elif query:
@@ -224,6 +380,15 @@ class SubxSubtitlesProvider(Provider):
             logger.error("No search criteria provided (no imdb_id or query)")
             return []
         
+        # Narrow episode searches server side (the API accepts season and episode
+        # only with video_type=episode). Episode-only searches exclude season packs,
+        # which the season-level step of list_subtitles still finds.
+        if video_type == "episode":
+            if season is not None and season >= 1:
+                params["season"] = season
+            if episode is not None and episode >= 1:
+                params["episode"] = episode
+
         # Add year if available (helps narrow results)
         if hasattr(video, 'year') and video.year:
             params["year"] = video.year
@@ -236,12 +401,15 @@ class SubxSubtitlesProvider(Provider):
         
         for attempt in range(max_retries):
             try:
+                _pace_before_request("search")
                 response = self.session.get(
                     f"{_SUBX_BASE_URL}/api/subtitles/search",
                     params=params,
                     timeout=10,  # 10s timeout for search (per API docs)
                 )
                 
+                _record_rate_limit(response, "search")
+
                 # Handle specific HTTP status codes per API documentation
                 if response.status_code == 400:
                     logger.error("Bad request to SubX API: %s", response.text)
@@ -256,17 +424,18 @@ class SubxSubtitlesProvider(Provider):
                     return []
                 
                 elif response.status_code == 429:
-                    # Rate limited - use Retry-After header if available
-                    if attempt < max_retries - 1:
-                        wait_time = int(response.headers.get("Retry-After", 60 * (attempt + 1)))
-                        logger.warning("Rate limit hit, waiting %ds before retry %d/%d", 
-                                     wait_time, attempt + 1, max_retries)
+                    # Wait out a short Retry-After, otherwise stop searching SubX for now
+                    retry_after = _retry_after_seconds(response)
+                    if attempt < max_retries - 1 and (retry_after is None or retry_after <= _MAX_INLINE_WAIT):
+                        wait_time = retry_after if retry_after is not None else 60 * (attempt + 1)
+                        logger.debug("Rate limit hit, waiting %ds before retry %d/%d",
+                                       wait_time, attempt + 1, max_retries)
                         time.sleep(wait_time)
                         continue
-                    else:
-                        logger.error("Rate limit exceeded after %d retries", max_retries)
-                        raise APIThrottled("SubX rate limit exceeded")
-                
+                    message = f"SubX rate limit exceeded (Retry-After: {_retry_after_text(retry_after)})"
+                    logger.warning("%s", message)
+                    raise APIThrottled(message)
+
                 elif response.status_code >= 500:
                     # Server error - retry with backoff
                     if attempt < max_retries - 1:
@@ -283,34 +452,10 @@ class SubxSubtitlesProvider(Provider):
                 response.raise_for_status()
                 data = response.json()
 
-                # Proactively slow down if approaching rate limit
-                remaining = response.headers.get("X-RateLimit-Remaining")
-                limit = response.headers.get("X-RateLimit-Limit")
-                reset = response.headers.get("X-RateLimit-Reset")
-
-                if remaining is not None and limit is not None:
-                    try:
-                        remaining_int = int(remaining)
-                        limit_int = int(limit)
-                        
-                        # Slow down when below 20% of quota
-                        if remaining_int < limit_int * 0.2:
-                            if reset is not None:
-                                # Wait exactly until the window resets
-                                wait_time = max(0, int(reset) - int(time.time()))
-                            else:
-                                wait_time = 2  # Fallback
-                            
-                            logger.warning(
-                                "Approaching SubX rate limit (%d/%d remaining), waiting %ds",
-                                remaining_int, limit_int, wait_time
-                            )
-                            time.sleep(wait_time)
-                    except ValueError:
-                        pass
-
                 break  # Exit retry loop
                 
+            except (APIThrottled, ConfigurationError):
+                raise
             except Exception as e:
                 if attempt < max_retries - 1:
                     logger.warning("SubX API error (attempt %d/%d): %s", 
@@ -334,6 +479,8 @@ class SubxSubtitlesProvider(Provider):
         subtitles = []
         filtered_count = 0
         season_packs = []  # Store season packs as fallback
+        validate = validate_titles and not using_imdb
+        wanted_titles = _collect_titles(video, episode=(video_type == "episode"), max_alts=10) if validate else []
         
         for item in data.get("items", []):
             # Filter by season/episode if searching for TV shows
@@ -343,6 +490,11 @@ class SubxSubtitlesProvider(Provider):
             logger.debug("Item: season=%s, episode=%s, title=%s", 
                         item_season, item_episode, item.get("title"))
             
+            if validate and not _title_search_item_ok(item, video, video_type, wanted_titles):
+                logger.debug("Skipping - title search result is another title: %s", item.get("title"))
+                filtered_count += 1
+                continue
+
             # Skip if season doesn't match
             if season is not None and item_season != season:
                 logger.debug("Skipping - season mismatch (want %s, got %s)", season, item_season)
@@ -419,106 +571,114 @@ class SubxSubtitlesProvider(Provider):
     def list_subtitles(self, video, languages):
         """
         List available subtitles for video.
-        
+
+        With an IMDb ID the search runs by IMDb ID first. Only when that finds
+        nothing usable is the title searched, and then each result is checked
+        against the video's titles.
+
         Args:
             video: Video object
             languages: Requested languages
-            
+
         Returns:
             List of found subtitles
         """
+        is_episode = isinstance(video, Episode)
+        video_type = "episode" if is_episode else "movie"
+
+        titles = _collect_titles(video, episode=is_episode, max_alts=3)
+        if is_episode:
+            titles = [_series_sanitizer(title) for title in titles]
+        logger.debug("Titles to search: %s", titles)
+        if not titles:
+            return []
+
+        def steps(title):
+            """Returns (query, season, episode) steps, most specific first."""
+            if not is_episode:
+                return [(title, None, None)]
+            return [
+                # 1. Exact episode (e.g., "Breaking Bad S03E13")
+                (f"{title} S{video.season:02d}E{video.episode:02d}", video.season, video.episode),
+                # 2. Season only; season packs are found here
+                (f"{title} S{video.season:02d}", video.season, None),
+                # 3. Series title only (fallback for poorly tagged content)
+                (title, video.season, None),
+            ]
+
+        def cascade(title, use_imdb, validate_titles):
+            """Runs the steps for one title and returns the first non-empty result."""
+            for query, season, episode in steps(title):
+                found = self.run_query(
+                    query,
+                    video,
+                    video_type,
+                    season=season,
+                    episode=episode,
+                    use_imdb=use_imdb,
+                    validate_titles=validate_titles,
+                )
+                if found:
+                    logger.debug("Found %d subtitles for query: %s", len(found), query)
+                    return found
+            return []
+
+        # IMDb ID search does not depend on the title, so it runs once
+        if video.imdb_id:
+            subtitles = cascade(titles[0], use_imdb=True, validate_titles=False)
+            if subtitles:
+                return subtitles
+            logger.debug("Nothing usable for IMDb ID %s, searching by title", video.imdb_id)
+
+        # Title search: validated only when it is a fallback for an IMDb miss
         subtitles = []
-
-        # ---------------------------
-        # EPISODES
-        # ---------------------------
-        if isinstance(video, Episode):
-            titles = _collect_titles(video, episode=True, max_alts=3)
-            logger.debug("Titles to search: %s", titles)
-
-            for raw_title in titles:
-                title = _series_sanitizer(raw_title)
-
-                # 1. First try: Exact episode (e.g., "Breaking Bad S03E13")
-                logger.debug("Searching for %s S%02dE%02d", title, video.season, video.episode)
-                query = f"{title} S{video.season:02d}E{video.episode:02d}"
-                subtitles = self.run_query(
-                    query,
-                    video,
-                    "episode",
-                    season=video.season,
-                    episode=video.episode,
-                )
-                
-                if subtitles:
-                    logger.debug("Found %d subtitles for exact episode", len(subtitles))
-                    break
-                
-                # 2. Second try: Season only (e.g., "Breaking Bad S03")
-                logger.debug("No exact match, trying season: %s S%02d", title, video.season)
-                query = f"{title} S{video.season:02d}"
-                subtitles = self.run_query(
-                    query,
-                    video,
-                    "episode",
-                    season=video.season,
-                    episode=None,  # Accept any episode from this season
-                )
-                
-                if subtitles:
-                    logger.debug("Found %d subtitles for season", len(subtitles))
-                    break
-                
-                # 3. Last try: Series title only (fallback for poorly tagged content)
-                logger.debug("No season match, trying series title only: %s", title)
-                subtitles = self.run_query(
-                    title,
-                    video,
-                    "episode",
-                    season=video.season,
-                    episode=None,
-                )
-                
-                if subtitles:
-                    logger.debug("Found %d subtitles from series title search", len(subtitles))
-                    break
-                
-                time.sleep(1)  # Small delay between different title attempts
-
-        # ---------------------------
-        # MOVIES
-        # ---------------------------
-        else:
-            titles = _collect_titles(video, episode=False, max_alts=3)
-            logger.debug("Titles to search: %s", titles)
-
-            for title in titles:
-                logger.debug("Searching for movie: %s", title)
-                subtitles = self.run_query(title, video, "movie")
-                
-                if subtitles:
-                    logger.debug("Found %d subtitles for movie", len(subtitles))
-                    break
-                
-                time.sleep(1)  # Small delay between searches
+        for title in titles:
+            logger.debug("Searching for %s by title: %s", video_type, title)
+            subtitles = cascade(title, use_imdb=False, validate_titles=bool(video.imdb_id))
+            if subtitles:
+                break
+            time.sleep(1)  # Small delay between different title attempts
 
         return subtitles
 
     def download_subtitle(self, subtitle):
         """
         Download subtitle content.
-        
+
+        A 429 response waits out one short Retry-After in place, then raises
+        APIThrottled, which throttles SubX for the duration set in the throttle map.
+
         Args:
             subtitle: Subtitle object to download
         """
-        try:
-            response = self.session.get(
-                subtitle.download_url,
-                timeout=30,
-            )
-            response.raise_for_status()
-        except Exception as e:
-            logger.error("Failed to download subtitle: %s", e)
+        for attempt in range(2):
+            _pace_before_request("download")
+            try:
+                response = self.session.get(
+                    subtitle.download_url,
+                    timeout=30,
+                )
+            except Exception as e:
+                logger.error("Failed to download subtitle: %s", e)
+                raise APIThrottled("Failed to download subtitle")
+
+            _record_rate_limit(response, "download")
+            rate_headers = {k: v for k, v in response.headers.items() if k.lower().startswith("x-ratelimit")}
+            logger.debug("SubX download HTTP %s, rate limit headers: %s", response.status_code, rate_headers)
+            if response.status_code != 429:
+                break
+
+            retry_after = _retry_after_seconds(response)
+            message = f"SubX download rate limited (HTTP 429, Retry-After: {_retry_after_text(retry_after)})"
+            if attempt == 0 and retry_after is not None and retry_after <= _MAX_INLINE_WAIT:
+                logger.debug("%s, waiting %ds then retrying", message, retry_after)
+                time.sleep(retry_after)
+                continue
+            logger.warning("%s", message)
+            raise APIThrottled(message)
+
+        if response.status_code >= 400:
+            logger.warning("SubX download failed with HTTP %s", response.status_code)
             raise APIThrottled("Failed to download subtitle")
 
         # Process compressed file

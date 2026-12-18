@@ -94,6 +94,9 @@ def provider_throttle_map():
             TooManyRequests: (datetime.timedelta(minutes=5), "5 minutes"),
             IPAddressBlocked: (datetime.timedelta(hours=1), "1 hours"),
         },
+        "subx": {
+            APIThrottled: (datetime.timedelta(minutes=1), "1 minute"),
+        },
         "titlovi": {
             TooManyRequests: (datetime.timedelta(minutes=5), "5 minutes"),
         },
