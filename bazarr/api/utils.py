@@ -146,7 +146,8 @@ def get_series_audio_languages(series_ids: list[int]) -> dict[int, list[str | No
 
 
 def postprocess(item, subtitles=None):
-    # Remove ffprobe_cache
+    # Internal caches are not part of the public media representation.
+    item.pop('video_hashes', None)
     if item.get('radarrId'):
         path_replace = path_mappings.path_replace_movie
     elif item.get('sportarrLeagueId') or item.get('sportsEventId'):

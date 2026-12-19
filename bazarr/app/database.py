@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import List
 
 from sqlalchemy import create_engine, inspect, DateTime, Float, ForeignKey, Integer, LargeBinary, Text, text, \
-    BigInteger, Boolean, Index
+    BigInteger, Boolean, Index, JSON
 # importing here to be indirectly imported in other modules later
 from sqlalchemy import update, delete, select, func, UniqueConstraint  # noqa W0611
 from sqlalchemy.orm import scoped_session, sessionmaker, mapped_column, close_all_sessions, declarative_base, Mapped
@@ -174,6 +174,7 @@ class TableEpisodes(Base):
     episode = mapped_column(Integer, nullable=False)
     episode_file_id = mapped_column(Integer)
     ffprobe_cache = mapped_column(LargeBinary)
+    video_hashes = mapped_column(JSON)
     file_size = mapped_column(BigInteger)
     format = mapped_column(Text)
     missing_subtitles_calculated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
@@ -282,6 +283,7 @@ class TableMovies(Base):
     created_at_timestamp = mapped_column(DateTime)
     fanart = mapped_column(Text)
     ffprobe_cache = mapped_column(LargeBinary)
+    video_hashes = mapped_column(JSON)
     file_size = mapped_column(BigInteger)
     format = mapped_column(Text)
     imdbId = mapped_column(Text)
@@ -472,6 +474,7 @@ class TableSportsEvents(Base):
     episode = mapped_column(Integer, nullable=False)
     externalId = mapped_column(Text)
     ffprobe_cache = mapped_column(LargeBinary)
+    video_hashes = mapped_column(JSON)
     # Sportarr's id for the file itself. It changes when a file is replaced, so
     # a change here means the media changed even when the path did not.
     file_id = mapped_column(Integer)

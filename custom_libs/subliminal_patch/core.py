@@ -25,7 +25,6 @@ from concurrent.futures import as_completed
 
 from .extensions import provider_registry
 from .http import provider_context
-from .hash_cache import get_video_hash
 from .exceptions import MustGetBlacklisted, SubtitleNotSaved
 from .score import compute_score, MAX_SCORES
 from subliminal.utils import hash_napiprojekt, hash_opensubtitles, hash_shooter, hash_thesubdb
@@ -881,7 +880,8 @@ if is_windows_special_path:
     SZAsyncProviderPool = SZProviderPool
 
 
-def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, skip_hashing=False, hash_from=None):
+def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, skip_hashing=False, hash_from=None,
+               hash_cache=None):
     """Scan a video from a `path`.
 
     patch:
@@ -930,6 +930,10 @@ def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, ski
         hash_path = hash_from or path
         hash_stat = os.stat(hash_path)
         video.size = hash_stat.st_size
+        def get_video_hash(hash_path, hash_stat, algorithm, calculate_hash):
+            if hash_cache is None or hash_from:
+                return calculate_hash(hash_path)
+            return hash_cache(hash_path, hash_stat, algorithm, calculate_hash)
         if video.size > 10485760:
             logger.debug('Size is %d', video.size)
             osub_hash = None

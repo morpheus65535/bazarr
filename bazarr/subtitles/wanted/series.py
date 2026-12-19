@@ -133,7 +133,7 @@ def _wanted_episode(episode, providers_list, due_languages=None, job_id=None, ad
                                      check_if_still_required=True,
                                      job_id=job_id,
                                      fallback_allowed=fallback_allowed,
-                                     attempted_languages=attempted_languages):
+                                     attempted_languages=attempted_languages, media_id=episode.sonarrEpisodeId):
         if result:
             found_any = True
             store_subtitles(episode.sonarrEpisodeId)

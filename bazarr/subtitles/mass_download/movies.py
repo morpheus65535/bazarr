@@ -107,7 +107,7 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
                                              movie.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed):
+                                             fallback_allowed=fallback_allowed, media_id=movie.radarrId):
                 if result:
                     store_subtitles_movie(no)
                     history_log_movie(1, no, result)
@@ -164,7 +164,7 @@ def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=No
     try:
         result = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
                                          sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
-                                         job_id=job_id))
+                                         job_id=job_id, media_id=radarr_id))
         if isinstance(result, list) and len(result):
             result = result[0]
             store_subtitles_movie(radarr_id)
