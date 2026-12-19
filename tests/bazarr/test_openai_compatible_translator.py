@@ -27,6 +27,159 @@ def _response(mocker, content, finish_reason='stop'):
     return response
 
 
+@pytest.mark.parametrize(('source', 'bad', 'good'), [
+    ('Your daughter\nStudies here?', r'Con gái bạn\Học ở đây à?', r'Con gái bạn\NHọc ở đây à?'),
+    ('<i>Hello</i>', r'{\i1}Xin chào\i0}', r'{\i1}Xin chào{\i0}'),
+])
+def test_corrupted_ass_response_is_retried_before_srt_save(mocker, tmp_path, source, bad, good):
+    _settings(mocker)
+    service = _service()
+    service.source_srt_file = str(tmp_path / 'in.srt')
+    service.dest_srt_file = str(tmp_path / 'out.srt')
+    (tmp_path / 'in.srt').write_text('1\n00:00:01,000 --> 00:00:03,000\n' + source + '\n', encoding='utf-8')
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', side_effect=[
+        _response(mocker, json.dumps([{'id': 1, 'text': bad}], ensure_ascii=False)),
+        _response(mocker, json.dumps([{'id': 1, 'text': good}], ensure_ascii=False)),
+    ])
+    mocker.patch.object(openai_compatible_translator, 'jobs_queue')
+    mocker.patch.object(openai_compatible_translator, 'add_translator_info')
+    mocker.patch.object(openai_compatible_translator, 'create_process_result')
+    mocker.patch.object(openai_compatible_translator, 'history_log')
+
+    service.translate()
+
+    saved = (tmp_path / 'out.srt').read_text(encoding='utf-8')
+    assert post.call_count == 2, f'corrupted response was saved: {saved!r}'
+    assert bad not in saved
+    assert ('Con gái bạn\nHọc ở đây à?' if '\n' in source else '<i>Xin chào</i>') in saved
+
+
+@pytest.mark.parametrize(('source', 'translated', 'valid'), [
+    (r'first\Nsecond', r'premier\Ndeuxième', True),
+    (r'first\Nsecond', 'premier deuxième', False),
+    ('first', r'premier\oops', False),
+    ('first', r'premier\Ndeuxième', True),
+    (r'{\i1}hello{\i0}', r'{\i1}bonjour{\i0}', True),
+    (r'{\i1}a b{\i0}', r'{\i1}a{\i0}\N{\i1}b{\i0}', True),
+    (r'{\i1}{\b1}hello{\b0}{\i0}', r'{\b1}{\i1}bonjour{\i0}{\b0}', True),
+    (r'{\i1}hello{\i0}', r'{\i1}bonjour{\i0}{\i1}', False),
+    (r'{\i1}hello{\i0}', r'{\i1}bon{\i0}\N{\i1}jour{\i0}', True),
+    (r'{\i1}hello{\i0}', r'{\i1}bonjour', False),
+    (r'{\i1}hello{\i0}', r'{\i1}bonjour{\i0}{\b1}', False),
+    (r'first\Nsecond\Nthird', r'premier\Ndeuxième', True),
+    (r'first\Nsecond', 'premier\ndeuxième\ntroisième', True),
+    (r'first\Nsecond', r'premier\Ndeuxième\Ntroisième', True),
+    (r'first\Nsecond', 'premier deuxième', False),
+    (r'path C:\files', r'chemin C:\files\oops', False),
+    (r'{\i1}hello{\i0}', r'{\i1}bonjour\i0}', False),
+    (r'path C:\\files', r'chemin C:\\files', True),
+    (r'path \\Name', r'chemin \\Dossier', True),
+    (r'first\Nsecond', r'premier\ndeuxième', True),
+    (r'first\nsecond', r'premier\Ndeuxième', True),
+    (r'first\nsecond', r'premier\ndeuxième', True),
+    (r'first\nsecond', 'premier\ndeuxième', True),
+    (r'first\nsecond', 'premier deuxième', False),
+    (r'first\Nsecond', r'premier \\Name', False),
+    (r'{\i1}hello{\i0}', r'{\i1}{\i0}bonjour', False),
+    (r'{\i1}hello{\i0}', r'{\i1}\N \n\h {\i0}bonjour', False),
+    (r'{\i1}one{\i0} and {\i1}two{\i0}', r'{\i1}un et deux{\i0}', True),
+    (r'{\i1\b1}hello{\b0\i0}', r'{\b1}{\i1}bonjour{\i0}{\b0}', True),
+    (r'{\i1\b1}hello{\b0\i0}', r'{\b1}{\b0}{\i1}bonjour{\i0}', False),
+    (r'{\i1\b1}hello{\b0\i0}', r'{\b1\i1}bonjour{\i0\b0}', True),
+    (r'{\i1\b1}hello{\b0\i0}', r'{\i1}{\b1}bonjour{\b0}{\i0}', True),
+    (r'{\pos(10,20)\fs20\c&HFFFFFF&}hello', r'{\fs20\c&HFFFFFF&\pos(10,20)}bonjour', True),
+    (r'{\r\i1}hello{\i0}', r'{\i1\r}bonjour{\i0}', False),
+    (r'{\rStyle\i1}hello{\i0}', r'{\i1\rStyle}bonjour{\i0}', False),
+    (r'{\i1}hello{\r}world{\i0}', r'{\i1}bonjour{\r}monde{\i0}', True),
+    (r'{\t(0,100,\fs20)}hello', r'{\fs20)\t(0,100,}bonjour', False),
+    (r'{\t(0,100,\fs20)\i1}hello{\i0}', r'{\i1\t(0,100,\fs20)}bonjour{\i0}', True),
+    (r'{\i1}hello{\i0}', '{\\i1}\u200b{\\i0}bonjour', False),
+    (r'{\i1}hello{\i0}', r'{\i1}...{\i0}bonjour', True),
+    (r'{\i1}hello{\i0}', r'{\i1}bonjour{\i0', False),
+    (r'path C:\files', r'chemin \oops', False),
+    (r'path C:\files', r'chemin C:\files \files', False),
+    ('end\\', 'fin\\', True),
+    ('end', 'fin\\', False),
+])
+def test_ass_response_validation_controls(mocker, source, translated, valid):
+    _settings(mocker)
+    mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=_response(
+        mocker, json.dumps([{'id': 1, 'text': translated}], ensure_ascii=False)))
+    if valid:
+        assert _service()._translate_batch([source]) == [translated]
+    else:
+        with pytest.raises(openai_compatible_translator.InvalidTranslationResponseError):
+            _service()._translate_batch([source])
+
+
+@pytest.mark.parametrize('style', 'ibus')
+def test_styled_text_cannot_be_empty(mocker, style):
+    source = r'{\%s1}hello{\%s0}' % (style, style)
+    translated = r'{\%s1}{\%s0}bonjour' % (style, style)
+    _settings(mocker)
+    mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=_response(
+        mocker, json.dumps([{'id': 1, 'text': translated}])))
+    with pytest.raises(openai_compatible_translator.InvalidTranslationResponseError):
+        _service()._translate_batch([source])
+
+
+@pytest.mark.parametrize(('source', 'bad', 'good'), [
+    (r"I don't understand. Your daughter\Ngoes here? I see older kids.",
+     r'Tôi không hiểu. Con gái bạn\Học ở đây à? Tôi thấy mấy đứa lớn hơn.',
+     r'Tôi không hiểu. Con gái bạn\NHọc ở đây à? Tôi thấy mấy đứa lớn hơn.'),
+    (r"It's K-12,\Nthe whole thing.", r'Đây là K-12,\Toàn bộ hệ thống luôn.',
+     r'Đây là K-12,\NToàn bộ hệ thống luôn.'),
+    (r'Oh, oh dear,\Naw, look at that.', r'Ôi, trời ơi,\Không, nhìn kìa.',
+     r'Ôi, trời ơi,\NKhông, nhìn kìa.'),
+])
+def test_issue_3833_examples(mocker, source, bad, good):
+    _settings(mocker)
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', side_effect=[
+        _response(mocker, json.dumps([{'id': 1, 'text': bad}], ensure_ascii=False)),
+        _response(mocker, json.dumps([{'id': 1, 'text': good}], ensure_ascii=False)),
+    ])
+    assert _service()._translate_batch([source]) == [good]
+    assert post.call_count == 2
+    assert 'previous response was invalid' in post.call_args_list[1].kwargs['json']['messages'][0]['content']
+
+
+def test_raw_invalid_json_escape_is_repaired_then_rejected(mocker):
+    content = r'[{"id":1,"text":"Con gái bạn\Học ở đây à?"}]'
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(content)
+    assert openai_compatible_translator.repair_loads(content)[0]['text'] == r'Con gái bạn\Học ở đây à?'
+    _settings(mocker)
+    mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=_response(mocker, content))
+    with pytest.raises(openai_compatible_translator.InvalidTranslationResponseError):
+        _service()._translate_batch([r'Your daughter\Nstudies here?'])
+
+
+def test_raw_valid_json_escaped_ass_break_is_accepted(mocker):
+    content = r'[{"id":1,"text":"Con gái bạn\\NHọc ở đây à?"}]'
+    expected = r'Con gái bạn\NHọc ở đây à?'
+    assert json.loads(content)[0]['text'] == expected
+    assert openai_compatible_translator.repair_loads(content)[0]['text'] == expected
+    _settings(mocker)
+    mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=_response(mocker, content))
+    assert _service()._translate_batch([r'Your daughter\Nstudies here?']) == [expected]
+
+
+def test_corrupted_batch_retries_then_splits(mocker):
+    _settings(mocker)
+    bad = r'[{"id":1,"text":"Con gái bạn\\Học ở đây à?"},{"id":2,"text":"Bonjour"}]'
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', side_effect=[
+        _response(mocker, bad), _response(mocker, bad),
+        _response(mocker, r'[{"id":1,"text":"Con gái bạn\\NHọc ở đây à?"}]'),
+        _response(mocker, r'[{"id":1,"text":"Bonjour"}]'),
+    ])
+    result = _service()._translate_batch([r'Your daughter\Nstudies here?', 'Hello'])
+    assert result == [r'Con gái bạn\NHọc ở đây à?', 'Bonjour']
+    assert post.call_count == 4
+    payloads = [call.kwargs['json']['messages'] for call in post.call_args_list]
+    assert [len(json.loads(messages[1]['content'])) for messages in payloads] == [2, 2, 1, 1]
+    assert 'previous response was invalid' in payloads[1][0]['content']
+
+
 def test_openai_compatible_request_and_validation(mocker):
     _settings(mocker)
     post = mocker.patch.object(openai_compatible_translator.requests, 'post',
