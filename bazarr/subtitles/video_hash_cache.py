@@ -34,42 +34,50 @@ def video_hash_cache(path, media_type, media_id):
     except SQLAlchemyError:
         logger.warning('Unable to look up video hash cache', exc_info=True)
         return None
-    if row is None or row[1] is None or row[2] is None or map_path(row[3]) != path:
+    if row is None:
         return None
-    return VideoHashCache(table, pk, file_id, row[0], row[1], row[2], row[3])
+    row_id, identity, size, stored_path = row
+    if identity is None or size is None or map_path(stored_path) != path:
+        return None
+    criteria = (pk == row_id, file_id == identity, table.file_size == size, table.path == stored_path)
+    return VideoHashCache(table, criteria, identity, size)
 
 
 class VideoHashCache:
-    def __init__(self, table, pk, file_id, row_id, identity, size, path):
-        self.table, self.pk, self.file_id = table, pk, file_id
-        self.row_id, self.identity, self.size, self.path = row_id, identity, size, path
+    def __init__(self, table, criteria, identity, size):
+        self.table = table
+        self.criteria = criteria
+        self.identity = identity
+        self.size = size
 
     def _row(self):
         return database.execute(
-            select(cast(self.table.video_hashes, Text)).where(
-                self.pk == self.row_id, self.file_id == self.identity,
-                self.table.file_size == self.size, self.table.path == self.path,
-            )
+            select(cast(self.table.video_hashes, Text)).where(*self.criteria)
         ).first()
+
+    def _hashes(self, raw):
+        data = json.loads(raw) if raw is not None else None
+        if (isinstance(data, dict) and data.get('file_id') == self.identity
+                and data.get('file_size') == self.size and isinstance(data.get('hashes'), dict)):
+            return data['hashes']
+        return {}
 
     def __call__(self, path, stat, algorithm, calculate):
         if stat.st_size != self.size:
             return calculate(path)
         try:
             row = self._row()
-            if row is None:
-                return calculate(path)
-            previous = json.loads(row[0]) if row[0] is not None else None
-            valid = (isinstance(previous, dict) and previous.get('file_id') == self.identity
-                     and previous.get('file_size') == self.size and isinstance(previous.get('hashes'), dict))
-            if valid and isinstance(previous['hashes'].get(algorithm), str):
-                return previous['hashes'][algorithm]
+            cached = self._hashes(row[0]).get(algorithm) if row is not None else None
         except (SQLAlchemyError, ValueError, TypeError):
             logger.warning('Unable to read video hash cache', exc_info=True)
             return calculate(path)
+        if row is None:
+            return calculate(path)
+        if isinstance(cached, str) and cached:
+            return cached
 
         digest = calculate(path)
-        if digest is None:
+        if not digest:
             return digest
         try:
             after = os.stat(path)
@@ -88,18 +96,14 @@ class VideoHashCache:
                 if row is None:
                     break
                 raw = row[0]
-                previous = json.loads(raw) if raw is not None else None
-                valid = (isinstance(previous, dict) and previous.get('file_id') == self.identity
-                         and previous.get('file_size') == self.size and isinstance(previous.get('hashes'), dict))
-                hashes = dict(previous['hashes']) if valid else {}
+                hashes = self._hashes(raw)
                 hashes[algorithm] = digest
                 new = {'file_id': self.identity, 'file_size': self.size, 'hashes': hashes}
                 condition = (self.table.video_hashes.is_(None) if raw is None else
                              cast(self.table.video_hashes, Text) == raw)
-                result = database.execute(update(self.table).where(
-                    self.pk == self.row_id, self.file_id == self.identity,
-                    self.table.file_size == self.size, self.table.path == self.path, condition,
-                ).values(video_hashes=new))
+                result = database.execute(
+                    update(self.table).where(*self.criteria, condition).values(video_hashes=new)
+                )
                 if result.rowcount:
                     break
             except (SQLAlchemyError, ValueError, TypeError):

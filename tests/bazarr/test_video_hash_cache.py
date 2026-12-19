@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+from unittest.mock import Mock
 import subprocess
 import sys
 
@@ -115,6 +116,26 @@ def test_unavailable_cache_falls_back(media, monkeypatch):
         raise OperationalError('select', {}, Exception('offline'))
     monkeypatch.setattr(cache, '_row', fail)
     assert core.scan_video(str(video), providers=['opensubtitlescom'], hash_cache=cache).hashes['opensubtitlescom'] == OPENSUBTITLES_HASH
+
+
+def test_disappearing_row_does_not_retry_calculation_errors(media):
+    video, _, session = media
+    cache = cache_module.video_hash_cache(str(video), 'movie', 1)
+    session.execute(text('DELETE FROM table_movies'))
+    calculate = Mock(side_effect=ValueError('hash failed'))
+    with pytest.raises(ValueError, match='hash failed'):
+        cache(str(video), video.stat(), 'opensubtitles', calculate)
+    calculate.assert_called_once_with(str(video))
+
+
+def test_empty_cached_digest_is_recomputed_and_replaced(media):
+    video, _, session = media
+    session.execute(text('UPDATE table_movies SET video_hashes = :cache'), {
+        'cache': '{"file_id":101,"file_size":11534336,"hashes":{"opensubtitles":""}}',
+    })
+    cache = cache_module.video_hash_cache(str(video), 'movie', 1)
+    assert cache(str(video), video.stat(), 'opensubtitles', utils.hash_opensubtitles) == OPENSUBTITLES_HASH
+    assert cache(str(video), video.stat(), 'opensubtitles', forbid_media_open) == OPENSUBTITLES_HASH
 
 
 def test_failed_hash_is_retried(media, monkeypatch):
