@@ -3,10 +3,10 @@ import json
 import logging
 import os
 
-from sqlalchemy import Text, cast, select, update
+from sqlalchemy import Text, cast
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.database import TableEpisodes, TableMovies, TableSportsEvents, session_factory
+from app.database import TableEpisodes, TableMovies, TableSportsEvents, database, select, update
 from utilities.path_mappings import path_mappings
 
 logger = logging.getLogger(__name__)
@@ -29,9 +29,8 @@ def video_hash_cache(path, media_type, media_id):
         return None
 
     try:
-        with session_factory() as session:
-            row = session.execute(select(pk, file_id, table.file_size, table.path)
-                                  .where(pk == media_id)).first()
+        row = database.execute(select(pk, file_id, table.file_size, table.path)
+                               .where(pk == media_id)).first()
     except SQLAlchemyError:
         logger.warning('Unable to look up video hash cache', exc_info=True)
         return None
@@ -46,13 +45,12 @@ class VideoHashCache:
         self.row_id, self.identity, self.size, self.path = row_id, identity, size, path
 
     def _row(self):
-        with session_factory() as session:
-            return session.execute(
-                select(cast(self.table.video_hashes, Text)).where(
-                    self.pk == self.row_id, self.file_id == self.identity,
-                    self.table.file_size == self.size, self.table.path == self.path,
-                )
-            ).first()
+        return database.execute(
+            select(cast(self.table.video_hashes, Text)).where(
+                self.pk == self.row_id, self.file_id == self.identity,
+                self.table.file_size == self.size, self.table.path == self.path,
+            )
+        ).first()
 
     def __call__(self, path, stat, algorithm, calculate):
         if stat.st_size != self.size:
@@ -98,13 +96,12 @@ class VideoHashCache:
                 new = {'file_id': self.identity, 'file_size': self.size, 'hashes': hashes}
                 condition = (self.table.video_hashes.is_(None) if raw is None else
                              cast(self.table.video_hashes, Text) == raw)
-                with session_factory() as session:
-                    result = session.execute(update(self.table).where(
-                        self.pk == self.row_id, self.file_id == self.identity,
-                        self.table.file_size == self.size, self.table.path == self.path, condition,
-                    ).values(video_hashes=new))
-                    if result.rowcount:
-                        break
+                result = database.execute(update(self.table).where(
+                    self.pk == self.row_id, self.file_id == self.identity,
+                    self.table.file_size == self.size, self.table.path == self.path, condition,
+                ).values(video_hashes=new))
+                if result.rowcount:
+                    break
             except (SQLAlchemyError, ValueError, TypeError):
                 logger.warning('Unable to write video hash cache', exc_info=True)
                 break

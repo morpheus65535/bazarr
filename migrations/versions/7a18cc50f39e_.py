@@ -21,5 +21,4 @@ def upgrade():
 
 
 def downgrade():
-    for table in ('table_sports_events', 'table_movies', 'table_episodes'):
-        op.drop_column(table, 'video_hashes')
+    pass

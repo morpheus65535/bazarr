@@ -40,7 +40,7 @@ def media(tmp_path, monkeypatch):
             conn.execute(text(f'INSERT INTO {table} ("{pk}", {file_id}, file_size, path) '
                               'VALUES (1, 101, :size, :path)'), {'size': SIZE, 'path': str(video)})
     session = scoped_session(sessionmaker(bind=engine))
-    monkeypatch.setattr(cache_module, 'session_factory', sessionmaker(bind=engine))
+    monkeypatch.setattr(cache_module, 'database', session)
     yield video, db_path, session
     session.remove()
     engine.dispose()
@@ -89,7 +89,8 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from subliminal import utils
 from subliminal_patch import core
 import subtitles.video_hash_cache as module
-module.session_factory = sessionmaker(bind=create_engine("sqlite:///" + sys.argv[2], isolation_level="AUTOCOMMIT"))
+engine = create_engine("sqlite:///" + sys.argv[2], isolation_level="AUTOCOMMIT")
+module.database = scoped_session(sessionmaker(bind=engine))
 def forbid(*args, **kwargs): raise AssertionError("video reopened")
 utils.open = forbid
 cache = module.video_hash_cache(sys.argv[1], "movie", 1)
@@ -186,7 +187,7 @@ def test_migration_upgrade_and_downgrade():
             assert 'video_hashes' in {c['name'] for c in inspect(conn).get_columns(table)}
         migration.downgrade()
         for table in tables:
-            assert 'video_hashes' not in {c['name'] for c in inspect(conn).get_columns(table)}
+            assert 'video_hashes' in {c['name'] for c in inspect(conn).get_columns(table)}
     engine.dispose()
 
 
@@ -200,7 +201,10 @@ def test_concurrent_algorithms_do_not_overwrite_one_another(media):
         def calculate(_path):
             barrier.wait(timeout=10)
             return algorithm + '-digest'
-        return cache(str(video), video.stat(), algorithm, calculate)
+        try:
+            return cache(str(video), video.stat(), algorithm, calculate)
+        finally:
+            cache_module.database.remove()
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(worker, ['opensubtitles', 'shooter']))
     assert results == ['opensubtitles-digest', 'shooter-digest']
@@ -214,9 +218,9 @@ def test_missing_or_broken_row_does_not_prevent_search(media, monkeypatch):
     video, _, _ = media
     monkeypatch.setattr(subtitle_utils, 'registered_refiners', {})
     monkeypatch.setattr(subtitle_utils.settings.general, 'skip_hashing', False)
-    def broken_session():
+    def broken_execute(*args, **kwargs):
         raise OperationalError('connect', {}, Exception('offline'))
-    monkeypatch.setattr(cache_module, 'session_factory', broken_session)
+    monkeypatch.setattr(cache_module.database, 'execute', broken_execute)
     result = subtitle_utils.get_video(str(video), 'Taxi Driver', None,
                                       providers=['opensubtitlescom'], media_type='movie', media_id=1)
     assert result.hashes['opensubtitlescom'] == OPENSUBTITLES_HASH
@@ -268,6 +272,7 @@ def test_postgresql_migration_and_concurrent_hashes(tmp_path, monkeypatch):
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     tables = ('table_episodes', 'table_movies', 'table_sports_events')
+    session = scoped_session(sessionmaker(bind=engine))
     created = False
     try:
         with admin.connect() as conn:
@@ -288,14 +293,17 @@ def test_postgresql_migration_and_concurrent_hashes(tmp_path, monkeypatch):
                 'size': SIZE, 'path': str(video),
                 'cache': '{"file_id":101,"file_size":11534336,"hashes":{"original":"old"}}',
             })
-        monkeypatch.setattr(cache_module, 'session_factory', sessionmaker(bind=engine))
+        monkeypatch.setattr(cache_module, 'database', session)
         barrier = Barrier(2)
         def worker(algorithm):
             cache = cache_module.video_hash_cache(str(video), 'movie', 1)
             def calculate(_):
                 barrier.wait(timeout=10)
                 return algorithm + '-digest'
-            return cache(str(video), video.stat(), algorithm, calculate)
+            try:
+                return cache(str(video), video.stat(), algorithm, calculate)
+            finally:
+                cache_module.database.remove()
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert list(pool.map(worker, ['opensubtitles', 'shooter'])) == [
                 'opensubtitles-digest', 'shooter-digest']
@@ -311,8 +319,10 @@ def test_postgresql_migration_and_concurrent_hashes(tmp_path, monkeypatch):
             migration.op = Operations(MigrationContext.configure(conn))
             migration.downgrade()
             for table in tables:
-                assert 'video_hashes' not in {c['name'] for c in inspect(conn).get_columns(table)}
+                assert 'video_hashes' in {c['name'] for c in inspect(conn).get_columns(table)}
+        assert cache(str(video), video.stat(), 'opensubtitles', forbid_media_open) == 'after-null'
     finally:
+        session.remove()
         engine.dispose()
         if created:
             with admin.connect() as conn:
