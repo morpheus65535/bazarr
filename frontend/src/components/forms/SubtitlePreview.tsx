@@ -21,6 +21,7 @@ import {
   faMagnifyingGlass,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { isAxiosError } from "axios";
 import DOMPurify from "dompurify";
 import { useSubtitleContents } from "@/apis/hooks";
 import { withModal } from "@/modules/modals";
@@ -129,8 +130,20 @@ const SubtitlePreviewView: FunctionComponent<Props> = ({ selections }) => {
   // desktop-width search when the viewport shrinks.
   const term = isMobile ? "" : search.trim();
 
-  const query = useSubtitleContents(path ?? "");
-  const lines = useMemo(() => query.data ?? [], [query.data]);
+  const { query, isCurrentRevision } = useSubtitleContents(selection);
+  const lines = useMemo(() => query.data?.contents ?? [], [query.data]);
+  const isShowingCachedPreview =
+    lines.length > 0 &&
+    query.isRefetchError &&
+    isAxiosError(query.error) &&
+    (!query.error.response || query.error.response.status >= 500);
+  const isPreviewReadable = query.isSuccess || isShowingCachedPreview;
+  const isPreviewPending =
+    Boolean(path) &&
+    !query.isError &&
+    (query.isPending ||
+      (lines.length === 0 &&
+        (query.isFetching || query.isStale || !isCurrentRevision())));
 
   const filtered = useMemo(() => {
     const needle = term.toLowerCase();
@@ -139,7 +152,7 @@ const SubtitlePreviewView: FunctionComponent<Props> = ({ selections }) => {
   }, [lines, term]);
 
   const countLabel =
-    query.isLoading || query.isError
+    isPreviewPending || !isPreviewReadable
       ? null
       : term
         ? `${filtered.length} / ${lines.length} lines`
@@ -157,7 +170,9 @@ const SubtitlePreviewView: FunctionComponent<Props> = ({ selections }) => {
   return (
     <Stack pos="relative" gap="sm">
       <LoadingOverlay
-        visible={query.isLoading}
+        visible={isPreviewPending}
+        role="status"
+        aria-label="Loading subtitle contents"
         zIndex={1000}
         overlayProps={{ radius: "sm", blur: 2 }}
       />
@@ -166,7 +181,12 @@ const SubtitlePreviewView: FunctionComponent<Props> = ({ selections }) => {
           it is rendered inside the scroll area (below) so it scrolls away. */}
       {!isMobile && header}
 
-      {query.isError ? (
+      {isShowingCachedPreview && (
+        <Alert color="yellow" variant="light">
+          Unable to refresh subtitle contents. Showing the last loaded version.
+        </Alert>
+      )}
+      {query.isError && !isShowingCachedPreview && (
         <Alert
           color="red"
           variant="light"
@@ -176,11 +196,13 @@ const SubtitlePreviewView: FunctionComponent<Props> = ({ selections }) => {
           This subtitle could not be read. Only SRT, SSA or ASS files can be
           previewed.
         </Alert>
-      ) : lines.length === 0 ? (
+      )}
+      {query.isSuccess && !isPreviewPending && lines.length === 0 && (
         <Alert color="yellow" variant="light">
           No content could be read from this subtitle file.
         </Alert>
-      ) : (
+      )}
+      {isPreviewReadable && lines.length > 0 && (
         <>
           <Tabs
             value={view}

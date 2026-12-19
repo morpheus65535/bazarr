@@ -6,7 +6,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { usePaginationQuery } from "@/apis/queries/hooks";
-import { QueryKeys } from "@/apis/queries/keys";
+import {
+  episodeListQueryKey,
+  historyQueryKeys,
+  QueryKeys,
+} from "@/apis/queries/keys";
 import api from "@/apis/raw";
 
 const cacheEpisodes = (client: QueryClient, episodes: Item.Episode[]) => {
@@ -29,7 +33,7 @@ export const useEpisodesBySeriesId = (id: number) => {
   const client = useQueryClient();
 
   const query = useQuery({
-    queryKey: [QueryKeys.Series, id, QueryKeys.Episodes, QueryKeys.All],
+    queryKey: episodeListQueryKey(id),
     queryFn: () => api.episodes.bySeriesId([id]),
   });
 
@@ -97,19 +101,14 @@ export const useEpisodeDeleteBlacklist = () => {
 
 export const useEpisodeHistoryPagination = () =>
   usePaginationQuery(
-    [QueryKeys.Series, QueryKeys.Episodes, QueryKeys.History],
+    historyQueryKeys.episodes,
     (param) => api.episodes.history(param),
     false,
   );
 
 export const useEpisodeHistory = (episodeId?: number) =>
   useQuery({
-    queryKey: [
-      QueryKeys.Series,
-      QueryKeys.Episodes,
-      QueryKeys.History,
-      episodeId,
-    ],
+    queryKey: [...historyQueryKeys.episodes, episodeId],
 
     queryFn: () => {
       if (episodeId) {
