@@ -1617,3 +1617,15 @@ def test_event_with_a_null_league_keeps_its_rows(sports_db, monkeypatch):
     sync_events_module.sync_events(league_id=1)
 
     assert counts(sports_db) == before
+
+
+def test_event_sync_accepts_populated_json_hash_cache(sports_db, monkeypatch):
+    add_league(sports_db, 1)
+    add_event(sports_db, 1, 1, 10)
+    sports_db.execute(db.update(db.TableSportsEvents).where(db.TableSportsEvents.id == 1).values(
+        video_hashes={'file_id': 100, 'file_size': 123, 'hashes': {'opensubtitles': 'abc'}}))
+    monkeypatch.setattr(sync_events_module, 'get_events_from_sportarr_api',
+                        lambda **kwargs: [sportarr_event(10, 1)])
+    sync_events_module.sync_events(league_id=1)
+    assert sports_db.execute(db.select(db.TableSportsEvents.video_hashes)
+                             .where(db.TableSportsEvents.id == 1)).scalar_one()['hashes']['opensubtitles'] == 'abc'

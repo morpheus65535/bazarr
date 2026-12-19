@@ -196,7 +196,7 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
                                              episode.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed):
+                                             fallback_allowed=fallback_allowed, media_id=episode.sonarrEpisodeId):
                 if result:
                     store_subtitles(episode.sonarrEpisodeId)
                     history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
@@ -263,7 +263,7 @@ def episode_download_specific_subtitles(sonarr_series_id, sonarr_episode_id, lan
     try:
         result = list(generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
                                          title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
-                                         job_id=job_id))
+                                         job_id=job_id, media_id=sonarr_episode_id))
         if isinstance(result, list) and len(result):
             result = result[0]
             store_subtitles(sonarr_episode_id)

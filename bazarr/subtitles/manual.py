@@ -48,7 +48,7 @@ from .language_utils import format_episode_part, resolve_audio_language
 
 
 @update_pools
-def manual_search(path, profile_id, providers, sceneName, title, media_type):
+def manual_search(path, profile_id, providers, sceneName, title, media_type, media_id=None):
     logging.debug(f'BAZARR Manually searching subtitles for this file: {path}')
 
     final_subtitles = []
@@ -62,7 +62,8 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
     _set_forced_providers(pool=pool, also_forced=also_forced, forced_required=forced_required)
 
     if providers:
-        video = get_video(force_unicode(path), title, sceneName, providers=providers, media_type=media_type)
+        video = get_video(force_unicode(path), title, sceneName, providers=providers, media_type=media_type,
+                          media_id=media_id)
     else:
         logging.info("BAZARR All providers are throttled")
         return 'All providers are throttled'
@@ -164,7 +165,7 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type):
 
 @update_pools
 def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provider, sceneName, title, media_type,
-                             use_original_format, profile_id, job_id=None):
+                             use_original_format, profile_id, job_id=None, media_id=None):
     logging.debug(f'BAZARR Manually downloading Subtitles for this file: {path}')
 
     if settings.general.utf8_encode:
@@ -200,7 +201,8 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
         subtitle.use_original_format = True
 
     subtitle.mods = get_array_from(settings.general.subzero_mods)
-    video = get_video(force_unicode(path), title, sceneName, providers={provider}, media_type=media_type)
+    video = get_video(force_unicode(path), title, sceneName, providers={provider}, media_type=media_type,
+                      media_id=media_id)
     if video:
         try:
             if provider:
@@ -296,7 +298,8 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
     try:
         result = manual_download_subtitle(episodePath, audio_language, hi, forced, subtitle, selected_provider,
                                           sceneName, title, 'series', use_original_format,
-                                          profile_id=get_profile_id(episode_id=sonarr_episode_id), job_id=job_id)
+                                          profile_id=get_profile_id(episode_id=sonarr_episode_id), job_id=job_id,
+                                          media_id=sonarr_episode_id)
     except OSError:
         _fail_manual_download_job(job_id=job_id, job_details=job_details,
                                   error_message='Unable to save subtitles file')
@@ -344,7 +347,8 @@ def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_origina
     try:
         result = manual_download_subtitle(moviePath, audio_language, hi, forced, subtitle, selected_provider,
                                           sceneName, title, 'movie', use_original_format,
-                                          profile_id=get_profile_id(movie_id=radarr_id), job_id=job_id)
+                                          profile_id=get_profile_id(movie_id=radarr_id), job_id=job_id,
+                                          media_id=radarr_id)
     except OSError:
         _fail_manual_download_job(job_id=job_id, job_details=job_details,
                                   error_message='Unable to save subtitles file')

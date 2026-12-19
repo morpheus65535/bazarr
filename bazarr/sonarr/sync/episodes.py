@@ -129,7 +129,8 @@ def sync_episodes(series_id, defer_search=False, is_signalr=False):
                     if episode['id'] in current_episodes_in_db_row_as_dict:
                         parsed_episode = episodeParser(
                             episode, parse_embedded_audio_track=parse_embedded_audio_track)
-                        if not set(parsed_episode.items()).issubset(set(current_episodes_in_db_row_as_dict[episode['id']].items())):
+                        existing_episode = current_episodes_in_db_row_as_dict[episode['id']]
+                        if not parsed_episode.items() <= existing_episode.items():
                             episodes_to_update.append(parsed_episode)
                     else:
                         episodes_to_add.append(
