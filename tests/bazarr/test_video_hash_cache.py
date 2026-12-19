@@ -41,8 +41,6 @@ def media(tmp_path, monkeypatch):
                               'VALUES (1, 101, :size, :path)'), {'size': SIZE, 'path': str(video)})
     session = scoped_session(sessionmaker(bind=engine))
     monkeypatch.setattr(cache_module, 'session_factory', sessionmaker(bind=engine))
-    for name in ('path_replace_reverse', 'path_replace_reverse_movie', 'path_replace_reverse_sports'):
-        monkeypatch.setattr(cache_module.path_mappings, name, lambda path: path)
     yield video, db_path, session
     session.remove()
     engine.dispose()
@@ -92,7 +90,6 @@ from subliminal import utils
 from subliminal_patch import core
 import subtitles.video_hash_cache as module
 module.session_factory = sessionmaker(bind=create_engine("sqlite:///" + sys.argv[2], isolation_level="AUTOCOMMIT"))
-module.path_mappings.path_replace_reverse_movie = lambda p: p
 def forbid(*args, **kwargs): raise AssertionError("video reopened")
 utils.open = forbid
 cache = module.video_hash_cache(sys.argv[1], "movie", 1)
@@ -292,7 +289,6 @@ def test_postgresql_migration_and_concurrent_hashes(tmp_path, monkeypatch):
                 'cache': '{"file_id":101,"file_size":11534336,"hashes":{"original":"old"}}',
             })
         monkeypatch.setattr(cache_module, 'session_factory', sessionmaker(bind=engine))
-        monkeypatch.setattr(cache_module.path_mappings, 'path_replace_reverse_movie', lambda p: p)
         barrier = Barrier(2)
         def worker(algorithm):
             cache = cache_module.video_hash_cache(str(video), 'movie', 1)
@@ -308,6 +304,10 @@ def test_postgresql_migration_and_concurrent_hashes(tmp_path, monkeypatch):
                             ('shooter', 'shooter-digest')]:
             assert cache(str(video), video.stat(), key, forbid_media_open) == digest
         with engine.connect() as conn:
+            conn.execute(text("UPDATE table_movies SET video_hashes = CAST('null' AS JSON)"))
+        assert cache(str(video), video.stat(), 'opensubtitles', lambda _: 'after-null') == 'after-null'
+        assert cache(str(video), video.stat(), 'opensubtitles', forbid_media_open) == 'after-null'
+        with engine.connect() as conn:
             migration.op = Operations(MigrationContext.configure(conn))
             migration.downgrade()
             for table in tables:
@@ -320,3 +320,46 @@ def test_postgresql_migration_and_concurrent_hashes(tmp_path, monkeypatch):
         admin.dispose()
         if listener:
             event.listen(Engine, 'connect', listener)
+
+
+def test_cache_uses_forward_mapping_for_overlapping_destinations(media, monkeypatch):
+    video, _, session = media
+    server_path = '/srv/video/Taxi.Driver.1976.1080p.mkv'
+    session.execute(text('UPDATE table_movies SET path = :path'), {'path': server_path})
+    # The shorter destination comes first, so reversing the mapped path is ambiguous.
+    monkeypatch.setattr(cache_module.path_mappings, 'path_mapping_movies', [
+        ('/mnt/media', str(video.parent.parent)), ('/srv/video', str(video.parent)),
+    ])
+    cache = cache_module.video_hash_cache(str(video), 'movie', 1)
+    assert cache is not None
+    assert cache_module.video_hash_cache(str(video.with_name('other.mkv')), 'movie', 1) is None
+    assert cache(str(video), video.stat(), 'opensubtitles', lambda _: 'expected') == 'expected'
+    assert cache(str(video), video.stat(), 'opensubtitles', forbid_media_open) == 'expected'
+
+
+def test_json_null_can_be_replaced_with_a_hash(media):
+    video, _, session = media
+    session.execute(text("UPDATE table_movies SET video_hashes = 'null'"))
+    cache = cache_module.video_hash_cache(str(video), 'movie', 1)
+    assert cache(str(video), video.stat(), 'opensubtitles', lambda _: 'expected') == 'expected'
+    assert cache(str(video), video.stat(), 'opensubtitles', forbid_media_open) == 'expected'
+
+
+def test_cache_retries_after_three_concurrent_write_conflicts(media, monkeypatch):
+    video, _, _ = media
+    target = cache_module.video_hash_cache(str(video), 'movie', 1)
+    contender = cache_module.video_hash_cache(str(video), 'movie', 1)
+    original_row = target._row
+    competing_algorithms = iter([None, 'shooter', 'thesubdb', 'napiprojekt'])
+
+    def read_with_competing_write():
+        snapshot = original_row()
+        algorithm = next(competing_algorithms, None)
+        if algorithm:
+            contender(str(video), video.stat(), algorithm, lambda _: algorithm + '-digest')
+        return snapshot
+
+    monkeypatch.setattr(target, '_row', read_with_competing_write)
+    assert target(str(video), video.stat(), 'opensubtitles', lambda _: 'opensubtitles-digest') == 'opensubtitles-digest'
+    for algorithm in ('opensubtitles', 'shooter', 'thesubdb', 'napiprojekt'):
+        assert contender(str(video), video.stat(), algorithm, forbid_media_open) == algorithm + '-digest'

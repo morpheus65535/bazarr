@@ -18,26 +18,26 @@ def video_hash_cache(path, media_type, media_id):
         return None
     if media_type == 'movie':
         table, pk, file_id = TableMovies, TableMovies.radarrId, TableMovies.movie_file_id
-        mapped_path = path_mappings.path_replace_reverse_movie(path)
+        map_path = path_mappings.path_replace_movie
     elif media_type == 'series':
         table, pk, file_id = TableEpisodes, TableEpisodes.sonarrEpisodeId, TableEpisodes.episode_file_id
-        mapped_path = path_mappings.path_replace_reverse(path)
+        map_path = path_mappings.path_replace
     elif media_type == 'sports':
         table, pk, file_id = TableSportsEvents, TableSportsEvents.id, TableSportsEvents.file_id
-        mapped_path = path_mappings.path_replace_reverse_sports(path)
+        map_path = path_mappings.path_replace_sports
     else:
         return None
 
     try:
         with session_factory() as session:
-            row = session.execute(select(pk, file_id, table.file_size)
-                                  .where(pk == media_id, table.path == mapped_path)).first()
+            row = session.execute(select(pk, file_id, table.file_size, table.path)
+                                  .where(pk == media_id)).first()
     except SQLAlchemyError:
         logger.warning('Unable to look up video hash cache', exc_info=True)
         return None
-    if row is None or row[1] is None or row[2] is None:
+    if row is None or row[1] is None or row[2] is None or map_path(row[3]) != path:
         return None
-    return VideoHashCache(table, pk, file_id, row[0], row[1], row[2], mapped_path)
+    return VideoHashCache(table, pk, file_id, row[0], row[1], row[2], row[3])
 
 
 class VideoHashCache:
@@ -82,7 +82,9 @@ class VideoHashCache:
             return digest
         # Compare-and-swap the whole JSON value so concurrent processes do not
         # overwrite hashes for other algorithms or update a changed media row.
-        for _ in range(3):
+        # At most four distinct algorithms are cached. Allow each concurrent
+        # cold miss to win once without discarding another algorithm.
+        for _ in range(4):
             try:
                 row = self._row()
                 if row is None:
@@ -94,7 +96,7 @@ class VideoHashCache:
                 hashes = dict(previous['hashes']) if valid else {}
                 hashes[algorithm] = digest
                 new = {'file_id': self.identity, 'file_size': self.size, 'hashes': hashes}
-                condition = (self.table.video_hashes.is_(None) if previous is None else
+                condition = (self.table.video_hashes.is_(None) if raw is None else
                              cast(self.table.video_hashes, Text) == raw)
                 with session_factory() as session:
                     result = session.execute(update(self.table).where(
