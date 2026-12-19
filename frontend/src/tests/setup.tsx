@@ -62,6 +62,15 @@ if (typeof window !== "undefined") {
   window.IntersectionObserver =
     IntersectionObserver as unknown as typeof window.IntersectionObserver;
 
+  // Happy DOM has no layout; Mantine needs visible reference bounds to position dropdowns.
+  Object.defineProperties(document.documentElement, {
+    clientWidth: { get: () => window.innerWidth },
+    clientHeight: { get: () => window.innerHeight },
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 160, 32),
+  );
+
   window.scrollTo = () => undefined;
 
   const localStorageMock = (() => {
