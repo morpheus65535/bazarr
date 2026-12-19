@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import socket
+from collections import Counter
 from ipaddress import ip_address, ip_network
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -186,7 +187,7 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
         f'The input contains exactly {cue_count} {cue_label}, each with a numeric ID. Return only a JSON array '
         'of objects with exactly these fields: "id" (the unchanged input ID) and "text" (the translation). '
         'Return every input ID exactly once; do not combine, split, omit, duplicate, or reorder cues. '
-        'Preserve meaning, names, and line breaks within each cue. Return no commentary.'
+        'Preserve meaning, names, line breaks and ASS formatting tags within each cue. Return no commentary.'
     )
     if retry_instruction:
         system_prompt += f' {retry_instruction}'
@@ -256,6 +257,60 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
     actual_ids = set(translations_by_id)
     if actual_ids != expected_ids or duplicate_ids:
         raise CueIdentityMismatchError(expected_ids, actual_ids, duplicate_ids)
+    for index, source in enumerate(cues, start=1):
+        text = translations_by_id[index]
+        tags = r'\{\\[^{}]*\}'
+        def split_codes(block):
+            start, depth = None, 0
+            for position, char in enumerate(block):
+                if char == '\\' and depth == 0:
+                    if start is not None:
+                        yield block[start:position]
+                    start = position
+                elif char == '(':
+                    depth += 1
+                elif char == ')':
+                    depth = max(0, depth - 1)
+            if start is not None:
+                yield block[start:]
+
+        source_tags = [code for block in re.findall(tags, source) for code in split_codes(block[1:-1])]
+        translated_tags = [code for block in re.findall(tags, text) for code in split_codes(block[1:-1])]
+        # Repeated per-line tags are valid, but the last toggle must match the source.
+        def toggles(codes):
+            return {code[1]: code[2] for code in codes if re.fullmatch(r'\\[ibus][01]', code)}
+
+        def styled_text(cue):
+            active, present = set(), set()
+            for part in re.findall(tags + r'|\\[\s\S]?|[^\\{]+|[\s\S]', cue):
+                if re.fullmatch(tags, part):
+                    for code in split_codes(part[1:-1]):
+                        if code.startswith('\\r'):
+                            active.clear()
+                        elif re.fullmatch(r'\\[ibus][01]', code):
+                            if code[2] == '1':
+                                active.add(code[1])
+                            else:
+                                active.discard(code[1])
+                elif part not in ('\\N', '\\n', '\\h') and any(ch.isprintable() and not ch.isspace() for ch in part):
+                    present.update(active)
+            return present
+
+        if (set(source_tags) != set(translated_tags) or toggles(source_tags) != toggles(translated_tags)
+                or not styled_text(source) <= styled_text(text)):
+            raise InvalidTranslationResponseError(f'Cue {index} changed ASS formatting tags')
+        source_text = re.sub(tags, '', source)
+        translated_text = re.sub(tags, '', text)
+        # Consume escaped slashes as a pair, for line breaks and stray backslashes alike.
+        source_pairs = re.findall(r'\\[\s\S]?', source_text)
+        translated_pairs = re.findall(r'\\[\s\S]?', translated_text)
+        if (any(part in ('\\N', '\\n') for part in source_pairs)
+                and not any(part in ('\\N', '\\n') for part in translated_pairs) and '\n' not in translated_text):
+            raise InvalidTranslationResponseError(f'Cue {index} changed subtitle line breaks')
+        source_slashes = Counter(part for part in source_pairs if part not in ('\\N', '\\n', '\\h'))
+        translated_slashes = Counter(part for part in translated_pairs if part not in ('\\N', '\\n', '\\h'))
+        if translated_slashes - source_slashes:
+            raise InvalidTranslationResponseError(f'Cue {index} contains a stray backslash')
     return [translations_by_id[index] for index in range(1, cue_count + 1)]
 
 
