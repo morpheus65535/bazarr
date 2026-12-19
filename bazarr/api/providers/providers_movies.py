@@ -90,7 +90,7 @@ class ProviderMovies(Resource):
 
         providers_list = get_providers()
 
-        data = manual_search(moviePath, profileId, providers_list, sceneName, title, 'movie')
+        data = manual_search(moviePath, profileId, providers_list, sceneName, title, 'movie', media_id=radarrId)
         if isinstance(data, str):
             return data, 500
         return cast(JsonObject, marshal(data, self.get_response_model, envelope='data'))

@@ -880,7 +880,8 @@ if is_windows_special_path:
     SZAsyncProviderPool = SZProviderPool
 
 
-def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, skip_hashing=False, hash_from=None):
+def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, skip_hashing=False, hash_from=None,
+               hash_cache=None):
     """Scan a video from a `path`.
 
     patch:
@@ -927,32 +928,40 @@ def scan_video(path, dont_use_actual_file=False, hints=None, providers=None, ski
     # size and hashes
     if not skip_hashing:
         hash_path = hash_from or path
-        video.size = os.path.getsize(hash_path)
+        hash_stat = os.stat(hash_path)
+        video.size = hash_stat.st_size
+        def get_video_hash(hash_path, hash_stat, algorithm, calculate_hash):
+            if hash_cache is None or hash_from:
+                return calculate_hash(hash_path)
+            return hash_cache(hash_path, hash_stat, algorithm, calculate_hash)
         if video.size > 10485760:
             logger.debug('Size is %d', video.size)
             osub_hash = None
 
             if "bsplayer" in providers:
-                video.hashes['bsplayer'] = osub_hash = hash_opensubtitles(hash_path)
+                osub_hash = get_video_hash(hash_path, hash_stat, 'opensubtitles', hash_opensubtitles)
+                video.hashes['bsplayer'] = osub_hash
 
             if "opensubtitlescom" in providers:
-                video.hashes['opensubtitlescom'] = osub_hash = osub_hash or hash_opensubtitles(hash_path)
+                osub_hash = osub_hash or get_video_hash(hash_path, hash_stat, 'opensubtitles', hash_opensubtitles)
+                video.hashes['opensubtitlescom'] = osub_hash
 
             if "shooter" in providers:
-                video.hashes['shooter'] = hash_shooter(hash_path)
+                video.hashes['shooter'] = get_video_hash(hash_path, hash_stat, 'shooter', hash_shooter)
 
             if "thesubdb" in providers:
-                video.hashes['thesubdb'] = hash_thesubdb(hash_path)
+                video.hashes['thesubdb'] = get_video_hash(hash_path, hash_stat, 'thesubdb', hash_thesubdb)
 
             if "napiprojekt" in providers:
                 try:
-                    video.hashes['napiprojekt'] = hash_napiprojekt(hash_path)
+                    video.hashes['napiprojekt'] = get_video_hash(hash_path, hash_stat, 'napiprojekt', hash_napiprojekt)
                 except MemoryError:
                     logger.warning(u"Couldn't compute napiprojekt hash for %s", hash_path)
 
             if "napisy24" in providers:
                 # Napisy24 uses the same hash as opensubtitles
-                video.hashes['napisy24'] = osub_hash or hash_opensubtitles(hash_path)
+                video.hashes['napisy24'] = osub_hash or get_video_hash(
+                    hash_path, hash_stat, 'opensubtitles', hash_opensubtitles)
 
             logger.debug('Computed hashes %r', video.hashes)
         else:

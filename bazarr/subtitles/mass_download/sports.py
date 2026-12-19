@@ -199,7 +199,7 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
                                              event.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed):
+                                             fallback_allowed=fallback_allowed, media_id=event.id):
                 if result:
                     store_subtitles_sports(event.id)
                     history_log_sports(1, event.sportarrLeagueId, event.id, result)
@@ -268,7 +268,7 @@ def sports_event_download_specific_subtitles(sportarr_league_id, sports_event_id
         result = list(generate_subtitles(eventPath, [(language, hi, forced)], audio_language, sceneName,
                                          title, 'sports',
                                          profile_id=get_profile_id(sports_event_id=sports_event_id),
-                                         job_id=job_id))
+                                         job_id=job_id, media_id=sports_event_id))
         if isinstance(result, list) and len(result):
             result = result[0]
             store_subtitles_sports(sports_event_id)

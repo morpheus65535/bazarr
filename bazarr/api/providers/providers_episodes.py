@@ -91,7 +91,7 @@ class ProviderEpisodes(Resource):
 
         providers_list = get_providers()
 
-        data = manual_search(episodePath, profileId, providers_list, sceneName, title, 'series')
+        data = manual_search(episodePath, profileId, providers_list, sceneName, title, 'series', media_id=sonarrEpisodeId)
         if isinstance(data, str):
             return data, 500
         return cast(JsonObject, marshal(data, self.get_response_model, envelope='data'))

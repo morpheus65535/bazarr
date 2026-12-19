@@ -131,7 +131,7 @@ def _wanted_event(event, providers_list, due_languages=None, job_id=None, adapti
                                      check_if_still_required=True,
                                      job_id=job_id,
                                      fallback_allowed=fallback_allowed,
-                                     attempted_languages=attempted_languages):
+                                     attempted_languages=attempted_languages, media_id=event.id):
         if result:
             found_any = True
             store_subtitles_sports(event.id)

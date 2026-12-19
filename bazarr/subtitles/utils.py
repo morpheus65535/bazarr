@@ -14,11 +14,12 @@ from subliminal_patch.score import MAX_SCORES, DEFAULT_SCORES
 from app.config import settings
 from languages.custom_lang import CustomLanguage
 from app.database import get_profiles_list
+from .video_hash_cache import video_hash_cache
 
 from .refiners import registered as registered_refiners
 
 
-def get_video(path, title, sceneName, providers=None, media_type="movie"):
+def get_video(path, title, sceneName, providers=None, media_type="movie", media_id=None):
     """
     Construct `Video` instance
     :param path: path to video
@@ -33,7 +34,9 @@ def get_video(path, title, sceneName, providers=None, media_type="movie"):
     try:
         logging.debug(f'BAZARR guessing video object using video file path: {path}')
         skip_hashing = settings.general.skip_hashing
-        video = parse_video(path, hints=hints, skip_hashing=skip_hashing, dry_run=False, providers=providers)
+        hash_cache = video_hash_cache(path, media_type, media_id) if providers and not skip_hashing else None
+        video = parse_video(path, hints=hints, skip_hashing=skip_hashing, dry_run=False, providers=providers,
+                            hash_cache=hash_cache)
         if isinstance(sceneName, str):
             normalized_scene_name = sceneName.strip()
         else:

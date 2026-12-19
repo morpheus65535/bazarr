@@ -298,7 +298,9 @@ def _plan_event(event, rows_by_key, keys_by_event, events_monitored, sync_monito
             seen.append(owners[index])
             renumbers.append((rows_by_key[owners[index]]['id'], parsed_event))
         elif key in rows_by_key and key not in owners.values():
-            if not set(parsed_event.items()).issubset(set(rows_by_key[key].items())):
+            existing_event = rows_by_key[key]
+            if any(field not in existing_event or existing_event[field] != value
+                   for field, value in parsed_event.items()):
                 to_update.append(parsed_event)
         else:
             to_add.append(parsed_event)

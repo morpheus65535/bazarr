@@ -155,6 +155,7 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
                                          episode['seriesTitle'],
                                          'series',
                                          episode['profileId'],
+                                         media_id=episode['sonarrEpisodeId'],
                                          forced_minimum_score=minimum_score,
                                          is_upgrade=True,
                                          previous_subtitles_to_delete=path_mappings.path_replace(
@@ -269,6 +270,7 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
                                          movie['title'],
                                          'movie',
                                          movie['profileId'],
+                                         media_id=movie['radarrId'],
                                          forced_minimum_score=minimum_score,
                                          is_upgrade=True,
                                          previous_subtitles_to_delete=path_mappings.path_replace_movie(
@@ -383,6 +385,7 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
                                          event['leagueTitle'],
                                          'sports',
                                          event['profileId'],
+                                         media_id=event['sportsEventId'],
                                          forced_minimum_score=minimum_score,
                                          is_upgrade=True,
                                          previous_subtitles_to_delete=path_mappings.path_replace_sports(

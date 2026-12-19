@@ -145,7 +145,7 @@ def _translation_media_type(media_type):
 def generate_subtitles(path, languages, audio_language, sceneName, title, media_type, profile_id,
                        forced_minimum_score=None, is_upgrade=False, check_if_still_required=False,
                        previous_subtitles_to_delete=None, job_id=None, fallback_allowed=False,
-                       attempted_languages=None):
+                       attempted_languages=None, media_id=None):
     if not languages:
         return None
 
@@ -175,7 +175,8 @@ def generate_subtitles(path, languages, audio_language, sceneName, title, media_
     _set_forced_providers(pool=pool, also_forced=also_forced, forced_required=forced_required)
 
     try:
-        video = get_video(force_unicode(path), title, sceneName, providers=providers, media_type=media_type)
+        video = get_video(force_unicode(path), title, sceneName, providers=providers, media_type=media_type,
+                          media_id=media_id)
     except ValueError as e:
         logging.exception(f'BAZARR Unable to get video object for {path}: {e}')
         return None
