@@ -64,6 +64,7 @@ def store_subtitles_sports(sports_event_id, use_cache=True):
                 subtitle_languages = embedded_subs_reader(mapped_path,
                                                           file_size=item.file_size,
                                                           sports_event_id=sports_event_id,
+                                                          sports_file=(item.file_id, item.path),
                                                           use_cache=use_cache)
                 for track_id, subtitle_language, subtitle_forced, subtitle_hi, subtitle_codec in subtitle_languages:
                     try:

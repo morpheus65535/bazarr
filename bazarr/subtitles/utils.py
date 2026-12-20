@@ -55,7 +55,11 @@ def get_video(path, title, sceneName, providers=None, media_type="movie", media_
 
         for key, refiner in registered_refiners.items():
             logging.debug("Running refiner: %s", key)
-            refiner(path, video)
+            if key == "ffprobe":
+                refiner(path, video, require_streams=bool(providers and "embeddedsubtitles" in providers),
+                        media_type=media_type, media_id=media_id)
+            else:
+                refiner(path, video)
 
         logging.debug('BAZARR is using these video object properties: %s', json.dumps(vars(video),
                                                                                       cls=GuessitEncoder, indent=4,

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+import copy
 import functools
 import hashlib
 import json
@@ -18,7 +19,7 @@ from fese import FFprobeSubtitleStream
 from fese import FFprobeVideoContainer
 from fese import tags
 from fese.exceptions import ExtractionError
-from fese.exceptions import InvalidSource
+from fese.exceptions import InvalidSource, LanguageNotFound, UnsupportedCodec
 from subliminal_patch.core import Episode
 from subliminal_patch.core import Movie
 from subliminal_patch.providers import Provider
@@ -171,8 +172,8 @@ class EmbeddedSubtitlesProvider(Provider):
         # Remove leftovers
         shutil.rmtree(self._cache_dir, ignore_errors=True)
 
-    def query(self, path: str, languages, media_type):
-        video = _get_memoized_video_container(path)
+    def query(self, path: str, languages, media_type, indexed=None):
+        video = _from_index(path, indexed) or _get_memoized_video_container(path)
 
         try:
             streams = list(_filter_subtitles(video.get_subtitles()))
@@ -240,6 +241,7 @@ class EmbeddedSubtitlesProvider(Provider):
             video.original_path,
             languages,
             "series" if isinstance(video, Episode) else "movie",
+            getattr(video, "indexed_subtitles", None),
         )
 
     @blacklist_on(ExtractionError)
@@ -302,6 +304,8 @@ class _MemoizedFFprobeVideoContainer(FFprobeVideoContainer):
     reads (and spins up the disk holding) the whole video's stream index. The
     result is reused until the file's size or modification time changes, so a
     replaced file is probed again. Failed probes are never remembered.
+    Each call gets its own copies, because a search refines languages and
+    dispositions in place.
     """
 
     def __init__(self, path: str):
@@ -319,13 +323,40 @@ class _MemoizedFFprobeVideoContainer(FFprobeVideoContainer):
     def get_subtitles(self, *args, **kwargs):
         signature = self._signature()
         if signature is not None and self._memo and self._memo[0] == signature:
-            return list(self._memo[1])
+            return copy.deepcopy(self._memo[1])
 
         subtitles = super().get_subtitles(*args, **kwargs)
         if signature is not None:
-            self._memo = (signature, list(subtitles))
+            self._memo = (signature, subtitles)
+            return copy.deepcopy(subtitles)
 
         return subtitles
+
+
+def _from_index(path, indexed):
+    """Seed a container with the subtitle tracks Bazarr stored while indexing.
+
+    get_subtitles() still compares the stored signature with the file, so a
+    changed file is probed again.
+    """
+    if indexed is None:
+        return None
+    try:
+        size, mtime, tracks = indexed
+        if not isinstance(tracks, list):
+            return None
+        subtitles = []
+        for track in tracks:
+            try:
+                subtitles.append(FFprobeSubtitleStream(track))
+            except (LanguageNotFound, UnsupportedCodec):
+                continue  # Same exclusions as FFprobeVideoContainer.get_subtitles.
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        logger.debug("Invalid indexed streams, falling back to ffprobe", exc_info=True)
+        return None
+    video = _MemoizedFFprobeVideoContainer(path)
+    video._memo = ((size, mtime), subtitles)
+    return video
 
 
 @functools.lru_cache(maxsize=8096)

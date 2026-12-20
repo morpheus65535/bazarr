@@ -1096,3 +1096,24 @@ def test_memoized_container_does_not_remember_inexistent_files(mocker, tmp_path)
     container.get_subtitles()
 
     assert run.call_count == 2
+
+
+def test_memoized_streams_are_not_changed_by_a_previous_search(mocker, tmp_path):
+    video = tmp_path / "video.mkv"
+    video.write_bytes(b"x" * 100)
+    streams = [{"index": 2, "codec_type": "subtitle", "codec_name": "subrip",
+                "tags": {"language": "eng", "title": "English SDH"}}]
+    run = mocker.patch(
+        "fese.container.subprocess.run",
+        return_value=mocker.Mock(stdout=json.dumps({"streams": streams}).encode()),
+    )
+    provider = EmbeddedSubtitlesProvider(hi_fallback=True)
+    languages = {Language.fromalpha2("en")}
+
+    first = provider.query(str(video), languages, "movie")
+    second = provider.query(str(video), languages, "movie")
+
+    assert run.call_count == 1
+    assert [(s.id, s.language, s.hearing_impaired) for s in first] == \
+        [(s.id, s.language, s.hearing_impaired) for s in second]
+    assert len(second) == 1

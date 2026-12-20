@@ -325,7 +325,8 @@ def test_ffprobe_refiner_reads_the_sports_cache(monkeypatch, sports_event_row):
 
     ffprobe.refine_from_ffprobe(video.name, video)
 
-    assert calls == [{"file": video.name, "file_size": 1234, "sports_event_id": 11}]
+    assert calls == [{"file": video.name, "file_size": 1234, "sports_event_id": 11,
+                      "sports_file": (None, video.name)}]
     assert video.resolution == "720p"
 
 
