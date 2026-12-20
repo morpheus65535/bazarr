@@ -471,13 +471,13 @@ def serve_strict_endpoint():
     requests_seen = []
     servers = []
 
-    def serve():
+    def serve(rejection_status=400):
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 requests_seen.append(payload)
                 if 'chat_template_kwargs' in payload:
-                    status = 400
+                    status = rejection_status
                     body = {'error': {'message': "property 'chat_template_kwargs' is unsupported",
                                       'type': 'invalid_request_error'}}
                 else:
@@ -505,9 +505,10 @@ def serve_strict_endpoint():
         server.server_close()
 
 
-def test_strict_endpoint_is_retried_without_chat_template_kwargs(serve_strict_endpoint):
+@pytest.mark.parametrize('rejection_status', [400, 422])
+def test_strict_endpoint_is_retried_without_chat_template_kwargs(serve_strict_endpoint, rejection_status):
     serve, requests_seen = serve_strict_endpoint
-    base_url = serve()
+    base_url = serve(rejection_status)
 
     assert openai_compatible_translator.test_openai_compatible_connection(
         base_url=base_url, model='strict-model', api_key='', timeout=5) == 'Bonjour'
