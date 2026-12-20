@@ -394,3 +394,26 @@ def test_cache_retries_after_three_concurrent_write_conflicts(media, monkeypatch
     assert target(str(video), video.stat(), 'opensubtitles', lambda _: 'opensubtitles-digest') == 'opensubtitles-digest'
     for algorithm in ('opensubtitles', 'shooter', 'thesubdb', 'napiprojekt'):
         assert contender(str(video), video.stat(), algorithm, forbid_media_open) == algorithm + '-digest'
+
+
+@pytest.mark.parametrize('manager_size', [SIZE + 1, 0, None])
+def test_manager_size_that_differs_from_disk_still_caches(media, monkeypatch, manager_size):
+    video, _, session = media
+    session.execute(text('UPDATE table_movies SET file_size = :size'), {'size': manager_size})
+    assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == OPENSUBTITLES_HASH
+    with monkeypatch.context() as m:
+        m.setattr(utils, 'open', forbid_media_open, raising=False)
+        assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == OPENSUBTITLES_HASH
+
+    # Same row and manager size, but the file on disk grew.
+    with video.open('r+b') as f:
+        f.truncate(SIZE + 4096)
+    assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == '0000000000b01000'
+
+
+def test_entries_without_disk_size_are_still_used(media, monkeypatch):
+    video, _, session = media
+    session.execute(text('UPDATE table_movies SET video_hashes = :cache'), {
+        'cache': '{"file_id":101,"file_size":11534336,"hashes":{"opensubtitles":"cached"}}'})
+    monkeypatch.setattr(utils, 'open', forbid_media_open, raising=False)
+    assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == 'cached'

@@ -37,7 +37,7 @@ def video_hash_cache(path, media_type, media_id):
     if row is None:
         return None
     row_id, identity, size, stored_path = row
-    if identity is None or size is None or map_path(stored_path) != path:
+    if identity is None or map_path(stored_path) != path:
         return None
     criteria = (pk == row_id, file_id == identity, table.file_size == size, table.path == stored_path)
     return VideoHashCache(table, criteria, identity, size)
@@ -55,19 +55,22 @@ class VideoHashCache:
             select(cast(self.table.video_hashes, Text)).where(*self.criteria)
         ).first()
 
-    def _hashes(self, raw):
+    def _hashes(self, raw, disk_size):
+        # The manager's file_size can differ from the file on disk. The digests
+        # belong to the file that was read, so they also follow its size.
+        # Older entries were only written when both sizes matched.
         data = json.loads(raw) if raw is not None else None
         if (isinstance(data, dict) and data.get('file_id') == self.identity
-                and data.get('file_size') == self.size and isinstance(data.get('hashes'), dict)):
+                and data.get('file_size') == self.size
+                and data.get('disk_size', data.get('file_size')) == disk_size
+                and isinstance(data.get('hashes'), dict)):
             return data['hashes']
         return {}
 
     def __call__(self, path, stat, algorithm, calculate):
-        if stat.st_size != self.size:
-            return calculate(path)
         try:
             row = self._row()
-            cached = self._hashes(row[0]).get(algorithm) if row is not None else None
+            cached = self._hashes(row[0], stat.st_size).get(algorithm) if row is not None else None
         except (SQLAlchemyError, ValueError, TypeError):
             logger.warning('Unable to read video hash cache', exc_info=True)
             return calculate(path)
@@ -96,9 +99,10 @@ class VideoHashCache:
                 if row is None:
                     break
                 raw = row[0]
-                hashes = self._hashes(raw)
+                hashes = self._hashes(raw, stat.st_size)
                 hashes[algorithm] = digest
-                new = {'file_id': self.identity, 'file_size': self.size, 'hashes': hashes}
+                new = {'file_id': self.identity, 'file_size': self.size, 'disk_size': stat.st_size,
+                       'hashes': hashes}
                 condition = (self.table.video_hashes.is_(None) if raw is None else
                              cast(self.table.video_hashes, Text) == raw)
                 result = database.execute(
