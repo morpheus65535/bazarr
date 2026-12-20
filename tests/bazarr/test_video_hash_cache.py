@@ -417,3 +417,17 @@ def test_entries_without_disk_size_are_still_used(media, monkeypatch):
         'cache': '{"file_id":101,"file_size":11534336,"hashes":{"opensubtitles":"cached"}}'})
     monkeypatch.setattr(utils, 'open', forbid_media_open, raising=False)
     assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == 'cached'
+
+
+def test_manager_size_change_recalculates_once(media, monkeypatch):
+    video, _, session = media
+    assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == OPENSUBTITLES_HASH
+
+    # The cache follows the manager's identity, so a new manager size means a new
+    # entry even though the file on disk is unchanged.
+    session.execute(text('UPDATE table_movies SET file_size = :size'), {'size': SIZE + 1})
+    calculate = Mock(wraps=core.hash_opensubtitles)
+    monkeypatch.setattr(core, 'hash_opensubtitles', calculate)
+    for _ in range(2):
+        assert scan(video, 'movie', ['opensubtitlescom']).hashes['opensubtitlescom'] == OPENSUBTITLES_HASH
+    calculate.assert_called_once()
