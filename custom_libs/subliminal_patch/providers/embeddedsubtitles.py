@@ -18,7 +18,7 @@ from fese import FFprobeSubtitleStream
 from fese import FFprobeVideoContainer
 from fese import tags
 from fese.exceptions import ExtractionError
-from fese.exceptions import InvalidSource
+from fese.exceptions import InvalidSource, LanguageNotFound, UnsupportedCodec
 from subliminal_patch.core import Episode
 from subliminal_patch.core import Movie
 from subliminal_patch.providers import Provider
@@ -171,8 +171,8 @@ class EmbeddedSubtitlesProvider(Provider):
         # Remove leftovers
         shutil.rmtree(self._cache_dir, ignore_errors=True)
 
-    def query(self, path: str, languages, media_type):
-        video = _get_memoized_video_container(path)
+    def query(self, path: str, languages, media_type, indexed=None):
+        video = _from_index(path, indexed) or _get_memoized_video_container(path)
 
         try:
             streams = list(_filter_subtitles(video.get_subtitles()))
@@ -240,6 +240,7 @@ class EmbeddedSubtitlesProvider(Provider):
             video.original_path,
             languages,
             "series" if isinstance(video, Episode) else "movie",
+            getattr(video, "indexed_subtitles", None),
         )
 
     @blacklist_on(ExtractionError)
@@ -326,6 +327,28 @@ class _MemoizedFFprobeVideoContainer(FFprobeVideoContainer):
             self._memo = (signature, list(subtitles))
 
         return subtitles
+
+
+def _from_index(path, indexed):
+    """Keep stream objects local to the search. Language refinements mutate them."""
+    if indexed is None:
+        return None
+    try:
+        size, mtime, tracks = indexed
+        video = _MemoizedFFprobeVideoContainer(path)
+        if not isinstance(tracks, list) or video._signature() != (size, mtime):
+            return None
+        subtitles = []
+        for track in tracks:
+            try:
+                subtitles.append(FFprobeSubtitleStream(track))
+            except (LanguageNotFound, UnsupportedCodec):
+                continue  # Same exclusions as FFprobeVideoContainer.get_subtitles.
+        video._memo = ((size, mtime), subtitles)
+        return video
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        logger.debug("Invalid indexed streams, falling back to ffprobe", exc_info=True)
+        return None
 
 
 @functools.lru_cache(maxsize=8096)

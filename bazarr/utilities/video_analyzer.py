@@ -1,8 +1,11 @@
 # coding=utf-8
+import json
 import logging
 import os
 import pickle
 from typing import Literal, TypedDict, cast
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
 from app.database import TableEpisodes, TableMovies, TableSportsEvents, database, update, select, get_subtitles
@@ -22,6 +25,9 @@ class MediaTrack(DetectedLanguage, total=False):
 
 
 class KnowitMetadata(TypedDict, total=False):
+    subtitle_streams: list[dict]
+    stream_mtime_ns: int
+    sportarr_file_id: int | None
     audio: list[MediaTrack]
     subtitle: list[MediaTrack]
     video: list[dict[str, object]]
@@ -112,7 +118,7 @@ def _handle_alpha3(detected_language: DetectedLanguage) -> str | None:
 
 def embedded_subs_reader(file: str, file_size: int, episode_file_id: int | None = None,
                          movie_file_id: int | None = None, sports_event_id=None,
-                         use_cache: bool = True) -> list[EmbeddedSubtitle]:
+                         use_cache: bool = True, sports_file: tuple[int | None, str] | None = None) -> list[EmbeddedSubtitle]:
     """
     Read embedded subtitle tracks from a video file's metadata.
 
@@ -138,7 +144,8 @@ def embedded_subs_reader(file: str, file_size: int, episode_file_id: int | None 
         empty list is returned when no metadata or no subtitle tracks
         are available.
     """
-    data = parse_video_metadata(file, file_size, episode_file_id, movie_file_id, sports_event_id, use_cache=use_cache)
+    data = parse_video_metadata(file, file_size, episode_file_id, movie_file_id, sports_event_id,
+                                use_cache=use_cache, sports_file=sports_file)
     und_default_language = alpha3_from_alpha2(settings.general.default_und_embedded_subtitles_lang)
 
     subtitles_list: list[EmbeddedSubtitle] = []
@@ -392,9 +399,63 @@ def subtitles_sync_references(subtitles_path: str, sonarr_episode_id: int | None
     return references_dict
 
 
+def _subtitle_streams(context):
+    """KnowIt's ffmpeg provider exposes the original JSON through the caller's context."""
+    raw = context.get('debug_data')
+    if not callable(raw):
+        return None
+    try:
+        payload = raw()
+        if not isinstance(payload, str):
+            return None
+        streams = json.loads(payload)['streams']
+        if not isinstance(streams, list):
+            return None
+        subtitles = [track for track in streams if track.get('codec_type') == 'subtitle']
+        # KnowIt invokes ffprobe with -sexagesimal. fese expects seconds.
+        for track in subtitles:
+            for field in ('start_time', 'duration'):
+                value = track.get(field)
+                if isinstance(value, str) and ':' in value:
+                    hours, minutes, seconds = value.lstrip('-').split(':')
+                    total = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+                    track[field] = -total if value.startswith('-') else total
+        return subtitles
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        logging.debug('Cannot reuse ffprobe streams from KnowIt', exc_info=True)
+        return None
+
+
+def _cached_metadata(blob, file_id, size, parser, sportarr_file_id, stream_path):
+    try:
+        cached = pickle.loads(blob)
+    except Exception:
+        logging.debug("Unreadable ffprobe cache", exc_info=True)
+        return None
+    if (not isinstance(cached, dict) or cached.get('file_size') != size or
+            cached.get('file_id') != file_id or not cached.get(parser)):
+        return None
+    if parser == 'ffprobe':
+        probe = cached['ffprobe']
+        if not isinstance(probe, dict):
+            return None
+        if 'sportarr_file_id' in probe and probe['sportarr_file_id'] != sportarr_file_id:
+            return None
+        if stream_path:
+            # The timestamp also records an attempted scan when raw streams
+            # were unavailable. Do not keep refreshing those entries.
+            try:
+                if probe.get('stream_mtime_ns') != os.stat(stream_path).st_mtime_ns:
+                    return None
+            except OSError:
+                return None
+    return cast(VideoMetadata, cached)
+
+
 def parse_video_metadata(file: str, file_size: int, episode_file_id: int | None = None,
                          movie_file_id: int | None = None, sports_event_id=None,
-                         use_cache: bool = True) -> VideoMetadata | None:
+                         use_cache: bool = True, require_streams: bool = False,
+                         sports_file: tuple[int | None, str] | None = None) -> VideoMetadata | None:
     """
     Parse the metadata of a video file using the configured embedded
     subtitles parser (ffprobe or mediainfo).
@@ -425,6 +486,8 @@ def parse_video_metadata(file: str, file_size: int, episode_file_id: int | None 
         database, if the video belongs to a sports event.
     :param use_cache: Whether to try to reuse the cached metadata stored
         in the database before analyzing the file.
+    :param require_streams: Refresh older ffprobe entries only for an embedded provider search.
+    :param sports_file: Sportarr file ID and stored path from the original event lookup.
     :return: The parsed video metadata, or ``None`` if the file cannot be
         found, cannot be analyzed, or no parser binary is available.
     """
@@ -440,49 +503,33 @@ def parse_video_metadata(file: str, file_size: int, episode_file_id: int | None 
     }
 
     embedded_subs_parser = settings.general.embedded_subtitles_parser
+    local_probe = (embedded_subs_parser == 'ffprobe' and not file.lower().endswith('.strm')
+                   and not file.lower().startswith(('http://', 'https://')))
+    sportarr_file_id = None
+    if episode_file_id:
+        table, condition = TableEpisodes, TableEpisodes.episode_file_id == episode_file_id
+    elif movie_file_id:
+        table, condition = TableMovies, TableMovies.movie_file_id == movie_file_id
+    elif sports_event_id and sports_file is not None:
+        # Never pair a path from the original lookup with a newer file ID.
+        sportarr_file_id, stored_path = sports_file
+        table = TableSportsEvents
+        condition = ((table.id == sports_event_id) & (table.file_id == sportarr_file_id)
+                     & (table.path == stored_path) & (table.file_size == file_size))
+    else:
+        table = condition = None
 
-    if use_cache:
-        # Get the actual cache value form database
-        if episode_file_id:
-            cache_key = database.execute(
-                select(TableEpisodes.ffprobe_cache)
-                .where(TableEpisodes.episode_file_id == episode_file_id)) \
-                .first()
-        elif movie_file_id:
-            cache_key = database.execute(
-                select(TableMovies.ffprobe_cache)
-                .where(TableMovies.movie_file_id == movie_file_id)) \
-                .first()
-        elif sports_event_id:
-            cache_key = database.execute(
-                select(TableSportsEvents.ffprobe_cache)
-                .where(TableSportsEvents.id == sports_event_id)) \
-                .first()
-        else:
-            cache_key = None
-
-        # check if we have a value for that cache key
+    if table is not None and condition is not None and use_cache:
         try:
-            # Unpickle ffprobe cache
-            if cache_key is None:
-                raise ValueError("No video metadata cache found")
-            cached_value: VideoMetadata = pickle.loads(cache_key.ffprobe_cache)
-        except Exception:
-            # No cached value available, we'll parse the file
-            pass
-        else:
-            # Check if file size and file id matches and if so, we return the cached value if available for the
-            # desired parser
-            if cached_value is not None and cached_value['file_size'] == file_size and cached_value['file_id'] in [episode_file_id, movie_file_id,
-                                                                                      sports_event_id]:
-                if embedded_subs_parser in cached_value and cached_value[embedded_subs_parser]:
-                    return cached_value
-                else:
-                    # no valid cache
-                    pass
-            else:
-                # cache must be renewed
-                pass
+            row = database.execute(select(table.ffprobe_cache).where(condition)).first()
+        except SQLAlchemyError:
+            logging.warning("Cannot read ffprobe cache", exc_info=True)
+            row = table = None
+        if row and row.ffprobe_cache:
+            cached = _cached_metadata(row.ffprobe_cache, data['file_id'], file_size, embedded_subs_parser,
+                                      sportarr_file_id, file if require_streams and local_probe else None)
+            if cached is not None:
+                return cached
 
     # if not, we retrieve the metadata from the file
     from utilities.binaries import get_binary
@@ -512,8 +559,25 @@ def parse_video_metadata(file: str, file_size: int, episode_file_id: int | None 
     # if we have ffprobe available
     if ffprobe_path:
         try:
-            data["ffprobe"] = cast(KnowitMetadata, know(video_path=video_path,
-                                                     context={"provider": "ffmpeg", "ffmpeg": ffprobe_path}))
+            context: dict = {"provider": "ffmpeg", "ffmpeg": ffprobe_path}
+            before = os.stat(file) if local_probe else None
+            data["ffprobe"] = cast(KnowitMetadata, know(video_path=video_path, context=context))
+            if before and data["ffprobe"]:
+                after = os.stat(file)
+                if (before.st_size != after.st_size or before.st_dev != after.st_dev or
+                        before.st_mtime_ns != after.st_mtime_ns or before.st_ino != after.st_ino):
+                    return data
+                # A stable file with an unknown manager size still has useful
+                # metadata. Only reuse its tracks when the size is confirmed.
+                data["ffprobe"]["stream_mtime_ns"] = after.st_mtime_ns
+                if sports_event_id:
+                    data["ffprobe"]["sportarr_file_id"] = sportarr_file_id
+                streams = _subtitle_streams(context) if after.st_size == file_size else None
+                if streams is not None:
+                    data["ffprobe"]["subtitle_streams"] = streams
+        except OSError:
+            logging.debug("Cannot stat video during ffprobe: %s", file, exc_info=True)
+            return None
         except KnowitException as e:
             logging.error(f"BAZARR ffprobe cannot analyze this video file {file}. Could it be corrupted? {e}")
             return None
@@ -531,20 +595,10 @@ def parse_video_metadata(file: str, file_size: int, episode_file_id: int | None 
                       "Settings-->Subtitles.")
         return None
 
-    # we write to db the result and return the newly cached ffprobe dict
-    if episode_file_id:
-        database.execute(
-            update(TableEpisodes)
-            .values(ffprobe_cache=pickle.dumps(data, pickle.HIGHEST_PROTOCOL))
-            .where(TableEpisodes.episode_file_id == episode_file_id))
-    elif movie_file_id:
-        database.execute(
-            update(TableMovies)
-            .values(ffprobe_cache=pickle.dumps(data, pickle.HIGHEST_PROTOCOL))
-            .where(TableMovies.movie_file_id == movie_file_id))
-    elif sports_event_id:
-        database.execute(
-            update(TableSportsEvents)
-            .values(ffprobe_cache=pickle.dumps(data, pickle.HIGHEST_PROTOCOL))
-            .where(TableSportsEvents.id == sports_event_id))
+    if table is not None and condition is not None:
+        try:
+            database.execute(update(table).where(condition).values(
+                ffprobe_cache=pickle.dumps(data, pickle.HIGHEST_PROTOCOL)))
+        except SQLAlchemyError:
+            logging.warning("Cannot write ffprobe cache", exc_info=True)
     return data

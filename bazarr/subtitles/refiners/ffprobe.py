@@ -13,8 +13,25 @@ from utilities.video_analyzer import parse_video_metadata
 from languages.get_languages import language_from_alpha3
 
 
-def refine_from_ffprobe(path, video):
-    if isinstance(video, Movie):
+def refine_from_ffprobe(path, video, require_streams=False, media_type=None, media_id=None):
+    if media_id is not None:
+        # Reverse mappings can overlap. Resolve the exact search row and check its mapped path.
+        if media_type == 'movie':
+            table, pk, key = TableMovies, TableMovies.radarrId, TableMovies.movie_file_id
+            map_path = path_mappings.path_replace_movie
+        elif media_type == 'sports':
+            table, pk, key = TableSportsEvents, TableSportsEvents.id, TableSportsEvents.id.label('sports_event_id')
+            map_path = path_mappings.path_replace_sports
+        else:
+            table, pk, key = TableEpisodes, TableEpisodes.sonarrEpisodeId, TableEpisodes.episode_file_id
+            map_path = path_mappings.path_replace
+        query = select(key, table.file_size, table.path)
+        if media_type == 'sports':
+            query = query.add_columns(TableSportsEvents.file_id)
+        file_id = database.execute(query.where(pk == media_id)).first()
+        if not file_id or map_path(file_id.path) != path:
+            return video
+    elif isinstance(video, Movie):
         file_id = database.execute(
             select(TableMovies.movie_file_id, TableMovies.file_size)
             .where(TableMovies.path == path_mappings.path_replace_reverse_movie(path))) \
@@ -27,22 +44,23 @@ def refine_from_ffprobe(path, video):
         if not file_id:
             # A sports event is searched as an episode, but its row is in its own table.
             file_id = database.execute(
-                select(TableSportsEvents.id.label('sports_event_id'), TableSportsEvents.file_size)
+                select(TableSportsEvents.id.label('sports_event_id'), TableSportsEvents.file_size,
+                       TableSportsEvents.file_id, TableSportsEvents.path)
                 .where(TableSportsEvents.path == path_mappings.path_replace_reverse_sports(path))) \
                 .first()
 
     if not file_id:
         return video
 
-    if isinstance(video, Movie):
-        data = parse_video_metadata(file=path, file_size=file_id.file_size,
-                                    movie_file_id=file_id.movie_file_id)
+    if hasattr(file_id, 'movie_file_id'):
+        identity = dict(movie_file_id=file_id.movie_file_id)
     elif hasattr(file_id, 'sports_event_id'):
-        data = parse_video_metadata(file=path, file_size=file_id.file_size,
-                                    sports_event_id=file_id.sports_event_id)
+        identity = dict(sports_event_id=file_id.sports_event_id, sports_file=(file_id.file_id, file_id.path))
     else:
-        data = parse_video_metadata(file=path, file_size=file_id.file_size,
-                                    episode_file_id=file_id.episode_file_id)
+        identity = dict(episode_file_id=file_id.episode_file_id)
+    if require_streams:
+        identity['require_streams'] = True
+    data = parse_video_metadata(file=path, file_size=file_id.file_size, **identity)
 
     if not data or ('ffprobe' not in data and 'mediainfo' not in data):
         logging.debug(f"No cache available for this file: {path}")
@@ -52,6 +70,9 @@ def refine_from_ffprobe(path, video):
         logging.debug('FFprobe found: %s', json.dumps(data['ffprobe'], cls=GuessitEncoder, indent=4,
                                                       ensure_ascii=False))
         parser_data = data['ffprobe']
+        if require_streams and 'subtitle_streams' in parser_data and 'stream_mtime_ns' in parser_data:
+            setattr(video, 'indexed_subtitles', (file_id.file_size, parser_data['stream_mtime_ns'],
+                                                 parser_data['subtitle_streams']))
     elif data['mediainfo']:
         logging.debug('Mediainfo found: %s', json.dumps(data['mediainfo'], cls=GuessitEncoder, indent=4,
                                                         ensure_ascii=False))
