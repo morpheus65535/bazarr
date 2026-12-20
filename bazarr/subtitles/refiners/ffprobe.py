@@ -70,9 +70,8 @@ def refine_from_ffprobe(path, video, require_streams=False, media_type=None, med
         logging.debug('FFprobe found: %s', json.dumps(data['ffprobe'], cls=GuessitEncoder, indent=4,
                                                       ensure_ascii=False))
         parser_data = data['ffprobe']
-        if require_streams and 'subtitle_streams' in parser_data and 'stream_mtime_ns' in parser_data:
-            setattr(video, 'indexed_subtitles', (file_id.file_size, parser_data['stream_mtime_ns'],
-                                                 parser_data['subtitle_streams']))
+        if require_streams and 'subtitle_streams' in parser_data and 'stream_signature' in parser_data:
+            setattr(video, 'indexed_subtitles', (*parser_data['stream_signature'], parser_data['subtitle_streams']))
     elif data['mediainfo']:
         logging.debug('Mediainfo found: %s', json.dumps(data['mediainfo'], cls=GuessitEncoder, indent=4,
                                                         ensure_ascii=False))

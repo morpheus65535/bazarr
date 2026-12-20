@@ -55,8 +55,9 @@ def get_video(path, title, sceneName, providers=None, media_type="movie", media_
 
         for key, refiner in registered_refiners.items():
             logging.debug("Running refiner: %s", key)
-            if key == "ffprobe" and providers and "embeddedsubtitles" in providers:
-                refiner(path, video, require_streams=True, media_type=media_type, media_id=media_id)
+            if key == "ffprobe":
+                refiner(path, video, require_streams=bool(providers and "embeddedsubtitles" in providers),
+                        media_type=media_type, media_id=media_id)
             else:
                 refiner(path, video)
 

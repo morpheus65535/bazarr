@@ -26,7 +26,7 @@ class MediaTrack(DetectedLanguage, total=False):
 
 class KnowitMetadata(TypedDict, total=False):
     subtitle_streams: list[dict]
-    stream_mtime_ns: int
+    stream_signature: tuple[int, int]
     sportarr_file_id: int | None
     audio: list[MediaTrack]
     subtitle: list[MediaTrack]
@@ -413,13 +413,14 @@ def _subtitle_streams(context):
             return None
         subtitles = [track for track in streams if track.get('codec_type') == 'subtitle']
         # KnowIt invokes ffprobe with -sexagesimal. fese expects seconds.
+        # ffprobe signs every field of a negative value: "0:00:-0.023000", "-1:-1:-1.000000".
         for track in subtitles:
             for field in ('start_time', 'duration'):
                 value = track.get(field)
                 if isinstance(value, str) and ':' in value:
-                    hours, minutes, seconds = value.lstrip('-').split(':')
-                    total = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-                    track[field] = -total if value.startswith('-') else total
+                    hours, minutes, seconds = (abs(float(part)) for part in value.split(':'))
+                    total = hours * 3600 + minutes * 60 + seconds
+                    track[field] = -total if '-' in value else total
         return subtitles
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         logging.debug('Cannot reuse ffprobe streams from KnowIt', exc_info=True)
@@ -442,10 +443,11 @@ def _cached_metadata(blob, file_id, size, parser, sportarr_file_id, stream_path)
         if 'sportarr_file_id' in probe and probe['sportarr_file_id'] != sportarr_file_id:
             return None
         if stream_path:
-            # The timestamp also records an attempted scan when raw streams
+            # The signature also records an attempted scan when raw streams
             # were unavailable. Do not keep refreshing those entries.
             try:
-                if probe.get('stream_mtime_ns') != os.stat(stream_path).st_mtime_ns:
+                stat = os.stat(stream_path)
+                if probe.get('stream_signature') != (stat.st_size, stat.st_mtime_ns):
                     return None
             except OSError:
                 return None
@@ -567,12 +569,11 @@ def parse_video_metadata(file: str, file_size: int, episode_file_id: int | None 
                 if (before.st_size != after.st_size or before.st_dev != after.st_dev or
                         before.st_mtime_ns != after.st_mtime_ns or before.st_ino != after.st_ino):
                     return data
-                # A stable file with an unknown manager size still has useful
-                # metadata. Only reuse its tracks when the size is confirmed.
-                data["ffprobe"]["stream_mtime_ns"] = after.st_mtime_ns
+                # The manager's file_size can lag behind the file fese reads.
+                data["ffprobe"]["stream_signature"] = (after.st_size, after.st_mtime_ns)
                 if sports_event_id:
                     data["ffprobe"]["sportarr_file_id"] = sportarr_file_id
-                streams = _subtitle_streams(context) if after.st_size == file_size else None
+                streams = _subtitle_streams(context)
                 if streams is not None:
                     data["ffprobe"]["subtitle_streams"] = streams
         except OSError:

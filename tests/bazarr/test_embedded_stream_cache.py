@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 import os
 import pickle
+import shutil
 import subprocess
 from unittest.mock import Mock
 
@@ -17,9 +18,11 @@ from subzero.language import Language
 from utilities import video_analyzer as analyzer
 
 
+# Times as ffprobe -sexagesimal prints them. A negative value signs every field.
 TRACK = {'codec_type': 'subtitle', 'index': 3, 'codec_name': 'subrip',
          'tags': {'language': 'eng', 'title': 'English'},
-         'start_time': '-0:00:00.125000', 'duration': '1:02:03.500000'}
+         'start_time': '0:00:-0.125000', 'duration': '1:02:03.500000'}
+DATA = os.path.join(os.path.dirname(__file__), '..', 'subliminal_patch', 'data')
 
 
 @pytest.fixture
@@ -216,18 +219,34 @@ def test_touch_refreshes_persistent_streams_once(media, memory_session, monkeypa
     assert probe.call_count == 2
 
 
-def test_reported_size_zero_keeps_normal_metadata(media, memory_session, monkeypatch):
-    path, _, probe = media
+@pytest.mark.parametrize('reported_size', [0, 99])
+def test_stale_manager_size_reuses_tracks_after_restart(media, memory_session, monkeypatch, reported_size):
+    path, raw, probe = media
     memory_session.add(TableMovies(path=str(path), title='Demo', radarrId=1, tmdbId='1',
-                                   movie_file_id=11, file_size=0))
+                                   movie_file_id=11, file_size=reported_size))
+    memory_session.commit()
+    assert search(path, providers=['opensubtitlescom'])
     memory_session.commit()
     run = Mock(return_value=Mock(stdout='{"streams": []}'))
     monkeypatch.setattr(subprocess, 'run', run)
     for _ in range(2):
-        assert search(path, providers=['opensubtitlescom'])
-        assert subtitles(search(path)) == []
+        embedded._get_memoized_video_container.cache_clear()
+        found = subtitles(search(path))
+        run.assert_not_called()
+        assert found[0].stream.index == 3
     probe.assert_called_once()
-    run.assert_called_once()
+
+    # A size change alone must invalidate the persisted tracks.
+    timestamp = path.stat().st_mtime_ns
+    path.write_bytes(b'longer')
+    os.utime(path, ns=(timestamp, timestamp))
+    raw[1] = dict(TRACK, index=4)
+    for _ in range(2):
+        embedded._get_memoized_video_container.cache_clear()
+        assert subtitles(search(path))[0].stream.index == 4
+        memory_session.commit()
+    assert probe.call_count == 2
+    run.assert_not_called()
 
 
 @pytest.mark.parametrize('same_path', [True, False])
@@ -255,3 +274,60 @@ def test_sports_replacement_between_row_lookup_and_probe(media, memory_session, 
     monkeypatch.setattr(ffprobe, 'parse_video_metadata', analyzer.parse_video_metadata)
     raw[1] = dict(TRACK, index=4)
     assert subtitles(search(new, 'sports'))[0].stream.index == 4
+
+
+@pytest.mark.parametrize('text, seconds', [
+    ('0:00:00.000000', 0), ('0:00:-0.023000', -0.023), ('0:-1:-1.500000', -61.5),
+    ('-1:-1:-1.000000', -3661), ('1:52:05.844000', 6725.844),
+])
+def test_sexagesimal_times_are_converted_to_seconds(text, seconds):
+    context = {'debug_data': lambda: json.dumps({'streams': [dict(TRACK, start_time=text)]})}
+    assert analyzer._subtitle_streams(context)[0]['start_time'] == pytest.approx(seconds)
+
+
+@pytest.mark.skipif(not shutil.which('ffprobe'), reason='needs ffprobe')
+@pytest.mark.parametrize('name', ['file_1.mkv', 'file_2.mkv'])
+def test_real_knowit_streams_match_a_direct_probe(tmp_path, memory_session, monkeypatch, name):
+    """Real KnowIt and ffprobe: the stored tracks must give the provider's own result."""
+    path = tmp_path / name
+    shutil.copy(os.path.join(DATA, name), path)
+    monkeypatch.setattr(analyzer, 'database', memory_session)
+    monkeypatch.setattr(ffprobe, 'database', memory_session)
+    monkeypatch.setattr(analyzer.settings.general, 'embedded_subtitles_parser', 'ffprobe')
+    monkeypatch.setattr(utils.settings.general, 'skip_hashing', True)
+    monkeypatch.setattr(utils, 'registered_refiners', {'ffprobe': ffprobe.refine_from_ffprobe})
+    monkeypatch.setattr('utilities.binaries.get_binary', lambda _: shutil.which('ffprobe'))
+    size = path.stat().st_size
+    memory_session.add(TableMovies(path=str(path), title='Demo', radarrId=1, tmdbId='1',
+                                   movie_file_id=11, file_size=size))
+    memory_session.commit()
+    languages = {Language.fromalpha2(code) for code in ('en', 'es', 'pt', 'de')} | {Language('por', 'BR')}
+
+    def found(video):
+        embedded._get_memoized_video_container.cache_clear()
+        return [(s.id, repr(s.language), s.hearing_impaired, s.forced, s.release_info, s.extra_release_info)
+                for s in embedded.EmbeddedSubtitlesProvider().list_subtitles(video, languages)]
+
+    video = embedded.Movie(str(path), 'Demo')
+    video.original_path = str(path)
+    direct = found(video)
+    assert direct
+
+    analyzer.parse_video_metadata(str(path), size, movie_file_id=11)
+    memory_session.commit()
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: pytest.fail('unexpected probe'))
+    assert found(search(path)) == direct
+
+
+def test_other_providers_refine_the_requested_row(media, memory_session, monkeypatch):
+    path, _, _ = media
+    memory_session.add(TableMovies(path='/srv/video/' + path.name, title='Demo', radarrId=1, tmdbId='1',
+                                   movie_file_id=11, file_size=3))
+    memory_session.commit()
+    monkeypatch.setattr(ffprobe.path_mappings, 'path_mapping_movies', [
+        ('/mnt/media', str(path.parent.parent)), ('/srv/video', str(path.parent)),
+    ])
+    calls = []
+    monkeypatch.setattr(ffprobe, 'parse_video_metadata', lambda **kwargs: calls.append(kwargs))
+    search(path, providers=['opensubtitlescom'])
+    assert calls == [dict(file=str(path), file_size=3, movie_file_id=11)]
