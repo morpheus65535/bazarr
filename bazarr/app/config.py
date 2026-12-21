@@ -495,6 +495,9 @@ validators = [
     Validator('karagarga.f_username', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('karagarga.f_password', must_exist=True, default='', is_type_of=str, cast=str),
 
+    # subsland section
+    Validator('subsland.cookies', must_exist=True, default='', is_type_of=str),
+
     # subdl section
     Validator('subdl.api_key', must_exist=True, default='', is_type_of=str, cast=str),
     Validator('subdl.ai_translate', must_exist=True, default=False, is_type_of=bool),
@@ -1027,6 +1030,10 @@ def save_settings(settings_items):
             if value != settings.titlovi.password:
                 reset_providers = True
                 region.delete('titlovi_token')
+
+        if key == 'settings-subsland-cookies':
+            if value != settings.subsland.cookies:
+                reset_providers = True
 
         if key == 'settings-subsource-apikey':
             if value != settings.subsource.apikey:

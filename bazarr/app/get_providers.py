@@ -378,6 +378,9 @@ def get_providers_auth():
         },
         "animetosho_net": {},
         "tsukihime": {},
+        "subsland": {
+            'cookies': settings.subsland.cookies,
+        },
         "subdl": {
             'api_key': settings.subdl.api_key,
             'ai_translate': settings.subdl.ai_translate,

@@ -642,6 +642,19 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     ],
   },
   {
+    key: "subsland",
+    name: "Subsland",
+    description:
+      "Bulgarian Subtitles Provider. Downloads need a logged-in session: log in at subsland.com in a browser and copy its cookies",
+    inputs: [
+      {
+        type: "text",
+        key: "cookies",
+        name: "Cookies, you must copy the whole value from your browser",
+      },
+    ],
+  },
+  {
     key: "subssabbz",
     name: "Subs.sab.bz",
     description: "Bulgarian Subtitles Provider",
