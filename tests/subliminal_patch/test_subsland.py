@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 import zipfile
 
@@ -22,10 +23,12 @@ def _read(name):
 
 
 class Response:
-    def __init__(self, content=b"", headers=None, status_code=200):
+    def __init__(self, content=b"", headers=None, status_code=200, set_cookies=None):
         self.content = content
         self.headers = headers or {"Content-Type": "text/html; charset=windows-1251"}
         self.status_code = status_code
+        # (name, value, domain) the server sets, as requests stores them
+        self.set_cookies = set_cookies or []
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -44,9 +47,10 @@ class Session:
 
     def get(self, url, params=None, **kwargs):
         self.calls.append((url, dict(params or {}), kwargs))
-        if params is not None:
-            return self.pages[params.get("page", 0)]
-        return self.default
+        response = self.pages[params.get("page", 0)] if params is not None else self.default
+        for name, value, domain in response.set_cookies:
+            self.cookies.set(name, value, domain=domain)
+        return response
 
     def close(self):
         pass
@@ -302,3 +306,129 @@ def test_download_subtitle_bot_check_raises(tulsa_king):
 
     with pytest.raises(AuthenticationError):
         provider.download_subtitle(_subtitle(tulsa_king, episode=8))
+
+
+_SECRET = "s3cr3tvalue0123456789"
+
+
+def _response_leaking_cookie(content):
+    return Response(
+        content,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Set-Cookie": "pass=%s; path=/" % _SECRET,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # not an archive
+        b"not an archive",
+        # an archive without a subtitle
+        make_zip(["readme.txt"]),
+    ],
+    ids=["not_archive", "no_subtitle"],
+)
+def test_download_subtitle_errors_do_not_log_headers(tulsa_king, caplog, content):
+    session = Session(default=_response_leaking_cookie(content))
+    provider = make_provider(session)
+    subtitle = _subtitle(tulsa_king, episode=8)
+
+    with caplog.at_level(logging.DEBUG, logger="subliminal_patch.providers.subsland"):
+        provider.download_subtitle(subtitle)
+
+    assert not subtitle.content
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert "status 200" in errors[0]
+    assert "application/octet-stream" in errors[0]
+    assert _SECRET not in caplog.text
+    assert "Set-Cookie" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("uid", "12a"),
+        ("uid", ""),
+        ("pass", "abc def"),
+        ("pass", ""),
+    ],
+)
+def test_invalid_cookie_from_response_is_dropped(tulsa_king, caplog, name, value):
+    archive = make_zip(["Tulsa.King.S04E08.1080p.WEB.H264-CAKES.srt"])
+    session = Session(
+        default=Response(
+            archive,
+            headers={"Content-Type": "application/zip"},
+            set_cookies=[(name, value, ".subsland.com")],
+        )
+    )
+    provider = make_provider(session)
+    session.cookies.set("uid", "1", domain="subsland.com")
+    session.cookies.set("pass", "abc", domain="subsland.com")
+
+    with caplog.at_level(logging.DEBUG, logger="subliminal_patch.providers.subsland"):
+        provider.download_subtitle(_subtitle(tulsa_king, episode=8))
+
+    assert provider.cookies == {"uid": "1", "pass": "abc"}
+    assert session.cookies.get_dict() == {"uid": "1", "pass": "abc"}
+    assert name in caplog.text
+    if value:
+        assert value not in caplog.text
+
+
+def test_invalid_cookie_replacing_the_only_one_is_restored(tulsa_king):
+    """The server overwrites our cookie on the same domain with a bad value."""
+    session = Session(
+        default=Response(
+            make_zip(["Tulsa.King.S04E08.1080p.WEB.H264-CAKES.srt"]),
+            headers={"Content-Type": "application/zip"},
+            set_cookies=[("pass", "bad value", "subsland.com")],
+        )
+    )
+    provider = make_provider(session)
+    session.cookies.set("uid", "1", domain="subsland.com")
+    session.cookies.set("pass", "abc", domain="subsland.com")
+
+    provider.download_subtitle(_subtitle(tulsa_king, episode=8))
+
+    assert session.cookies.get("pass") == "abc"
+
+
+def test_valid_cookie_from_response_is_kept(monkeypatch):
+    import subliminal_patch.providers.subsland as subsland
+
+    session = Session(
+        default=Response(
+            b'<a href="/logout">Logout</a>',
+            set_cookies=[("pass", "fedcba9876543210", "subsland.com")],
+        )
+    )
+    monkeypatch.setattr(subsland, "Session", lambda: session)
+
+    provider = SubslandProvider(cookies="uid=1; pass=abc")
+    provider.initialize()
+
+    assert provider.cookies == {"uid": "1", "pass": "fedcba9876543210"}
+    assert session.cookies.get("pass") == "fedcba9876543210"
+
+
+def test_valid_cookie_on_another_domain_is_kept(tulsa_king):
+    """'.subsland.com' sorts before 'subsland.com' in the jar: the new value wins."""
+    session = Session(
+        default=Response(
+            make_zip(["Tulsa.King.S04E08.1080p.WEB.H264-CAKES.srt"]),
+            headers={"Content-Type": "application/zip"},
+            set_cookies=[("pass", "fedcba9876543210", ".subsland.com")],
+        )
+    )
+    provider = make_provider(session)
+    session.cookies.set("uid", "1", domain="subsland.com")
+    session.cookies.set("pass", "abc", domain="subsland.com")
+
+    provider.download_subtitle(_subtitle(tulsa_king, episode=8))
+
+    assert provider.cookies == {"uid": "1", "pass": "fedcba9876543210"}

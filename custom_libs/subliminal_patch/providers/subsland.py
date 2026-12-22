@@ -83,6 +83,13 @@ def _is_bot_check(response):
 _SESSION_COOKIES = ("uid", "pass")
 
 
+def _is_valid_cookie(name, value):
+    """uid is the numeric user id, pass a single token with no whitespace."""
+    if not value or re.search(r"\s", value):
+        return False
+    return name != "uid" or value.isdigit()
+
+
 def _parse_cookies(text):
     """Pick the session cookies out of a browser 'Cookie' request header
     ('a=1; uid=2; pass=3; ...'). The whole header or just 'uid=...; pass=...'
@@ -105,12 +112,10 @@ def _parse_cookies(text):
             value = value[1:-1]
 
         # never put a cookie value in an error: it ends up in the log
-        if not value or re.search(r"\s", value):
+        if not _is_valid_cookie(name, value):
             raise ConfigurationError(
                 "subsland: invalid value of cookie %r, copy it again as one line" % name
             )
-        if name == "uid" and not value.isdigit():
-            raise ConfigurationError("subsland: invalid value of cookie 'uid'")
 
         cookies[name] = value
 
@@ -309,12 +314,39 @@ class SubslandProvider(Provider):
         for key, value in self.cookies.items():
             self.session.cookies.set(key, value, domain="subsland.com")
 
-        response = self.session.get(_BASE_URL + "/", timeout=20)
+        response = self._get(_BASE_URL + "/", timeout=20)
         response.raise_for_status()
         if 'href="/login"' in _decode(response.content):
             raise AuthenticationError("subsland: cookies are not valid anymore")
 
         logger.debug("Subsland cookies are valid")
+
+    def _get(self, url, **kwargs):
+        response = self.session.get(url, **kwargs)
+        self._check_session_cookies()
+        return response
+
+    def _check_session_cookies(self):
+        """requests stores every Set-Cookie of a response in the session. Keep a
+        uid or pass the site sends only if it is valid, otherwise drop it and put
+        back the last valid one. Never log the values."""
+        jar = self.session.cookies
+        updated = {}
+        for cookie in list(jar):
+            if cookie.name not in _SESSION_COOKIES:
+                continue
+            if _is_valid_cookie(cookie.name, cookie.value):
+                # the jar is sorted by domain, so a new value can come before the old one
+                if cookie.value != self.cookies[cookie.name]:
+                    updated[cookie.name] = cookie.value
+            else:
+                logger.debug("Dropping invalid Subsland cookie %r", cookie.name)
+                jar.clear(cookie.domain, cookie.path, cookie.name)
+        self.cookies.update(updated)
+
+        for name in _SESSION_COOKIES:
+            if name not in jar:
+                jar.set(name, self.cookies[name], domain="subsland.com")
 
     def terminate(self):
         if self.session is not None:
@@ -329,7 +361,7 @@ class SubslandProvider(Provider):
                 params["page"] = page
 
             logger.debug("Searching Subsland subtitles: %r", params)
-            response = self.session.get(_SEARCH_URL, params=params, timeout=20)
+            response = self._get(_SEARCH_URL, params=params, timeout=20)
             response.raise_for_status()
 
             soup = ParserBeautifulSoup(_decode(response.content), ["lxml", "html.parser"])
@@ -372,7 +404,7 @@ class SubslandProvider(Provider):
 
     def download_subtitle(self, subtitle):
         logger.debug("Downloading Subsland subtitle %r", subtitle.download_link)
-        response = self.session.get(
+        response = self._get(
             subtitle.download_link, timeout=30, headers={"Referer": subtitle.page_link}
         )
 
@@ -384,7 +416,11 @@ class SubslandProvider(Provider):
 
         archive = get_archive_from_bytes(response.content)
         if archive is None:
-            logger.error("Ignore unsupported Subsland archive %r", response.headers)
+            logger.error(
+                "Ignore unsupported Subsland archive (status %s, type %s)",
+                response.status_code,
+                response.headers.get("Content-Type"),
+            )
             return
 
         subtitle.content = get_subtitle_from_archive(
@@ -393,4 +429,8 @@ class SubslandProvider(Provider):
             get_first_subtitle=not isinstance(subtitle.video, Episode),
         )
         if not subtitle.content:
-            logger.error("No subtitle found in Subsland archive %r", response.headers)
+            logger.error(
+                "No subtitle found in Subsland archive (status %s, type %s)",
+                response.status_code,
+                response.headers.get("Content-Type"),
+            )
