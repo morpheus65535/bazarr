@@ -244,9 +244,26 @@ def test_download_subtitle_gone(provider):
         (200, "application/x-subrip", "<html></html>"),
         (200, "application/x-subrip", b""),
         (200, "text/html", SRT),
+        (200, "text/plain", SRT),
+        (200, "application/octet-stream", SRT),
     ],
 )
 def test_download_subtitle_error(provider, status, content_type, body):
     provider.session.get.return_value = answer(status, content_type, body)
     with pytest.raises(ServiceUnavailable):
         provider.download_subtitle(SubtisSubtitle(SPANISH, MATCH))
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_download_subtitle_redirect(requests_mock, status):
+    """The API never redirects: a 3xx is another server's, and following it could fetch anything."""
+    elsewhere = "https://example.com/247.srt"
+    requests_mock.get(LINK, status_code=status, headers={"Location": elsewhere})
+    requests_mock.get(
+        elsewhere, content=SRT, headers={"Content-Type": "application/x-subrip"}
+    )
+    subtitle = SubtisSubtitle(SPANISH, MATCH)
+    with SubtisProvider() as provider, pytest.raises(ServiceUnavailable):
+        provider.download_subtitle(subtitle)
+    assert [request.url for request in requests_mock.request_history] == [LINK]
+    assert subtitle.content is None
