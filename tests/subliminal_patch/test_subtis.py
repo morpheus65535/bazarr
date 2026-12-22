@@ -6,6 +6,7 @@ from requests import ConnectionError, Response, Timeout
 from subliminal.exceptions import ServiceUnavailable
 from subliminal_patch.core import Episode, Movie
 from subliminal_patch.providers.subtis import SubtisProvider, SubtisSubtitle
+from subliminal_patch.score import DEFAULT_SCORES, ComputeScore
 from subzero.language import Language
 
 NAME = "A.Minecraft.Movie.2025.1080p.WEBRip.x265.10bit.AAC5.1-[YTS.MX].mp4"
@@ -215,8 +216,18 @@ def test_get_matches(match, extra):
 
 
 def test_hash_match_is_kept_for_a_renamed_file():
-    """Bazarr must not check the API's hash match against the renamed file's name."""
-    assert not SubtisSubtitle.hash_verifiable
+    """The new name lacks the codec and source Bazarr would check a verifiable hash against."""
+    video = movie(
+        "/movies/A Minecraft Movie (2025).mp4", video_codec="H.265", source="Web"
+    )
+    subtitle = SubtisSubtitle(SPANISH, dict(MATCH, matched_by="oshash"))
+
+    matches = subtitle.get_matches(video)
+    assert "hash" in matches
+    assert not matches & {"video_codec", "source"}
+
+    score, _ = ComputeScore()(matches, subtitle, video)
+    assert score == DEFAULT_SCORES["movie"]["hash"]
 
 
 def test_download_subtitle(provider):
