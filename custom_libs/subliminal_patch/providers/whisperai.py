@@ -9,10 +9,12 @@ import subprocess
 from datetime import timedelta
 import ffmpeg
 from babelfish.exceptions import LanguageReverseError
+from dogpile.cache.api import NO_VALUE
 from pycountry import languages as py_languages
 from requests import Session
 from requests.exceptions import JSONDecodeError
 from subliminal import __short_version__
+from subliminal import region as subliminal_cache_region
 from subliminal.exceptions import ConfigurationError
 from subliminal.video import Episode, Movie
 from subliminal_patch.providers import Provider
@@ -510,8 +512,30 @@ class WhisperAIProvider(Provider):
 
         return out
 
-    @functools.lru_cache(2048)
+    @staticmethod
+    def _file_signature(path: str) -> tuple[int, int] | None:
+        """Return the size and mtime of a local file, or ``None`` when it cannot be read."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_size, stat.st_mtime_ns
+
+    @staticmethod
+    def _detection_key(path: str) -> str:
+        """Return the subliminal region key under which a file's audio language is stored."""
+        return f"whisperai_detected_language:{path}"
+
     def detect_language(self, path) -> Language:
+        # Read the signature before encoding, so a file that changes during
+        # detection is stored with the old signature and is detected again.
+        signature = self._file_signature(path)
+        if signature is not None:
+            cached = subliminal_cache_region.get(self._detection_key(path))
+            if cached is not NO_VALUE and tuple(cached[:2]) == signature:
+                logger.debug(f'WhisperAI reusing stored audio language detection for "{path}"')
+                return wlm._get_language(cached[2], cached[3])
+
         out = self.encode_audio_stream(path, self.ffmpeg_path, None, self.detect_seconds)
 
         if out is None:
@@ -539,7 +563,13 @@ class WhisperAIProvider(Provider):
             return None
 
         logger.debug(f'Whisper detection raw results: {results}')
-        return wlm._get_language(results["language_code"], results["detected_language"])
+        language = wlm._get_language(results["language_code"], results["detected_language"])
+        if language is not None and signature is not None:
+            subliminal_cache_region.set(self._detection_key(path),
+                                        (*signature, results["language_code"], results["detected_language"]))
+            # The region buffers writes until synced, so flush now or the detection is lost on restart.
+            subliminal_cache_region.backend.sync()
+        return language
 
     def query(self, language, video):
         logger.debug(
