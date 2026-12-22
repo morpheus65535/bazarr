@@ -310,7 +310,7 @@ class SubtisProvider(Provider):
         self, video: Video, languages: set[Language]
     ) -> list[SubtisSubtitle]:
         """List all the subtitles for the video."""
-        if not isinstance(video, Movie):
+        if not isinstance(video, Movie) or not languages:
             return []
 
         # Subtis has one Spanish subtitle per video, of no known variant: one request, one result,

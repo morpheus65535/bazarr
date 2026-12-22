@@ -181,6 +181,11 @@ def test_list_subtitles_episode(provider):
     provider.session.get.assert_not_called()
 
 
+def test_list_subtitles_no_language(provider):
+    assert provider.list_subtitles(movie(), set()) == []
+    provider.session.get.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "wanted, label", [({LATINO}, LATINO), ({SPANISH, LATINO}, SPANISH)]
 )
