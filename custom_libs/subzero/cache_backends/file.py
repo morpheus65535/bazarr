@@ -1,5 +1,6 @@
 # coding=utf-8
 from __future__ import absolute_import
+import logging
 import threading
 
 from dogpile.cache.api import CacheBackend, NO_VALUE
@@ -22,19 +23,34 @@ class SZFileBackend(CacheBackend):
                                 mode=False)
         self._lock = threading.RLock()
 
+    def _read(self, key):
+        """Return one stored value, or ``NO_VALUE`` after removing an element that cannot be read.
+
+        An element stops loading when another Python version wrote it or when
+        the file is damaged. Only that element is removed, so the rest of the
+        region stays usable.
+        """
+        try:
+            return self._cache.get(key, NO_VALUE)
+        except Exception as error:  # noqa: BLE001 - any load failure means the element is unusable
+            logging.warning("BAZARR removing unreadable subliminal cache element %r: %s", key, error)
+            self._remove(key)
+            return NO_VALUE
+
+    def _remove(self, key):
+        """Remove one element from the buffer and from disk, ignoring one that is already gone."""
+        try:
+            del self._cache[key]
+        except KeyError:
+            pass
+
     def get(self, key):
         with self._lock:
-            value = self._cache.get(key, NO_VALUE)
-
-            return value
+            return self._read(key)
 
     def get_multi(self, keys):
         with self._lock:
-            ret = [
-                self._cache.get(key, NO_VALUE)
-                for key in keys]
-
-            return ret
+            return [self._read(key) for key in keys]
 
     def set(self, key, value):
         with self._lock:

@@ -18,7 +18,6 @@ from subzero.language import Language
 from subliminal_patch.exceptions import (TooManyRequests, APIThrottled, ParseResponseError, IPAddressBlocked,
                                          MustGetBlacklisted, SearchLimitReached, ProviderError, ForbiddenError)
 from subliminal.exceptions import DownloadLimitExceeded, ServiceUnavailable, AuthenticationError, ConfigurationError
-from subliminal import region as subliminal_cache_region
 from subliminal_patch.extensions import provider_registry
 
 from app.get_args import args
@@ -475,11 +474,9 @@ def provider_throttle(name, exception, ids=None, language=None):
     if cls_name not in VALID_COUNT_EXCEPTIONS or throttled_count(name):
         if cls_name == 'ValueError' and isinstance(exception.args, tuple) and len(exception.args) and exception.args[
             0].startswith('unsupported pickle protocol'):
-            for fn in subliminal_cache_region.backend.all_filenames:
-                try:
-                    os.remove(fn)
-                except (IOError, OSError):
-                    logging.debug("Couldn't remove cache file: %s", os.path.basename(fn))
+            # The cache backend removes the unreadable element when it is read. A cache
+            # problem is not a provider problem, so the provider is not throttled.
+            logging.warning("BAZARR ignored an unreadable cache element for %s: %s", name, exception)
         else:
             tp[name] = (cls_name, throttle_until, throttle_description)
             set_throttled_providers(str(tp))
