@@ -642,6 +642,45 @@ export const ProviderList: Readonly<ProviderInfo[]> = [
     ],
   },
   {
+    key: "subsland",
+    name: "Subsland",
+    description: "Bulgarian Subtitles Provider",
+    message: (
+      <>
+        Downloads need a logged-in session, and the login form has a captcha, so
+        Bazarr uses the session cookies of your browser:
+        <br />
+        1. Log in at{" "}
+        <Anchor
+          href="https://subsland.com/login"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          subsland.com
+        </Anchor>{" "}
+        in your browser.
+        <br />
+        2. Press F12, open the Network tab, reload the page and select the first
+        request.
+        <br />
+        3. Under Request Headers, copy the whole value of the Cookie header and
+        paste it above.
+        <br />
+        Only the uid and pass cookies are used, the rest is ignored. They give
+        access to your account like a password: do not share them. When they
+        expire, Subsland is paused until you log in again and paste the new
+        value.
+      </>
+    ),
+    inputs: [
+      {
+        type: "text",
+        key: "cookies",
+        name: "Cookies, you must copy the whole value from your browser",
+      },
+    ],
+  },
+  {
     key: "subssabbz",
     name: "Subs.sab.bz",
     description: "Bulgarian Subtitles Provider",
