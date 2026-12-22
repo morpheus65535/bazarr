@@ -153,6 +153,14 @@ def test_release_info_is_the_releases_of_the_api(provider, match, shown):
     assert subtitle.release_info == shown
 
 
+def test_page_link_is_the_subtitle_page(provider):
+    """Bazarr's manual search links it, so it must not be a link that counts a download."""
+    provider.session.get.return_value = answer(200, "application/json", MATCH)
+    [subtitle] = provider.list_subtitles(movie(), {SPANISH})
+    assert subtitle.page_link == "https://subtis.io/subtitle/pair/94/247"
+    provider.session.get.assert_called_once()
+
+
 def test_list_subtitles_episode(provider):
     episode = Episode("The.Show.S01E01.mkv", "The Show", 1, 1)
     assert provider.list_subtitles(episode, {SPANISH}) == []

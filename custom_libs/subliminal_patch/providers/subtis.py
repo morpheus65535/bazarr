@@ -177,6 +177,7 @@ __version__ = "2.0.0"
 
 logger = logging.getLogger(__name__)
 
+SITE_URL = "https://subtis.io"
 USER_AGENT = f"Bazarr/Subtis/{__version__}"
 REQUEST_TIMEOUT_SECONDS = 20
 DOWNLOAD_TIMEOUT_SECONDS = 30
@@ -192,7 +193,11 @@ class SubtisSubtitle(Subtitle):
     provider_name: str = "subtis"
 
     def __init__(self, language: Language, match: dict[str, Any]) -> None:
-        super().__init__(language, hearing_impaired=False)
+        # The subtitle's page on the website: opening it downloads nothing
+        page_link = (
+            f"{SITE_URL}/subtitle/pair/{match['torrent_id']}/{match['subtitle_id']}"
+        )
+        super().__init__(language, hearing_impaired=False, page_link=page_link)
         self.subtitle_id = str(match["subtitle_id"])
         self.download_url = match["subtitle_link"]
         self.matched_by = match["matched_by"]
