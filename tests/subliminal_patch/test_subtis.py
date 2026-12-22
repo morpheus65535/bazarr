@@ -114,6 +114,23 @@ def test_list_subtitles_one_request(provider):
     }
 
 
+@pytest.mark.parametrize(
+    "match, shown",
+    [
+        (
+            dict(MATCH, releases=["1080p WEB FLUX", "720p WEB JFF"]),
+            "1080p WEB FLUX, 720p WEB JFF",
+        ),
+        (MATCH, None),
+    ],
+)
+def test_release_info_is_the_releases_of_the_api(provider, match, shown):
+    """It says what the subtitle was made for, never the local file's name."""
+    provider.session.get.return_value = answer(200, "application/json", match)
+    [subtitle] = provider.list_subtitles(movie(), {SPANISH})
+    assert subtitle.release_info == shown
+
+
 def test_list_subtitles_episode(provider):
     episode = Episode("The.Show.S01E01.mkv", "The Show", 1, 1)
     assert provider.list_subtitles(episode, {SPANISH}) == []
@@ -141,9 +158,9 @@ def test_list_subtitles_language(provider, wanted, label):
     ],
 )
 def test_get_matches(match, extra):
-    """The API matched the video file itself: its name describes the subtitle's release."""
+    """The API picks the subtitle for this very file: the file's own name gives the matches."""
     video = movie("/movies/A Minecraft Movie (2025).mp4", imdb_id="tt3566834")
-    matches = SubtisSubtitle(SPANISH, video, match).get_matches(video)
+    matches = SubtisSubtitle(SPANISH, match).get_matches(video)
     assert {"title", "year"} <= matches
     assert matches & {"hash", "imdb_id"} == extra
 
@@ -154,7 +171,7 @@ def test_hash_match_is_kept_for_a_renamed_file():
 
 
 def test_download_subtitle(provider):
-    subtitle = SubtisSubtitle(SPANISH, movie(), MATCH)
+    subtitle = SubtisSubtitle(SPANISH, MATCH)
     provider.session.get.return_value = answer(200, "application/x-subrip", SRT)
     provider.download_subtitle(subtitle)
     assert subtitle.content == SRT
@@ -163,7 +180,7 @@ def test_download_subtitle(provider):
 
 def test_download_subtitle_gone(provider):
     """A subtitle the API no longer has is skipped, without throttling the provider."""
-    subtitle = SubtisSubtitle(SPANISH, movie(), MATCH)
+    subtitle = SubtisSubtitle(SPANISH, MATCH)
     provider.session.get.return_value = answer(
         404, "application/json", {"message": "Gone"}
     )
@@ -183,4 +200,4 @@ def test_download_subtitle_gone(provider):
 def test_download_subtitle_error(provider, status, content_type, body):
     provider.session.get.return_value = answer(status, content_type, body)
     with pytest.raises(ServiceUnavailable):
-        provider.download_subtitle(SubtisSubtitle(SPANISH, movie(), MATCH))
+        provider.download_subtitle(SubtisSubtitle(SPANISH, MATCH))

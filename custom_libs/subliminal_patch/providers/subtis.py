@@ -83,8 +83,8 @@ def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
     The match in a `/v2/subtitles/match` body, or None when it does not fit.
 
     It fits with positive pair IDs, the lookup that found it, an SRT, and as `subtitle_link` the
-    pair's download link on this API, the only URL a client fetches. `is_synced` and `imdb_id`
-    are optional.
+    pair's download link on this API, the only URL a client fetches. `is_synced`, `imdb_id` and
+    `releases` are optional.
     """
     try:
         match = json.loads(body)
@@ -93,6 +93,7 @@ def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
     if not isinstance(match, dict):
         return None
     torrent_id, subtitle_id = match.get("torrent_id"), match.get("subtitle_id")
+    releases = match.get("releases", [])
     if (
         type(torrent_id) is int
         and torrent_id > 0
@@ -101,6 +102,8 @@ def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
         and match.get("matched_by") in MATCH_METHODS
         and match.get("file_extension", "srt") == "srt"
         and isinstance(match.get("imdb_id", ""), str)
+        and isinstance(releases, list)
+        and all(isinstance(release, str) for release in releases)
         and match.get("subtitle_link") == download_link(torrent_id, subtitle_id, api_base)
     ):
         return match
@@ -188,13 +191,13 @@ class SubtisSubtitle(Subtitle):
 
     provider_name: str = "subtis"
 
-    def __init__(self, language: Language, video: Movie, match: dict[str, Any]) -> None:
+    def __init__(self, language: Language, match: dict[str, Any]) -> None:
         super().__init__(language, hearing_impaired=False)
         self.subtitle_id = str(match["subtitle_id"])
         self.download_url = match["subtitle_link"]
         self.matched_by = match["matched_by"]
         self.imdb_id = match.get("imdb_id")
-        self.release_info = os.path.basename(video.name)
+        self.release_info = ", ".join(match.get("releases", [])) or None
 
     @property
     def id(self) -> str:
@@ -203,10 +206,11 @@ class SubtisSubtitle(Subtitle):
     def get_matches(self, video: Video) -> set[str]:
         """Get the matches against the `video`.
 
-        Subtis matches the video file itself, so the video's own name describes the subtitle's
-        release. A hash match is the API's: the video's hash is a torrent's file, so Bazarr keeps
-        it as is (no `hash_verifiable`, which would check it against that same name). When the
-        API names the movie and it is the video's, that is an `imdb_id` match.
+        The API picks the subtitle for this very file, so the file's own name gives the matches,
+        whatever releases it was made for. A hash match is the API's: the video's hash is a
+        torrent's file, so Bazarr keeps it as is (no `hash_verifiable`, which would check it
+        against that same name). When the API names the movie and it is the video's, that is an
+        `imdb_id` match.
         """
         self.matches: set[str] = set()
 
@@ -298,7 +302,7 @@ class SubtisProvider(Provider):
             raise ServiceUnavailable(match)
 
         logger.debug("Found subtitle by %s", match["matched_by"])
-        return [SubtisSubtitle(language, video, match)]
+        return [SubtisSubtitle(language, match)]
 
     def list_subtitles(
         self, video: Video, languages: set[Language]
