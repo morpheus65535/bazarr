@@ -1,0 +1,186 @@
+import json
+
+import pytest
+from requests import ConnectionError, Response, Timeout
+from subliminal.exceptions import ServiceUnavailable
+from subliminal_patch.core import Episode, Movie
+from subliminal_patch.providers.subtis import SubtisProvider, SubtisSubtitle
+from subzero.language import Language
+
+NAME = "A.Minecraft.Movie.2025.1080p.WEBRip.x265.10bit.AAC5.1-[YTS.MX].mp4"
+MATCH_URL = "https://api.subt.is/v2/subtitles/match"
+LINK = "https://api.subt.is/v2/torrents/94/subtitles/247/download"
+MATCH = {
+    "torrent_id": 94,
+    "subtitle_id": 247,
+    "subtitle_link": LINK,
+    "matched_by": "filename",
+}
+SRT = b"1\n00:00:01,000 --> 00:00:02,000\nHola\n"
+SPANISH = Language.fromalpha2("es")
+# Bazarr's "Spanish (Latino)"
+LATINO = Language("spa", "MX")
+
+# What the provider makes of each answer of /v2/subtitles/match: the API's JSON 400 or 404 is no
+# subtitle, anything else means the service is unavailable, which Bazarr throttles.
+ANSWERS = [
+    (200, "application/json", MATCH, "found"),
+    (404, "application/json", {"message": "Subtitle not found"}, "none"),
+    (400, "application/json", {"message": "Invalid query"}, "none"),
+    (400, "application/json", {"success": False}, "raises"),
+    (401, "application/json", {"message": "Unauthorized"}, "raises"),
+    (403, "application/json", {"message": "Forbidden"}, "raises"),
+    (404, "application/json", "invalid", "raises"),
+    (404, "text/plain; charset=UTF-8", "404 Not Found", "raises"),
+    (409, "application/json", {"message": "Conflict"}, "raises"),
+    (429, "application/json", {"message": "Too Many Requests"}, "raises"),
+    (500, "application/json", {"message": "Internal Server Error"}, "raises"),
+    (502, "text/html", "<html>Bad Gateway</html>", "raises"),
+    (200, "text/html", "<html></html>", "raises"),
+    (200, "application/json", [], "raises"),
+    (200, "application/json", {"message": "OK"}, "raises"),
+    (200, "application/json", dict(MATCH, file_extension="ass"), "raises"),
+]
+
+
+def answer(status, content_type, body):
+    """A response of the API, with a JSON body unless `body` is a string or bytes."""
+    response = Response()
+    response.status_code = status
+    response.headers["Content-Type"] = content_type
+    if isinstance(body, str):
+        body = body.encode()
+    response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return response
+
+
+def movie(name=NAME, **kwargs):
+    return Movie(name, "A Minecraft Movie", year=2025, **kwargs)
+
+
+@pytest.fixture
+def provider(mocker):
+    with SubtisProvider() as provider:
+        mocker.patch.object(provider.session, "get")
+        yield provider
+
+
+@pytest.mark.parametrize("status, content_type, body, outcome", ANSWERS)
+def test_list_subtitles_answer(provider, status, content_type, body, outcome):
+    provider.session.get.return_value = answer(status, content_type, body)
+    if outcome == "raises":
+        with pytest.raises(ServiceUnavailable):
+            provider.list_subtitles(movie(), {SPANISH})
+        return
+
+    subtitles = provider.list_subtitles(movie(), {SPANISH})
+    assert [subtitle.id for subtitle in subtitles] == (
+        ["247"] if outcome == "found" else []
+    )
+
+
+@pytest.mark.parametrize(
+    "error, raised", [(Timeout, Timeout), (ConnectionError, ServiceUnavailable)]
+)
+def test_list_subtitles_network_error(provider, caplog, error, raised):
+    provider.session.get.side_effect = error(NAME)
+    with pytest.raises(raised) as caught:
+        provider.list_subtitles(movie(), {SPANISH})
+    assert NAME not in str(caught.value)
+    assert NAME not in caplog.text
+
+
+def test_list_subtitles_one_request(provider):
+    """One request carries everything Bazarr knows of the video, and the API picks the match."""
+    provider.session.get.return_value = answer(200, "application/json", MATCH)
+    video = movie(
+        f"/movies/{NAME}",
+        size=123,
+        imdb_id="tt3566834",
+        hashes={"opensubtitlescom": "1234567890ABCDEF"},
+    )
+
+    provider.list_subtitles(video, {SPANISH})
+
+    provider.session.get.assert_called_once()
+    assert provider.session.get.call_args.args == (MATCH_URL,)
+    assert provider.session.get.call_args.kwargs["params"] == {
+        "filename": NAME,
+        "filebytes": "123",
+        "oshash": "1234567890abcdef",
+        "imdb_id": "tt3566834",
+        "client": "bazarr",
+        "client_version": "2.0.0",
+    }
+
+
+def test_list_subtitles_episode(provider):
+    episode = Episode("The.Show.S01E01.mkv", "The Show", 1, 1)
+    assert provider.list_subtitles(episode, {SPANISH}) == []
+    provider.session.get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "wanted, label", [({LATINO}, LATINO), ({SPANISH, LATINO}, SPANISH)]
+)
+def test_list_subtitles_language(provider, wanted, label):
+    """Both Spanish profiles query Subtis, which has one Spanish subtitle per video."""
+    assert {SPANISH, LATINO} <= SubtisProvider.languages
+    provider.session.get.return_value = answer(200, "application/json", MATCH)
+    assert [
+        subtitle.language for subtitle in provider.list_subtitles(movie(), wanted)
+    ] == [label]
+
+
+@pytest.mark.parametrize(
+    "match, extra",
+    [
+        (dict(MATCH, matched_by="oshash"), {"hash"}),
+        (dict(MATCH, imdb_id="tt3566834"), {"imdb_id"}),
+        (dict(MATCH, imdb_id="tt0000001"), set()),
+    ],
+)
+def test_get_matches(match, extra):
+    """The API matched the video file itself: its name describes the subtitle's release."""
+    video = movie("/movies/A Minecraft Movie (2025).mp4", imdb_id="tt3566834")
+    matches = SubtisSubtitle(SPANISH, video, match).get_matches(video)
+    assert {"title", "year"} <= matches
+    assert matches & {"hash", "imdb_id"} == extra
+
+
+def test_hash_match_is_kept_for_a_renamed_file():
+    """Bazarr must not check the API's hash match against the renamed file's name."""
+    assert not SubtisSubtitle.hash_verifiable
+
+
+def test_download_subtitle(provider):
+    subtitle = SubtisSubtitle(SPANISH, movie(), MATCH)
+    provider.session.get.return_value = answer(200, "application/x-subrip", SRT)
+    provider.download_subtitle(subtitle)
+    assert subtitle.content == SRT
+    assert provider.session.get.call_args.args == (LINK,)
+
+
+def test_download_subtitle_gone(provider):
+    """A subtitle the API no longer has is skipped, without throttling the provider."""
+    subtitle = SubtisSubtitle(SPANISH, movie(), MATCH)
+    provider.session.get.return_value = answer(
+        404, "application/json", {"message": "Gone"}
+    )
+    provider.download_subtitle(subtitle)
+    assert subtitle.content is None
+
+
+@pytest.mark.parametrize(
+    "status, content_type, body",
+    [
+        (502, "text/html", "<html>Bad Gateway</html>"),
+        (200, "application/x-subrip", "<html></html>"),
+        (200, "application/x-subrip", b""),
+        (200, "text/html", SRT),
+    ],
+)
+def test_download_subtitle_error(provider, status, content_type, body):
+    provider.session.get.return_value = answer(status, content_type, body)
+    with pytest.raises(ServiceUnavailable):
+        provider.download_subtitle(SubtisSubtitle(SPANISH, movie(), MATCH))
