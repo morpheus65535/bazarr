@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pytest
 from requests import ConnectionError, Response, Timeout
@@ -58,6 +59,16 @@ def movie(name=NAME, **kwargs):
     return Movie(name, "A Minecraft Movie", year=2025, **kwargs)
 
 
+@pytest.fixture(autouse=True)
+def logs(caplog):
+    """Bazarr logs the exceptions itself, so the provider logs nothing above debug."""
+    logger = "subliminal_patch.providers.subtis"
+    caplog.set_level(logging.DEBUG, logger)
+    yield caplog
+    records = [r for r in caplog.get_records("call") if r.name == logger]
+    assert [r for r in records if r.levelno > logging.DEBUG] == []
+
+
 @pytest.fixture
 def provider(mocker):
     with SubtisProvider() as provider:
@@ -82,12 +93,23 @@ def test_list_subtitles_answer(provider, status, content_type, body, outcome):
 @pytest.mark.parametrize(
     "error, raised", [(Timeout, Timeout), (ConnectionError, ServiceUnavailable)]
 )
-def test_list_subtitles_network_error(provider, caplog, error, raised):
+def test_list_subtitles_network_error(provider, logs, error, raised):
     provider.session.get.side_effect = error(NAME)
     with pytest.raises(raised) as caught:
         provider.list_subtitles(movie(), {SPANISH})
     assert NAME not in str(caught.value)
-    assert NAME not in caplog.text
+    assert NAME not in logs.text
+
+
+@pytest.mark.parametrize(
+    "status, message", [(400, "Invalid request"), (404, "Subtitle not found")]
+)
+def test_list_subtitles_logs_why_there_is_none(provider, logs, status, message):
+    """A refused query and an unknown video are both no subtitle: the log tells them apart."""
+    body = {"message": message}
+    provider.session.get.return_value = answer(status, "application/json", body)
+    assert provider.list_subtitles(movie(), {SPANISH}) == []
+    assert f"(HTTP {status}): {message}" in logs.text
 
 
 def test_list_subtitles_one_request(provider):

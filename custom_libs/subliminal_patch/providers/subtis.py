@@ -261,16 +261,15 @@ class SubtisProvider(Provider):
         if self.session is None:
             raise RuntimeError("Provider not initialized")
 
-        # Bazarr throttles only after five Timeout or ServiceUnavailable in two minutes
+        # Bazarr logs what this raises. It throttles after five ServiceUnavailable in two
+        # minutes, but for an hour after one Timeout, once its session has tried three times
         try:
             return self.session.get(
                 url, params=params, timeout=timeout, allow_redirects=False
             )
         except Timeout:
-            logger.warning("Subtis request timed out")
             raise Timeout("Subtis request timed out") from None
         except RequestException:
-            logger.warning("Subtis network error")
             raise ServiceUnavailable("Network error") from None
 
     def query(self, video: Movie, language: Language) -> list[SubtisSubtitle]:
@@ -295,10 +294,9 @@ class SubtisProvider(Provider):
         )
         kind, match = read_match(response.status_code, response.content)
         if kind == NONE:
-            logger.info("No subtitle found")
+            logger.debug("No subtitle (HTTP %s): %s", response.status_code, match)
             return []
         if kind == UNAVAILABLE:
-            logger.warning("Subtis unavailable: %s", match)
             raise ServiceUnavailable(match)
 
         logger.debug("Found subtitle by %s", match["matched_by"])
@@ -329,10 +327,9 @@ class SubtisProvider(Provider):
             response.content,
         )
         if kind == NONE:
-            logger.info("Subtitle no longer available")
+            logger.debug("Subtitle gone (HTTP %s): %s", response.status_code, srt)
             return
         if kind == UNAVAILABLE:
-            logger.warning("Subtis unavailable: %s", srt)
             raise ServiceUnavailable(srt)
 
         subtitle.content = srt
