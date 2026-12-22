@@ -153,6 +153,20 @@ def test_release_info_is_the_releases_of_the_api(provider, match, shown):
     assert subtitle.release_info == shown
 
 
+def test_search_without_the_hash_of_an_unreadable_file(provider, mocker, tmp_path):
+    """A file that shrinks while it is read makes the hash raise struct.error."""
+    video = tmp_path / NAME
+    video.write_bytes(b"0" * 1000)
+    mocker.patch("subliminal.utils.os.path.getsize", return_value=200_000)
+    provider.session.get.return_value = answer(200, "application/json", MATCH)
+
+    assert provider.list_subtitles(movie(str(video)), {SPANISH})
+
+    params = provider.session.get.call_args.kwargs["params"]
+    assert params["filename"] == NAME
+    assert "oshash" not in params
+
+
 def test_page_link_is_the_subtitle_page(provider):
     """Bazarr's manual search links it, so it must not be a link that counts a download."""
     provider.session.get.return_value = answer(200, "application/json", MATCH)

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import struct
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from guessit import guessit
@@ -280,7 +281,8 @@ class SubtisProvider(Provider):
             video_hash = video.hashes.get("opensubtitlescom") or hash_opensubtitles(
                 video.name
             )
-        except OSError:
+        except (OSError, ValueError, struct.error):
+            # No such file, a path the system refuses, or a file that shrank while read
             video_hash = None
 
         params = video_query(
