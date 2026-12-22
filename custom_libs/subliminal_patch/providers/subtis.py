@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-from typing import TYPE_CHECKING, ClassVar
+import re
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from guessit import guessit
 from requests import Response, Session
@@ -18,12 +20,6 @@ from subzero.language import Language
 
 if TYPE_CHECKING:
     from subliminal.video import Video
-
-# >>> subtis_api
-# fmt: off
-import json
-import re
-from typing import Any
 
 API_BASE = "https://api.subt.is/v2"
 SRT_MEDIA_TYPE = "application/x-subrip"
@@ -40,8 +36,8 @@ def read_answer(status: int, body: bytes, found: Any) -> tuple[str, Any]:
     """
     Classify an answer of the /v2 API by the rule every Subtis client follows.
 
-    That rule is in `packages/shared/v2/result.ts`. `found` is what the route's parser made of the
-    body, None when it does not fit. Returns `(kind, value)`:
+    `found` is what the route's parser made of the body, None when it does not fit. Returns
+    `(kind, value)`:
 
     - `FOUND` and `found`: a 2xx whose body fits the route.
     - `NONE` and the API's message: a 400 or 404 whose body is the API's JSON error,
@@ -75,7 +71,8 @@ def api_error_message(body: bytes) -> str | None:
 
 def read_match(status: int, body: bytes, api_base: str = API_BASE) -> tuple[str, Any]:
     """An answer of `/v2/subtitles/match`. Found is the match, a dict that `parse_match` checked."""
-    return read_answer(status, body, parse_match(body, api_base) if 200 <= status < 300 else None)
+    found = parse_match(body, api_base) if 200 <= status < 300 else None
+    return read_answer(status, body, found)
 
 
 def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
@@ -94,6 +91,7 @@ def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
         return None
     torrent_id, subtitle_id = match.get("torrent_id"), match.get("subtitle_id")
     releases = match.get("releases", [])
+    link = match.get("subtitle_link")
     if (
         type(torrent_id) is int
         and torrent_id > 0
@@ -104,7 +102,7 @@ def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
         and isinstance(match.get("imdb_id", ""), str)
         and isinstance(releases, list)
         and all(isinstance(release, str) for release in releases)
-        and match.get("subtitle_link") == download_link(torrent_id, subtitle_id, api_base)
+        and link == download_link(torrent_id, subtitle_id, api_base)
     ):
         return match
     return None
@@ -170,8 +168,7 @@ def video_query(
     query["client"] = client
     query["client_version"] = client_version
     return query
-# fmt: on
-# <<< subtis_api
+
 
 __version__ = "2.0.0"
 
