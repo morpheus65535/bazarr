@@ -118,7 +118,9 @@ def test_imdb_match_is_enough_for_another_title(requests_mock):
     video = _episode(1, 1, 'In the Eternal Night', series='Legend of the Galactic Heroes', imdb_id='tt0096633',
                      absolute=1, year=1988)
     subtitle, = _find(video)
-    assert {'series', 'season', 'episode'} <= subtitle.matches
+    # LoGH001 names no season, so "season" only matches when the file name actually says so.
+    assert {'series', 'episode'} <= subtitle.matches
+    assert 'season' not in subtitle.matches
 
 
 def test_specials_match_the_season(requests_mock):
@@ -251,7 +253,13 @@ def test_title_wins_over_the_number(requests_mock):
     pack = [_item(f'Kim Possible - S02E{n:02} - {name}.srt', SECOND) for n, name in (
         (10, 'The Fearless Ferret'), (11, 'Vir-Tu-Ron'), (12, 'Exchange'))]
     Server(requests_mock, pack)
-    assert _names(_episode(2, 10, 'Vir-Tu-Ron')) == ['Kim Possible - S02E11 - Vir-Tu-Ron.srt']
+    video = _episode(2, 10, 'Vir-Tu-Ron')
+    subtitle, = _find(video)
+    assert subtitle.filename == 'Kim Possible - S02E11 - Vir-Tu-Ron.srt'
+    # The file itself says E11, not E10: it must not claim an episode match it didn't earn just because
+    # it was the one selected (it's still correct for this request on the strength of its title alone).
+    assert 'season' in subtitle.matches
+    assert 'episode' not in subtitle.matches
 
 
 def test_slightly_different_title_is_accepted(requests_mock):

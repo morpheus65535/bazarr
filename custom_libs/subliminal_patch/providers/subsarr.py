@@ -2,6 +2,7 @@
 import logging
 import re
 import time
+from collections import Counter
 from difflib import SequenceMatcher
 
 from babelfish import language_converters
@@ -158,6 +159,8 @@ class _ParsedName:
         if self.title_season is not None:
             return (self.title_season, self.episode) == (video.season, video.episode)
         if not video.season:
+            # A bare number is too ambiguous for a special (it could be an OVA, a disc, anything):
+            # specials only match through an explicit season marker (S00E01) or the title's own season.
             return False
         absolute = getattr(video, 'absolute_episode', None)
         if absolute:
@@ -172,13 +175,17 @@ class _ParsedName:
         return _normalize(self.name) == wanted
 
     def has_title(self, wanted):
+        # has_title() marks a pack "confirmed", which sets the reference episode set and can reject
+        # correctly numbered files from other packs. A loose ratio risks confirming the wrong episode
+        # ("Walk of Doom" vs. "Talk of Doom"), so only near-identical titles count beyond exact/prefix.
         names = {_normalize(self.name), _normalize(_PARENTHESES.sub(' ', self.name))} - {''}
         return any(name == wanted or name.startswith(wanted + ' ') or
-                   SequenceMatcher(None, name, wanted).ratio() >= 0.75 for name in names)
+                   SequenceMatcher(None, name, wanted).ratio() >= 0.92 for name in names)
 
 
 def _select_episode(items, video):
-    """Return the items that belong to the episode.
+    """Return the parsed names that belong to the episode, each still carrying what its own file name said
+    about its season and episode (so a caller never has to assume every result is the episode asked for).
 
     Subscene has no episode numbers: a page covers a season (or a whole show) and only the file names tell the episodes
     apart. Uploads also count differently, for example when one splits double episodes. File names that carry the title
@@ -223,19 +230,20 @@ def _select_episode(items, video):
             continue
         others.append(p)
 
-    selected = [p.item for p in confirmed + renumbered + others]
+    selected = confirmed + renumbered + others
     if selected:
         return selected
 
     # A file name without any number: rely on the release names if the file was uploaded on its own
-    single = {pack for pack in {p.pack for p in parsed} if sum(q.pack == pack for q in parsed) == 1}
+    pack_counts = Counter(p.pack for p in parsed)
+    single = {pack for pack, count in pack_counts.items() if count == 1}
     for p in parsed:
         if p.episode is None and p.pack in single:
             releases = p.item.get('releases')
             found = {(int(s), int(e)) for release in (releases if isinstance(releases, list) else [])
                      for s, e, _ in _SEASON_EPISODE.findall(str(release))}
             if found == {(video.season, video.episode)}:
-                selected.append(p.item)
+                selected.append(p)
     return selected
 
 
@@ -385,8 +393,6 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
         is_episode = isinstance(video, Episode)
         title = video.series if is_episode else video.title
         imdb_id = video.series_imdb_id if is_episode else video.imdb_id
-        season = video.season if is_episode else None
-        episode = video.episode if is_episode else None
 
         subtitles = []
         lang_names = set()
@@ -419,11 +425,13 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
             items = [item for item in items if (item.get('format') or 'srt').lower() in SUBTITLE_FORMATS and
                      not _PARTIAL.search(item.get('filename') or '')]
             if is_episode:
-                items = _select_episode(items, video)
+                # Each file's own season/episode (parsed from its name), not video.season/video.episode: a
+                # file that wasn't actually confirmed as the right one must not claim a match it didn't earn.
+                selection = [(p.item, p.season, p.episode) for p in _select_episode(items, video)]
             else:
-                items = [item for item in items if not _DISC.search(item.get('filename') or '')]
+                selection = [(item, None, None) for item in items if not _DISC.search(item.get('filename') or '')]
 
-            for item in items:
+            for item, file_season, file_episode in selection:
                 try:
                     lang_obj = Language(*language_converters['subsarr'].reverse(lang_name))
                 except ConfigurationError:
@@ -446,8 +454,8 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
                     title=item.get('title', ''),
                     releases=releases,
                     filename=item.get('filename', ''),
-                    season=season,
-                    episode=episode,
+                    season=file_season,
+                    episode=file_episode,
                     imdb_match=bool(imdb_id) and item.get('imdb_id') == imdb_id,
                 )
                 subtitle.get_matches(video)
