@@ -38,6 +38,19 @@ def test_status_sends_no_sportarr_version_when_sportarr_is_off(api_client, api_k
     assert response.json["data"]["sportarr_version"] == ""
 
 
+@pytest.mark.parametrize("enabled", [False, True], ids=["unset", "set"])
+def test_status_reports_oidc_insecure_transport(api_client, api_key, status_api, monkeypatch, enabled):
+    if enabled:
+        monkeypatch.setenv("OAUTHLIB_INSECURE_TRANSPORT", "1")
+    else:
+        monkeypatch.delenv("OAUTHLIB_INSECURE_TRANSPORT", raising=False)
+
+    response = api_client.get("/api/system/status", headers={"X-API-KEY": api_key})
+
+    assert response.status_code == 200
+    assert response.json["data"]["oidc_insecure_transport"] is enabled
+
+
 @pytest.mark.parametrize('health, expected', [
     ({'status': 'healthy', 'version': '4.1.12', 'build': '4.1.12.1122'}, '4.1.12.1122'),
     ({'status': 'healthy', 'version': '4.1.12'}, '4.1.12'),

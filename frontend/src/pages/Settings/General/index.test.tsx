@@ -126,14 +126,24 @@ const setupMocks = () => {
   });
 };
 
-const renderPage = (clipboard?: {
-  copy: typeof vitest.fn;
-  copied: boolean;
-  error: unknown;
-}) => {
+const renderPage = (
+  clipboard?: {
+    copy: typeof vitest.fn;
+    copied: boolean;
+    error: unknown;
+  },
+  statusData: Partial<System.Status> = {},
+) => {
   setupMocks();
   if (clipboard) {
     mockedUseClipboard.mockReturnValue(clipboard);
+  }
+  if (Object.keys(statusData).length > 0) {
+    mockedUseSystemStatus.mockReturnValue({
+      data: { cpu_cores: 4, ...statusData },
+      isLoading: false,
+      isRefetching: false,
+    });
   }
   return customRender(<SettingsGeneralView />);
 };
@@ -218,6 +228,42 @@ describe("SettingsGeneralView", () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("textbox", { name: "Username" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/it cannot be set from this page/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows an insecure transport warning when the server enables it", async () => {
+    renderPage(undefined, { oidc_insecure_transport: true });
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    );
+    fireEvent.click(
+      screen.getByRole("option", {
+        hidden: true,
+        name: "OpenID Connect (OIDC)",
+      }),
+    );
+
+    expect(screen.getByText("Insecure transport enabled")).toBeInTheDocument();
+    expect(screen.getByText(/not protected by TLS/)).toBeInTheDocument();
+  });
+
+  it("hides the insecure transport warning when the server does not enable it", async () => {
+    renderPage();
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    );
+    fireEvent.click(
+      screen.getByRole("option", {
+        hidden: true,
+        name: "OpenID Connect (OIDC)",
+      }),
+    );
+
+    expect(
+      screen.queryByText("Insecure transport enabled"),
     ).not.toBeInTheDocument();
   });
 

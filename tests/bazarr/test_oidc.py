@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import logging
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -27,14 +28,13 @@ def signing_key():
     return public.save_pkcs1(), private.save_pkcs1()
 
 
-@pytest.fixture
-def provider(requests_mock, signing_key):
+def make_provider(requests_mock, signing_key, issuer=ISSUER, callback=CALLBACK):
     public, private = signing_key
     metadata = {
-        'issuer': ISSUER,
-        'authorization_endpoint': ISSUER + '/authorize',
-        'token_endpoint': ISSUER + '/token',
-        'jwks_uri': ISSUER + '/jwks',
+        'issuer': issuer,
+        'authorization_endpoint': issuer + '/authorize',
+        'token_endpoint': issuer + '/token',
+        'jwks_uri': issuer + '/jwks',
         'id_token_signing_alg_values_supported': ['RS256', 'ES256'],
         'code_challenge_methods_supported': ['S256'],
         'token_endpoint_auth_methods_supported': ['none', 'client_secret_basic', 'client_secret_post'],
@@ -43,19 +43,19 @@ def provider(requests_mock, signing_key):
     public_jwk.update(kid='test-key', use='sig', alg='RS256')
     state = SimpleNamespace(metadata=metadata, jwks={'keys': [public_jwk]}, overrides={},
                             omit=[], algorithm='RS256', private=private, authorization=None, calls=[], scope=None)
-    requests_mock.get(ISSUER + '/.well-known/openid-configuration', json=lambda *_: state.metadata)
-    requests_mock.get(ISSUER + '/jwks', json=lambda *_: state.jwks)
+    requests_mock.get(issuer + '/.well-known/openid-configuration', json=lambda *_: state.metadata)
+    requests_mock.get(issuer + '/jwks', json=lambda *_: state.jwks)
 
     def exchange(request, context):
         body = parse_qs(request.text)
         state.calls.append(request)
         assert body['code'] == ['authorization-code']
-        assert body['redirect_uri'] == [CALLBACK]
+        assert body['redirect_uri'] == [callback]
         verifier = body['code_verifier'][0]
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).rstrip(b'=').decode()
         assert challenge == state.authorization['code_challenge'][0]
         claims = {
-            'iss': ISSUER, 'aud': 'bazarr', 'sub': 'allowed-subject',
+            'iss': issuer, 'aud': 'bazarr', 'sub': 'allowed-subject',
             'nonce': state.authorization['nonce'][0], 'iat': int(time.time()), 'exp': int(time.time()) + 300,
         }
         claims.update(state.overrides)
@@ -67,8 +67,13 @@ def provider(requests_mock, signing_key):
             token['scope'] = state.scope
         return token
 
-    requests_mock.post(ISSUER + '/token', json=exchange)
+    requests_mock.post(issuer + '/token', json=exchange)
     return state
+
+
+@pytest.fixture
+def provider(requests_mock, signing_key):
+    return make_provider(requests_mock, signing_key)
 
 
 @pytest.fixture
@@ -119,16 +124,16 @@ def oidc_app(monkeypatch):
     form_sessions.revoke_all_form_sessions()
 
 
-def start(client, provider, return_to='/series?wanted=true'):
+def start(client, provider, return_to='/series?wanted=true', issuer=ISSUER):
     response = client.get('/bazarr/auth/oidc/login', query_string={'returnTo': return_to}, base_url=BASE_URL)
     assert response.status_code == 302
-    assert response.location.startswith(ISSUER + '/authorize?')
+    assert response.location.startswith(issuer + '/authorize?')
     provider.authorization = parse_qs(urlsplit(response.location).query)
     return response
 
 
-def finish(client, provider, **params):
-    query = {'state': provider.authorization['state'][0], 'code': 'authorization-code', 'iss': ISSUER}
+def finish(client, provider, issuer=ISSUER, **params):
+    query = {'state': provider.authorization['state'][0], 'code': 'authorization-code', 'iss': issuer}
     query.update(params)
     return client.get('/bazarr/auth/oidc/callback?' + urlencode(query), base_url=BASE_URL)
 
@@ -137,7 +142,8 @@ def injected(client):
     return json.loads(client.get('/bazarr/', base_url=BASE_URL).text)
 
 
-def test_login_uses_pkce_nonce_and_secure_cookie(oidc_app, provider):
+def test_login_uses_pkce_nonce_and_secure_cookie(oidc_app, provider, monkeypatch):
+    monkeypatch.delenv('OAUTHLIB_INSECURE_TRANSPORT', raising=False)
     client = oidc_app.test_client()
     response = start(client, provider)
     params = provider.authorization
@@ -150,6 +156,37 @@ def test_login_uses_pkce_nonce_and_secure_cookie(oidc_app, provider):
     cookie = response.headers['Set-Cookie']
     assert 'Secure' in cookie and 'HttpOnly' in cookie and 'SameSite=Lax' in cookie
     assert oidc._pending[params['state'][0]].client._code_verifier not in cookie
+
+
+@pytest.mark.parametrize('insecure, scheme, secure', [
+    (False, 'https', True),
+    (True, 'https', True),
+    (True, 'http', False),
+], ids=['unset-https', 'set-https', 'set-http'])
+def test_session_cookie_secure_follows_request_scheme(oidc_app, provider, monkeypatch, insecure, scheme, secure):
+    if insecure:
+        monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    else:
+        monkeypatch.delenv('OAUTHLIB_INSECURE_TRANSPORT', raising=False)
+    client = oidc_app.test_client()
+    response = client.get('/bazarr/auth/oidc/login', base_url=f'{scheme}://bazarr.example.test')
+    assert response.status_code == 302
+    assert response.location.startswith(ISSUER + '/authorize?')
+    cookie = response.headers['Set-Cookie']
+    assert ('Secure' in cookie) is secure
+    assert 'HttpOnly' in cookie
+
+
+def test_session_cookie_stays_secure_behind_tls_proxy_with_insecure_transport(oidc_app, provider, monkeypatch):
+    from app import config
+    monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    monkeypatch.setattr(config.settings.general, 'trusted_proxy', ['127.0.0.1'])
+    client = oidc_app.test_client()
+    response = client.get('/bazarr/auth/oidc/login', base_url='http://bazarr.example.test',
+                          headers={'X-Forwarded-Proto': 'https'})
+    assert response.status_code == 302
+    assert response.location.startswith(ISSUER + '/authorize?')
+    assert 'Secure' in response.headers['Set-Cookie']
 
 
 def test_valid_identity_gets_session_and_return_path(oidc_app, provider):
@@ -329,8 +366,18 @@ def test_discovery_issuer_mismatch_fails_closed(oidc_app, provider):
 
 
 @pytest.mark.parametrize('field', ['authorization_endpoint', 'token_endpoint', 'jwks_uri'])
-def test_discovery_rejects_non_https_endpoints(oidc_app, provider, field):
+def test_discovery_rejects_non_https_endpoints(oidc_app, provider, monkeypatch, field):
+    monkeypatch.delenv('OAUTHLIB_INSECURE_TRANSPORT', raising=False)
     provider.metadata[field] = 'http://provider.example/'
+    response = oidc_app.test_client().get('/bazarr/auth/oidc/login', base_url=BASE_URL)
+    assert 'oidcError=failed' in response.location
+
+
+@pytest.mark.parametrize('field', ['authorization_endpoint', 'token_endpoint', 'jwks_uri'])
+@pytest.mark.parametrize('scheme', ['ftp', 'ws', 'wss'])
+def test_discovery_rejects_non_http_schemes_with_insecure_transport(oidc_app, provider, monkeypatch, field, scheme):
+    monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    provider.metadata[field] = f'{scheme}://provider.example/'
     response = oidc_app.test_client().get('/bazarr/auth/oidc/login', base_url=BASE_URL)
     assert 'oidcError=failed' in response.location
 
@@ -516,10 +563,77 @@ def test_empty_subject_list_cannot_be_saved(oidc_app, monkeypatch, memory_sessio
     {'oidc_redirect_uri': 'https://bazarr.example.test/auth/oidc/callback'},
     {'oidc_allowed_subjects': []}, {'oidc_allowed_subjects': ['']}, {'oidc_client_id': ''},
 ])
-def test_invalid_configuration_is_rejected(changes):
+def test_invalid_configuration_is_rejected(changes, monkeypatch):
+    monkeypatch.delenv('OAUTHLIB_INSECURE_TRANSPORT', raising=False)
     auth = SimpleNamespace(oidc_issuer=ISSUER, oidc_redirect_uri=CALLBACK,
                            oidc_client_id='bazarr', oidc_allowed_subjects=['allowed-subject'])
     for name, value in changes.items():
         setattr(auth, name, value)
     with pytest.raises(ValueError):
         oidc.validate_oidc_configuration(auth, '/bazarr')
+
+
+def test_insecure_transport_accepts_http_issuer_and_redirect_uri(monkeypatch):
+    monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    auth = SimpleNamespace(oidc_issuer='http://issuer.example',
+                           oidc_redirect_uri='http://bazarr.example.test/bazarr/auth/oidc/callback',
+                           oidc_client_id='bazarr', oidc_allowed_subjects=['allowed-subject'])
+    oidc.validate_oidc_configuration(auth, '/bazarr')
+
+
+@pytest.mark.parametrize('scheme', ['ftp', 'ws', 'wss', 'file'])
+def test_non_http_schemes_are_rejected_even_with_insecure_transport(monkeypatch, scheme):
+    monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    auth = SimpleNamespace(oidc_issuer=f'{scheme}://issuer.example', oidc_redirect_uri=CALLBACK,
+                           oidc_client_id='bazarr', oidc_allowed_subjects=['allowed-subject'])
+    with pytest.raises(ValueError):
+        oidc.validate_oidc_configuration(auth, '/bazarr')
+
+
+@pytest.mark.parametrize('insecure', [False, True], ids=['insecure-unset', 'insecure-set'])
+@pytest.mark.parametrize('scheme', ['https', 'http', 'ftp', 'ws', 'wss', 'file'])
+def test_allowed_oidc_url_scheme_rules(monkeypatch, insecure, scheme):
+    if insecure:
+        monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    else:
+        monkeypatch.delenv('OAUTHLIB_INSECURE_TRANSPORT', raising=False)
+    expected = scheme == 'https' or (scheme == 'http' and insecure)
+    assert oidc._allowed_oidc_url(f'{scheme}://provider.example/path') is expected
+
+
+@pytest.mark.parametrize('url', ['http://user:pass@provider.example/', 'http://provider.example/#fragment',
+                                 'http:///path', 'https://user:pass@provider.example/'])
+def test_insecure_transport_still_rejects_credentials_and_fragments(monkeypatch, url):
+    monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    assert oidc._allowed_oidc_url(url) is False
+
+
+def test_insecure_transport_allows_http_issuer_endpoints_and_redirect(oidc_app, requests_mock, signing_key, monkeypatch):
+    monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    from app import config
+    issuer = 'http://id.example.test'
+    callback = 'http://bazarr.example.test/bazarr/auth/oidc/callback'
+    config.settings.auth.oidc_issuer = issuer
+    config.settings.auth.oidc_redirect_uri = callback
+    http_provider = make_provider(requests_mock, signing_key, issuer, callback)
+    client = oidc_app.test_client()
+    start(client, http_provider, issuer=issuer)
+    response = finish(client, http_provider, issuer=issuer)
+    assert response.location == '/bazarr/series?wanted=true'
+    assert client.get('/protected', base_url=BASE_URL).status_code == 200
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_insecure_transport_startup_warning(monkeypatch, caplog, enabled):
+    from app import app as app_module
+    from app.database import database
+    if enabled:
+        monkeypatch.setenv('OAUTHLIB_INSECURE_TRANSPORT', '1')
+    else:
+        monkeypatch.delenv('OAUTHLIB_INSECURE_TRANSPORT', raising=False)
+    database.close()
+    with caplog.at_level(logging.WARNING):
+        app_module.create_app()
+    assert ('OAUTHLIB_INSECURE_TRANSPORT is set' in caplog.text) is enabled
+    if enabled:
+        assert 'not protected by TLS' in caplog.text

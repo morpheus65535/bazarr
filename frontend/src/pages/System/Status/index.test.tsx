@@ -40,6 +40,7 @@ const baseStatus: System.Status = {
   start_time: 0,
   timezone: "UTC",
   cpu_cores: 4,
+  oidc_insecure_transport: false,
 };
 
 const setupMocks = (

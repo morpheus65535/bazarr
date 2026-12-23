@@ -1,11 +1,13 @@
 import { FunctionComponent, useState } from "react";
-import { Group as MantineGroup } from "@mantine/core";
+import { Alert, Group as MantineGroup } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
   faCheck,
   faClipboard,
   faSync,
+  faTriangleExclamation,
 } from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { range } from "lodash";
 import { useSystemStatus } from "@/apis/hooks";
 import {
@@ -124,11 +126,28 @@ const SettingsGeneralView: FunctionComponent = () => {
           settingKey="settings-auth-type"
           on={(value) => value === "oidc"}
         >
+          {status?.oidc_insecure_transport && (
+            <Alert
+              variant="light"
+              color="warning"
+              title="Insecure transport enabled"
+              icon={<FontAwesomeIcon icon={faTriangleExclamation} />}
+            >
+              OAUTHLIB_INSECURE_TRANSPORT is active on the server. OIDC traffic
+              and session cookies are not protected by TLS on plain HTTP
+              requests. Use this only on a trusted network, such as behind a
+              VPN.
+            </Alert>
+          )}
           <Message>
             OIDC disables local password login. API keys continue to work.
           </Message>
           <Text label="Issuer URL" settingKey="settings-auth-oidc_issuer" />
-          <Message>HTTPS issuer URL from your OpenID Connect provider.</Message>
+          <Message>
+            HTTPS issuer URL from your OpenID Connect provider. http:// is
+            allowed only when the server runs with OAUTHLIB_INSECURE_TRANSPORT
+            set.
+          </Message>
           <Text label="Client ID" settingKey="settings-auth-oidc_client_id" />
           <Text
             label="Redirect URI"
@@ -136,8 +155,10 @@ const SettingsGeneralView: FunctionComponent = () => {
           />
           <Message>
             Your public HTTPS Bazarr URL followed by /auth/oidc/callback.
-            Include the base URL, if configured, and register this exact URI
-            with your provider. The client must support PKCE with S256.
+            http:// is allowed only when the server runs with
+            OAUTHLIB_INSECURE_TRANSPORT set. Include the base URL, if
+            configured, and register this exact URI with your provider. The
+            client must support PKCE with S256.
           </Message>
           <Chips
             label="Allowed subjects"
@@ -156,6 +177,13 @@ const SettingsGeneralView: FunctionComponent = () => {
             Leave blank for a public client. For a confidential client, supply
             the secret through this file or the BAZARR_OIDC_CLIENT_SECRET
             environment variable.
+          </Message>
+          <Message>
+            OAUTHLIB_INSECURE_TRANSPORT is set in the environment of the Bazarr
+            process; it cannot be set from this page. When set, OIDC endpoints
+            and the redirect URI may use http://, and session cookies are not
+            marked Secure on plain HTTP requests. Use it only on a trusted
+            network, such as behind a VPN.
           </Message>
         </CollapseBox>
         <Text
