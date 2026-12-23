@@ -1,90 +1,245 @@
-# -*- coding: utf-8 -*-
 """Subtis provider for subliminal."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import struct
-from json import JSONDecodeError
-from typing import TYPE_CHECKING
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from guessit import guessit
-from requests import Session
-from requests.exceptions import HTTPError, RequestException, Timeout
-from subliminal.video import Episode, Movie
+from requests import Response, Session
+from requests.exceptions import RequestException, Timeout
+from subliminal.exceptions import ServiceUnavailable
+from subliminal.utils import hash_opensubtitles
+from subliminal.video import Movie
 from subliminal_patch.providers import Provider
 from subliminal_patch.subtitle import Subtitle, guess_matches
 from subzero.language import Language
 
 if TYPE_CHECKING:
-    from subliminal.video import Video as SubtitleVideo
+    from subliminal.video import Video
 
-__version__ = "0.9.2"
+API_BASE = "https://api.subt.is/v2"
+SRT_MEDIA_TYPE = "application/x-subrip"
+MATCH_METHODS = ("oshash", "filebytes", "filename")
+OSHASH_PATTERN = re.compile(r"[0-9a-f]{16}")
+IMDB_ID_PATTERN = re.compile(r"tt[0-9]{7,10}")
+
+FOUND = "found"
+NONE = "none"
+UNAVAILABLE = "unavailable"
+
+
+def read_answer(status: int, body: bytes, found: Any) -> tuple[str, Any]:
+    """
+    Classify an answer of the /v2 API by the rule every Subtis client follows.
+
+    `found` is what the route's parser made of the body, None when it does not fit. Returns
+    `(kind, value)`:
+
+    - `FOUND` and `found`: a 2xx whose body fits the route.
+    - `NONE` and the API's message: a 400 or 404 whose body is the API's JSON error,
+      `{"message": "..."}`. There is nothing for this request.
+    - `UNAVAILABLE` and what went wrong: anything else. A plain 404 (a host without /v2), 401,
+      403, 409, 429, a 5xx, a redirect or a body that does not fit. A network error or a timeout
+      is unavailable too: the client says so without calling this.
+
+    The value of `UNAVAILABLE` never includes the body, so it can be logged.
+    """
+    if 200 <= status < 300:
+        if found is not None:
+            return FOUND, found
+        return UNAVAILABLE, f"Unexpected answer (HTTP {status})"
+    if status in (400, 404):
+        message = api_error_message(body)
+        if message is not None:
+            return NONE, message
+    return UNAVAILABLE, f"HTTP {status}"
+
+
+def api_error_message(body: bytes) -> str | None:
+    """The message of the API's JSON error, `{"message": "..."}`, or None for any other body."""
+    try:
+        error = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) else None
+
+
+def read_match(status: int, body: bytes, api_base: str = API_BASE) -> tuple[str, Any]:
+    """An answer of `/v2/subtitles/match`. Found is the match, a dict that `parse_match` checked."""
+    found = parse_match(body, api_base) if 200 <= status < 300 else None
+    return read_answer(status, body, found)
+
+
+def parse_match(body: bytes, api_base: str = API_BASE) -> dict[str, Any] | None:
+    """
+    The match in a `/v2/subtitles/match` body, or None when it does not fit.
+
+    It fits with positive pair IDs, the lookup that found it, an SRT, and as `subtitle_link` the
+    pair's download link on this API, the only URL a client fetches. `is_synced`, `imdb_id` and
+    `releases` are optional.
+    """
+    try:
+        match = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(match, dict):
+        return None
+    torrent_id, subtitle_id = match.get("torrent_id"), match.get("subtitle_id")
+    releases = match.get("releases", [])
+    link = match.get("subtitle_link")
+    if (
+        type(torrent_id) is int
+        and torrent_id > 0
+        and type(subtitle_id) is int
+        and subtitle_id > 0
+        and match.get("matched_by") in MATCH_METHODS
+        and match.get("file_extension", "srt") == "srt"
+        and isinstance(match.get("imdb_id", ""), str)
+        and isinstance(releases, list)
+        and all(isinstance(release, str) for release in releases)
+        and link == download_link(torrent_id, subtitle_id, api_base)
+    ):
+        return match
+    return None
+
+
+def read_srt(status: int, content_type: str, body: bytes) -> tuple[str, Any]:
+    """
+    An answer of a route that serves the SRT itself: `/v2/subtitles/auto` and a download link.
+
+    Found is the SRT's bytes, served as `application/x-subrip`.
+    """
+    served = media_type(content_type) == SRT_MEDIA_TYPE and is_srt(body)
+    return read_answer(status, body, body if served else None)
+
+
+def is_srt(body: bytes) -> bool:
+    """Whether the body starts like an SRT: a cue number or time, never HTML or JSON."""
+    text = body.lstrip(b"\xef\xbb\xbf").lstrip()
+    return text[:1].isdigit() and b"-->" in text
+
+
+def media_type(content_type: str) -> str:
+    """The media type of a Content-Type header, without its parameters."""
+    return content_type.split(";", 1)[0].strip().lower()
+
+
+def download_link(torrent_id: int, subtitle_id: int, api_base: str = API_BASE) -> str:
+    """The pair's download link. Fetching it counts a download."""
+    return f"{api_base}/torrents/{torrent_id}/subtitles/{subtitle_id}/download"
+
+
+def imdb_id_of(value: object) -> str | None:
+    """An IMDb ID such as `tt0133093`, or None for anything else (a TMDb ID, an empty string)."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if IMDB_ID_PATTERN.fullmatch(value) else None
+
+
+def video_query(
+    client: str,
+    client_version: str,
+    filename: str,
+    filebytes: int | None = None,
+    oshash: str | None = None,
+    imdb_id: str | None = None,
+) -> dict[str, str]:
+    """
+    The query of `/v2/subtitles/match` and `/v2/subtitles/auto`.
+
+    It holds what the client knows of the video, its exact file name, size and OpenSubtitles
+    hash, the movie's IMDb ID when the host knows it, and who asks. It leaves out what is unknown
+    or malformed, which the API would reject.
+    """
+    query = {"filename": filename} if filename else {}
+    if type(filebytes) is int and filebytes > 0:
+        query["filebytes"] = str(filebytes)
+    if isinstance(oshash, str) and OSHASH_PATTERN.fullmatch(oshash.lower()):
+        query["oshash"] = oshash.lower()
+    movie = imdb_id_of(imdb_id)
+    if movie is not None:
+        query["imdb_id"] = movie
+    query["client"] = client
+    query["client_version"] = client_version
+    return query
+
+
+__version__ = "2.0.0"
 
 logger = logging.getLogger(__name__)
 
-API_BASE_URL = "https://api.subt.is/v1"
+SITE_URL = "https://subtis.io"
 USER_AGENT = f"Bazarr/Subtis/{__version__}"
-REQUEST_TIMEOUT_SECONDS = 10
+REQUEST_TIMEOUT_SECONDS = 20
 DOWNLOAD_TIMEOUT_SECONDS = 30
+
+# Bazarr's "Spanish" and "Spanish (Latino)" (its custom language `ea`)
+SPANISH = Language.fromalpha2("es")
+SPANISH_LANGUAGES = {SPANISH, Language("spa", "MX")}
 
 
 class SubtisSubtitle(Subtitle):
-    """Subtitle representation for the Subtis provider.
-
-    Represents a Spanish subtitle from the subt.is API with metadata
-    for matching against video files.
-    """
+    """Subtis Subtitle."""
 
     provider_name: str = "subtis"
-    hash_verifiable: bool = True
 
-    def __init__(
-        self,
-        language: Language,
-        video: Movie,
-        page_link: str,
-        title: str,
-        download_url: str,
-        is_synced: bool = True,
-        search_method: str | None = None,
-    ) -> None:
+    def __init__(self, language: Language, match: dict[str, Any]) -> None:
+        # The subtitle's page on the website: opening it downloads nothing
+        page_link = (
+            f"{SITE_URL}/subtitle/pair/{match['torrent_id']}/{match['subtitle_id']}"
+        )
         super().__init__(language, hearing_impaired=False, page_link=page_link)
-        self.video = video
-        self.download_url = download_url
-        self.is_synced = is_synced
-        self._title = str(title).strip()
-        self.search_method = search_method
-        sync_indicator = "" if is_synced else " [fuzzy match]"
-        self.release_info = f"{self._title}{sync_indicator}"
+        self.subtitle_id = str(match["subtitle_id"])
+        self.download_url = match["subtitle_link"]
+        self.matched_by = match["matched_by"]
+        self.imdb_id = match.get("imdb_id")
+        self.release_info = ", ".join(match.get("releases", [])) or None
 
     @property
     def id(self) -> str:
-        return self.page_link
+        return self.subtitle_id
 
-    def get_matches(self, video: SubtitleVideo) -> set[str]:
+    def get_matches(self, video: Video) -> set[str]:
+        """Get the matches against the `video`.
+
+        The API picks the subtitle for this very file, so the file's own name gives the matches,
+        whatever releases it was made for. A hash match is the API's: the video's hash is a
+        torrent's file, so Bazarr keeps it as is (no `hash_verifiable`, which would check it
+        against that same name). When the API names the movie and it is the video's, that is an
+        `imdb_id` match.
+        """
         self.matches: set[str] = set()
 
-        if isinstance(video, Movie):
-            if self.search_method == "hash":
-                self.matches.add("hash")
-            else:
-                self.matches |= guess_matches(video, guessit(self._title, {"type": "movie"}))
+        if not isinstance(video, Movie):
+            return self.matches
+
+        if self.matched_by == "oshash":
+            self.matches.add("hash")
+
+        if self.imdb_id and self.imdb_id == getattr(video, "imdb_id", None):
+            self.matches.add("imdb_id")
+
+        self.matches |= guess_matches(
+            video, guessit(os.path.basename(video.name), {"type": "movie"})
+        )
 
         return self.matches
 
 
 class SubtisProvider(Provider):
-    """Subtis subtitle provider for Spanish language subtitles.
+    """Subtis Provider.
 
-    Searches the subt.is API for subtitles using a cascade of increasingly
-    broad matching strategies (hash -> bytes -> filename -> alternative).
-    Currently supports movies only.
+    Provides Spanish subtitles for movies from the subt.is API.
     """
 
-    languages: set[Language] = {Language.fromalpha2("es")}
+    languages: ClassVar[set[Language]] = SPANISH_LANGUAGES
     video_types: tuple[type[Movie], ...] = (Movie,)
     provider_name: str = "subtis"
     version: str = __version__
@@ -94,232 +249,91 @@ class SubtisProvider(Provider):
 
     def initialize(self) -> None:
         self.session = Session()
-        self.session.headers.update(
-            {
-                "User-Agent": USER_AGENT,
-                "Accept": "application/json",
-            }
-        )
+        self.session.headers["User-Agent"] = USER_AGENT
+        self.session.headers["Accept"] = "application/json"
 
     def terminate(self) -> None:
         if self.session is not None:
             self.session.close()
             self.session = None
 
-    def _encode_filename(self, filename: str) -> str:
-        return quote(filename, safe="")
-
-    def _build_hash_url(self, video_hash: str) -> str:
-        return f"{API_BASE_URL}/subtitle/find/file/hash/{video_hash}"
-
-    def _build_bytes_url(self, file_size: int) -> str:
-        return f"{API_BASE_URL}/subtitle/find/file/bytes/{file_size}"
-
-    def _build_filename_url(self, filename: str) -> str:
-        encoded = self._encode_filename(filename)
-        return f"{API_BASE_URL}/subtitle/find/file/name/{encoded}"
-
-    def _build_alternative_url(self, filename: str) -> str:
-        encoded = self._encode_filename(filename)
-        return f"{API_BASE_URL}/subtitle/file/alternative/{encoded}"
-
-    def _compute_video_hash(self, file_path: str) -> str | None:
-        """Compute OpenSubtitles hash for a video file.
-
-        Hash is: size + checksum(first 64KB) + checksum(last 64KB)
-        """
-        try:
-            file_size = os.path.getsize(file_path)
-            if file_size <= 0:
-                return None
-
-            def _checksum_at(offset: int, length: int) -> int:
-                checksum = 0
-                with open(file_path, "rb") as handle:
-                    handle.seek(offset)
-                    data = handle.read(length)
-                if not data:
-                    return 0
-                padding = (8 - (len(data) % 8)) % 8
-                if padding:
-                    data += b"\0" * padding
-                for chunk in struct.iter_unpack("<Q", data):
-                    checksum += chunk[0]
-                return checksum
-
-            chunk_size = min(65536, file_size)
-            head_sum = _checksum_at(0, chunk_size)
-            tail_offset = max(file_size - chunk_size, 0)
-            tail_sum = _checksum_at(tail_offset, chunk_size)
-
-            file_hash = (file_size + head_sum + tail_sum) & 0xFFFFFFFFFFFFFFFF
-            return f"{file_hash:016x}"
-        except OSError as error:
-            logger.warning("Unable to compute hash for %s: %s", file_path, error)
-            return None
-
-    def _parse_api_response(
-        self,
-        response_data: dict[str, object],
-    ) -> tuple[str, str] | None:
-        """Extract subtitle link and title from API response.
-
-        Expects response in format:
-            {"subtitle": {"subtitle_link": "..."}, "title": {"title_name": "..."}}
-
-        Returns:
-            Tuple of (subtitle_link, title_name), or None if required fields
-            are missing. Uses "Unknown" as fallback for missing title_name.
-        """
-        if not isinstance(response_data, dict):
-            return None
-
-        subtitle_data = response_data.get("subtitle")
-        if not isinstance(subtitle_data, dict):
-            return None
-
-        subtitle_link = subtitle_data.get("subtitle_link")
-        if not isinstance(subtitle_link, str) or not subtitle_link:
-            return None
-
-        title_data = response_data.get("title", {})
-        title_name = (
-            title_data.get("title_name", "Unknown")
-            if isinstance(title_data, dict)
-            else "Unknown"
-        )
-
-        return subtitle_link, str(title_name)
-
-    def _fetch_subtitle(
-        self,
-        url: str,
-        filename: str,
-    ) -> tuple[str, str] | None:
-        """Fetch and parse subtitle from URL.
-
-        Returns tuple of (subtitle_link, title_name) or None if not found.
-        """
+    def _get(
+        self, url: str, timeout: int, params: dict[str, str] | None = None
+    ) -> Response:
+        """GET a URL, raising when the API cannot be reached."""
         if self.session is None:
-            logger.warning("Session not initialized")
-            return None
+            raise RuntimeError("Provider not initialized")
 
+        # Bazarr logs what this raises. It throttles after five ServiceUnavailable in two
+        # minutes, but for an hour after one Timeout, once its session has tried three times
         try:
-            response = self.session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-            data = response.json()
-            return self._parse_api_response(data)
+            return self.session.get(
+                url, params=params, timeout=timeout, allow_redirects=False
+            )
         except Timeout:
-            logger.warning("Request timed out for %s", filename)
-        except HTTPError as error:
-            if error.response.status_code != 404:
-                logger.warning("HTTP %s for %s", error.response.status_code, filename)
-        except RequestException as error:
-            logger.warning("Network error for %s: %s", filename, error)
-        except JSONDecodeError as error:
-            logger.warning("Invalid JSON response for %s: %s", filename, error)
-        return None
+            raise Timeout("Subtis request timed out") from None
+        except RequestException:
+            raise ServiceUnavailable("Network error") from None
 
-    def query(self, language: Language, video: Movie | Episode) -> list[SubtisSubtitle]:
-        if not video.name:
-            logger.warning("Missing video name")
-            return []
+    def query(self, video: Movie, language: Language) -> list[SubtisSubtitle]:
+        """Ask for the video's subtitle with everything Bazarr knows of it, in one request."""
+        try:
+            video_hash = video.hashes.get("opensubtitlescom") or hash_opensubtitles(
+                video.name
+            )
+        except (OSError, ValueError, struct.error):
+            # No such file, a path the system refuses, or a file that shrank while read
+            video_hash = None
 
-        filename = os.path.basename(video.name)
-
-        video_hash: str | None = None
-        if os.path.exists(video.name):
-            video_hash = self._compute_video_hash(video.name)
-
-        cascade_steps: list[tuple[str, bool, str]] = []
-        if video_hash:
-            cascade_steps.append((self._build_hash_url(video_hash), True, "hash"))
-        if video.size:
-            cascade_steps.append((self._build_bytes_url(video.size), True, "bytes"))
-        cascade_steps.append((self._build_filename_url(filename), True, "name"))
-        cascade_steps.append(
-            (self._build_alternative_url(filename), False, "alternative")
+        params = video_query(
+            "bazarr",
+            __version__,
+            os.path.basename(video.name),
+            video.size,
+            video_hash,
+            getattr(video, "imdb_id", None),
         )
+        response = self._get(
+            f"{API_BASE}/subtitles/match", REQUEST_TIMEOUT_SECONDS, params
+        )
+        kind, match = read_match(response.status_code, response.content)
+        if kind == NONE:
+            logger.debug("No subtitle (HTTP %s): %s", response.status_code, match)
+            return []
+        if kind == UNAVAILABLE:
+            raise ServiceUnavailable(match)
 
-        for url, is_synced, method in cascade_steps:
-            parsed = self._fetch_subtitle(url, filename)
-            if parsed:
-                subtitle_link, title_name = parsed
-                logger.debug(
-                    "Found subtitle via cascade search (%s) for %s",
-                    method,
-                    filename,
-                )
-                return [
-                    SubtisSubtitle(
-                        language=language,
-                        video=video,
-                        page_link=url,
-                        title=title_name,
-                        download_url=subtitle_link,
-                        is_synced=is_synced,
-                        search_method=method,
-                    )
-                ]
-
-        logger.info("No subtitle found for %s", filename)
-        return []
+        logger.debug("Found subtitle by %s", match["matched_by"])
+        return [SubtisSubtitle(language, match)]
 
     def list_subtitles(
-        self,
-        video: Movie | Episode,
-        languages: set[Language],
+        self, video: Video, languages: set[Language]
     ) -> list[SubtisSubtitle]:
-        if isinstance(video, Episode):
-            logger.debug("TV show support not yet implemented")
+        """List all the subtitles for the video."""
+        if not isinstance(video, Movie) or not languages:
             return []
 
-        subtitles: list[SubtisSubtitle] = []
-        for language in languages:
-            subtitles.extend(self.query(language, video))
-        return subtitles
+        # Subtis has one Spanish subtitle per video, of no known variant: one request, one result,
+        # labelled plain Spanish when that is wanted
+        return self.query(
+            video, SPANISH if SPANISH in languages else min(languages, key=str)
+        )
 
     def download_subtitle(self, subtitle: SubtisSubtitle) -> None:
-        """Download subtitle content from the API.
+        """Download the content of the subtitle, which counts a download.
 
-        Fetches the subtitle file from subtitle.download_url and stores
-        the content in subtitle.content. Handles network errors gracefully.
+        When the API no longer has it, the content stays empty and Bazarr moves on.
         """
-        if self.session is None:
-            logger.warning("Session not initialized")
+        response = self._get(subtitle.download_url, DOWNLOAD_TIMEOUT_SECONDS)
+        kind, srt = read_srt(
+            response.status_code,
+            response.headers.get("Content-Type", ""),
+            response.content,
+        )
+        if kind == NONE:
+            logger.debug("Subtitle gone (HTTP %s): %s", response.status_code, srt)
             return
+        if kind == UNAVAILABLE:
+            raise ServiceUnavailable(srt)
 
-        if not subtitle.download_url:
-            logger.warning("No download URL available")
-            return
-
-        try:
-            response = self.session.get(
-                subtitle.download_url,
-                timeout=DOWNLOAD_TIMEOUT_SECONDS,
-            )
-            response.raise_for_status()
-
-            if not response.content:
-                logger.warning("Empty subtitle content")
-                return
-
-            subtitle.content = response.content
-
-        except Timeout:
-            logger.warning(
-                "Download timed out from %s",
-                subtitle.download_url,
-            )
-        except HTTPError as error:
-            logger.warning(
-                "HTTP error %s downloading from %s",
-                error.response.status_code,
-                subtitle.download_url,
-            )
-        except RequestException as error:
-            logger.warning(
-                "Network error downloading from %s: %s",
-                subtitle.download_url,
-                error,
-            )
+        subtitle.content = srt
