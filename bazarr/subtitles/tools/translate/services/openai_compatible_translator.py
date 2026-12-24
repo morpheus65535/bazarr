@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import socket
+import threading
 from collections import Counter
 from ipaddress import ip_address, ip_network
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -23,6 +24,27 @@ from sportarr.history import history_log_sports
 from ..core.translator_utils import add_translator_info, create_process_result
 
 logger = logging.getLogger(__name__)
+
+# Request fields some endpoints reject, and what to do when the endpoint names one in a
+# 400/422 response: remove it, or rename it to the replacement the endpoint asks for.
+# chat_template_kwargs is a vLLM/Ollama extension that schema-validating endpoints
+# (Groq, Mistral, OpenAI) reject; newer OpenAI models reject max_tokens in favour of
+# max_completion_tokens and only accept the default temperature.
+_REJECTED_FIELD_RULES = (
+    ('chat_template_kwargs', 'remove', None),
+    ('temperature', 'remove', None),
+    ('max_tokens', 'rename', 'max_completion_tokens'),
+)
+_MAX_FIELD_REJECTION_ATTEMPTS = 4
+
+# Adjustments learned from rejected fields, shared by every translation job and the
+# connection test so each endpoint/model pair is only probed once per process. The key
+# is the normalized chat completions URL plus the model; the API key is deliberately
+# not part of it. An entry is only written after an adjusted request succeeds, so a
+# failed or unrelated 400 cannot poison later requests. Changing the base URL or the
+# model selects a different entry, and restarting Bazarr clears everything.
+_endpoint_capabilities_cache: dict[tuple[str, str], dict[str, bool]] = {}
+_endpoint_capabilities_lock = threading.Lock()
 
 # Blocked even where ipaddress classifies them as private: "this network", link-local (cloud metadata
 # on IPv4 and IPv6), and the AWS IPv6 metadata range.
@@ -167,8 +189,57 @@ def _validate_redirect(response: requests.Response, **kwargs: object) -> request
     return response
 
 
-def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_lang, retry_instruction=None,
-                         capabilities=None):
+def _rejected_field(response):
+    """Return ``(param, message)`` describing a rejected request field, for retry decisions.
+
+    Prefers the structured ``error.param``/``error.message`` of an OpenAI-style error body so a
+    proxy echoing the request cannot trigger an adjustment for a field nobody rejected. Falls
+    back to a bounded slice of the raw body for endpoints that return plain text errors.
+    """
+    try:
+        error = response.json().get('error')
+    except (ValueError, AttributeError):
+        error = None
+    if isinstance(error, dict):
+        param = error.get('param')
+        message = error.get('message')
+        return (param if isinstance(param, str) else '',
+                message if isinstance(message, str) else '')
+    return '', response.text[:4000]
+
+
+def _field_rejection_matches(field, replacement, rejected_param, rejected_message):
+    if rejected_param and rejected_param != field:
+        # The endpoint named a different field; mentions of this one in the message
+        # are an echo, not a rejection.
+        return False
+    if field == 'temperature':
+        # Only drop temperature when the endpoint says it is unsupported, not when an
+        # error about another field merely echoes the request payload.
+        return rejected_param == 'temperature' or bool(re.search(
+            r'unsupported[^.,;\n]{0,60}temperature|temperature[^.,;\n]{0,60}(unsupported|not supported)',
+            rejected_message, re.IGNORECASE))
+    if replacement is not None:
+        # Only rename when the endpoint names the replacement, so third-party
+        # endpoints that only know the original field keep the current behavior.
+        return replacement in rejected_message and (
+            rejected_param == field or field in rejected_message)
+    return rejected_param == field or field in rejected_message
+
+
+def _cached_capabilities(url, model):
+    with _endpoint_capabilities_lock:
+        return dict(_endpoint_capabilities_cache.get((url, model), {}))
+
+
+def _remember_capabilities(url, model, learned):
+    if not learned:
+        return
+    with _endpoint_capabilities_lock:
+        _endpoint_capabilities_cache.setdefault((url, model), {}).update(learned)
+
+
+def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_lang, retry_instruction=None):
     base_url = base_url.strip()
     model = model.strip()
     if not base_url or not model:
@@ -192,34 +263,55 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
     if retry_instruction:
         system_prompt += f' {retry_instruction}'
     cue_payload = [{'id': index, 'text': cue} for index, cue in enumerate(cues, start=1)]
+    capabilities = _cached_capabilities(url, model)
     payload = {
         'model': model,
         'messages': [
             {'role': 'system', 'content': system_prompt},
             {'role': 'user', 'content': json.dumps(cue_payload, ensure_ascii=False)},
         ],
-        'temperature': 0.1,
-        'max_tokens': max(512, len(cues) * 128),
     }
-    if capabilities is None:
-        capabilities = {}
+    if capabilities.get('temperature', True):
+        payload['temperature'] = 0.1
+    token_limit = max(512, len(cues) * 128)
+    if capabilities.get('max_completion_tokens'):
+        payload['max_completion_tokens'] = token_limit
+    else:
+        payload['max_tokens'] = token_limit
     if capabilities.get('chat_template_kwargs', True):
         payload['chat_template_kwargs'] = {'enable_thinking': False}
     headers = {'Content-Type': 'application/json'}
     token = (api_key or '').strip()
     if token:
         headers['Authorization'] = f'Bearer {token}'
-    response = requests.post(url, json=payload, headers=headers, timeout=int(timeout),
-                             hooks={'response': [_validate_redirect]})
-    if response.status_code in [400, 422] and 'chat_template_kwargs' in payload and 'chat_template_kwargs' in response.text:
-        # chat_template_kwargs is a vLLM/Ollama extension. Endpoints that validate the request body
-        # against the OpenAI schema (Groq, Mistral, OpenAI) reject it, so send the request again without it.
-        # The rejection is recorded in ``capabilities`` so later requests skip the failing attempt.
-        logger.debug('Translator endpoint rejected chat_template_kwargs; retrying without it')
-        capabilities['chat_template_kwargs'] = False
-        del payload['chat_template_kwargs']
+    learned = {}
+    for _attempt in range(_MAX_FIELD_REJECTION_ATTEMPTS):
         response = requests.post(url, json=payload, headers=headers, timeout=int(timeout),
                                  hooks={'response': [_validate_redirect]})
+        if response.status_code not in [400, 422] or _attempt == _MAX_FIELD_REJECTION_ATTEMPTS - 1:
+            break
+        # Adjust exactly the fields the endpoint named, then send the request again.
+        # Adjustments live in ``learned`` until a response succeeds; only then are
+        # they written to the shared cache. Every pass removes or renames at least
+        # one field and the attempts are capped, so this cannot retry indefinitely,
+        # and endpoints that accept the original payload never see a second request.
+        rejected_param, rejected_message = _rejected_field(response)
+        changed = False
+        for field, action, replacement in _REJECTED_FIELD_RULES:
+            if field not in payload or not _field_rejection_matches(
+                    field, replacement, rejected_param, rejected_message):
+                continue
+            if action == 'rename':
+                logger.debug('Translator endpoint rejected %s; retrying with %s', field, replacement)
+                payload[replacement] = payload.pop(field)
+                learned[replacement] = True
+            else:
+                logger.debug('Translator endpoint rejected %s; retrying without it', field)
+                del payload[field]
+                learned[field] = False
+            changed = True
+        if not changed:
+            break
     response.raise_for_status()
     try:
         choice = response.json()['choices'][0]
@@ -229,6 +321,10 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
         raise ChatCompletionFormatError('Translator response is not a Chat Completions choice') from error
     if finish_reason != 'stop' or not isinstance(content, str) or not content:
         raise InvalidTranslationResponseError('Translator returned an incomplete response')
+    # The endpoint accepted the adjusted fields and returned a real completion, so
+    # the adjustments are safe to remember. Writing only here keeps an HTTP 200
+    # error body from a proxy from poisoning the cache.
+    _remember_capabilities(url, model, learned)
     match = re.search(r'\[[\s\S]*\]', content)
     if not match:
         raise InvalidTranslationResponseError('Translator response did not contain a JSON array')
@@ -367,14 +463,13 @@ class OpenAICompatibleTranslatorService:
         self.video_path = video_path
         self.from_lang = from_lang
         self.orig_to_lang = orig_to_lang
-        # Endpoint features learned from earlier batches of this job, so each batch does not re-probe them.
-        self._endpoint_capabilities: dict[str, bool] = {}
 
     @staticmethod
     def _setting(name, default):
         return getattr(settings.translator, name, default)
 
-    @retry(exceptions=(requests.exceptions.RequestException,), tries=3, delay=1, backoff=2, jitter=(0, 1))
+    @retry(exceptions=(requests.exceptions.ConnectionError, requests.exceptions.Timeout),
+           tries=3, delay=1, backoff=2, jitter=(0, 1))
     def _request_with_retry(self, cues: list[str], retry_instruction: str | None = None) -> list[str]:
         """Send one translation request, retrying only transient network failures.
 
@@ -391,7 +486,6 @@ class OpenAICompatibleTranslatorService:
             from_lang=self.from_lang,
             to_lang=self.to_lang,
             retry_instruction=retry_instruction,
-            capabilities=self._endpoint_capabilities,
         )
 
     def _translate_batch(self, cues: list[str]) -> list[str]:

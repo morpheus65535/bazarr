@@ -7,6 +7,16 @@ import pytest
 from bazarr.subtitles.tools.translate.services import openai_compatible_translator
 
 
+@pytest.fixture(autouse=True)
+def clear_endpoint_capabilities_cache():
+    # Learned field adjustments are shared process-wide, so each test starts empty.
+    with openai_compatible_translator._endpoint_capabilities_lock:
+        openai_compatible_translator._endpoint_capabilities_cache.clear()
+    yield
+    with openai_compatible_translator._endpoint_capabilities_lock:
+        openai_compatible_translator._endpoint_capabilities_cache.clear()
+
+
 def _service():
     return openai_compatible_translator.OpenAICompatibleTranslatorService(
         source_srt_file='in.srt', dest_srt_file='out.srt', to_lang='pol', media_type='episode',
@@ -189,6 +199,9 @@ def test_openai_compatible_request_and_validation(mocker):
     payload = post.call_args.kwargs['json']
     assert payload['model'] == 'local-model'
     assert payload['chat_template_kwargs'] == {'enable_thinking': False}
+    assert payload['temperature'] == 0.1
+    assert payload['max_tokens'] == 512
+    assert 'max_completion_tokens' not in payload
     assert 'exactly 1 cue' in payload['messages'][0]['content']
     assert payload['messages'][1]['content'] == '[{"id": 1, "text": "Hello"}]'
 
@@ -544,6 +557,391 @@ def test_rejected_chat_template_kwargs_is_not_resent_for_later_batches(serve_str
     assert service._request_with_retry(['Hello']) == ['Bonjour']
     assert service._request_with_retry(['Hello']) == ['Bonjour']
     assert [('chat_template_kwargs' in payload) for payload in requests_seen] == [True, False, False, False]
+
+
+@pytest.fixture
+def serve_reasoning_endpoint():
+    """Serve an endpoint with newer OpenAI model validation (issue #3844).
+
+    Rejects chat_template_kwargs, then max_tokens (naming max_completion_tokens as the
+    replacement), then a non-default temperature, one field per response like OpenAI does.
+    """
+    requests_seen = []
+    servers = []
+
+    def serve(rejection_status=400, legacy=False):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests_seen.append(payload)
+                reasoning = not legacy and payload.get('model', '').startswith(('gpt-5', 'gpt-6'))
+                if reasoning and 'chat_template_kwargs' in payload:
+                    status = rejection_status
+                    body = {'error': {'message': 'Unrecognized request argument supplied: chat_template_kwargs',
+                                      'type': 'invalid_request_error', 'param': 'chat_template_kwargs',
+                                      'code': 'unsupported_parameter'}}
+                elif reasoning and 'max_tokens' in payload:
+                    status = rejection_status
+                    body = {'error': {'message': "Unsupported parameter: 'max_tokens' is not supported with "
+                                                 "this model. Use 'max_completion_tokens' instead.",
+                                      'type': 'invalid_request_error', 'param': 'max_tokens',
+                                      'code': 'unsupported_parameter'}}
+                elif reasoning and payload.get('temperature') not in (None, 1):
+                    status = rejection_status
+                    body = {'error': {'message': "Unsupported value: 'temperature' does not support "
+                                                 f"{payload['temperature']} with this model. Only the default "
+                                                 "(1) value is supported.",
+                                      'type': 'invalid_request_error', 'param': 'temperature',
+                                      'code': 'unsupported_value'}}
+                elif not reasoning and 'max_completion_tokens' in payload:
+                    status = rejection_status
+                    body = {'error': {'message': "Unsupported parameter: 'max_completion_tokens' is not "
+                                                 "supported with this model. Use 'max_tokens' instead.",
+                                      'type': 'invalid_request_error', 'param': 'max_completion_tokens',
+                                      'code': 'unsupported_parameter'}}
+                else:
+                    status = 200
+                    body = {'choices': [{'finish_reason': 'stop',
+                                         'message': {'content': '[{"id":1,"text":"Bonjour"}]'}}]}
+                encoded = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f'http://127.0.0.1:{server.server_port}/v1'
+
+    yield serve, requests_seen
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize('rejection_status', [400, 422])
+def test_reasoning_endpoint_is_retried_with_supported_fields(serve_reasoning_endpoint, rejection_status):
+    serve, requests_seen = serve_reasoning_endpoint
+    base_url = serve(rejection_status)
+
+    assert openai_compatible_translator.test_openai_compatible_connection(
+        base_url=base_url, model='gpt-6-luna', api_key='', timeout=5) == 'Bonjour'
+    assert [('chat_template_kwargs' in payload, 'max_tokens' in payload,
+             'max_completion_tokens' in payload, 'temperature' in payload) for payload in requests_seen] == [
+        (True, True, False, True),
+        (False, True, False, True),
+        (False, False, True, True),
+        (False, False, True, False),
+    ]
+    # The token limit survives the rename and the prompt is resent unchanged.
+    assert requests_seen[-1]['max_completion_tokens'] == 512
+    assert all(payload['messages'] == requests_seen[0]['messages'] for payload in requests_seen)
+    # The connection test shares the learned cache, so it goes straight to the
+    # adjusted payload. The API key is not part of the cache key.
+    assert openai_compatible_translator.test_openai_compatible_connection(
+        base_url=base_url, model='gpt-6-luna', api_key='another-key', timeout=5) == 'Bonjour'
+    assert len(requests_seen) == 5
+    assert requests_seen[4] == requests_seen[3]
+
+
+def test_rejected_reasoning_fields_are_not_resent_for_later_batches(serve_reasoning_endpoint, mocker):
+    serve, requests_seen = serve_reasoning_endpoint
+    base_url = serve()
+    service = openai_compatible_translator.OpenAICompatibleTranslatorService(
+        source_srt_file='', dest_srt_file='', to_lang='fra', media_type='episode', sonarr_series_id=None,
+        sonarr_episode_id=None, radarr_id=None, forced=False, hi=False, video_path='', from_lang='en',
+        orig_to_lang='en')
+    settings_values = {'openai_base_url': base_url, 'openai_model': 'gpt-6-luna', 'openai_api_key': '',
+                       'openai_timeout': 5}
+    mocker.patch.object(openai_compatible_translator.OpenAICompatibleTranslatorService, '_setting',
+                        staticmethod(lambda name, default: settings_values.get(name, default)))
+
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    # Four requests to learn the endpoint's fields, then one clean request per batch.
+    assert len(requests_seen) == 6
+    for payload in requests_seen[3:]:
+        assert 'chat_template_kwargs' not in payload
+        assert 'max_tokens' not in payload
+        assert 'temperature' not in payload
+        assert payload['max_completion_tokens'] == 512
+
+    # A new service instance is a new job, but the cache is shared process-wide,
+    # so the next job also sends one clean request per batch.
+    next_job = openai_compatible_translator.OpenAICompatibleTranslatorService(
+        source_srt_file='', dest_srt_file='', to_lang='fra', media_type='episode', sonarr_series_id=None,
+        sonarr_episode_id=None, radarr_id=None, forced=False, hi=False, video_path='', from_lang='en',
+        orig_to_lang='en')
+    assert next_job._request_with_retry(['Hello']) == ['Bonjour']
+    assert next_job._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 8
+    assert requests_seen[6:] == [requests_seen[3], requests_seen[3]]
+
+
+def _reasoning_service(mocker, settings_values):
+    service = openai_compatible_translator.OpenAICompatibleTranslatorService(
+        source_srt_file='', dest_srt_file='', to_lang='fra', media_type='episode', sonarr_series_id=None,
+        sonarr_episode_id=None, radarr_id=None, forced=False, hi=False, video_path='', from_lang='en',
+        orig_to_lang='en')
+    mocker.patch.object(openai_compatible_translator.OpenAICompatibleTranslatorService, '_setting',
+                        staticmethod(lambda name, default: settings_values.get(name, default)))
+    return service
+
+
+def test_model_change_uses_a_separate_cache_entry(serve_reasoning_endpoint, mocker):
+    serve, requests_seen = serve_reasoning_endpoint
+    settings_values = {'openai_base_url': serve(), 'openai_model': 'gpt-6-luna', 'openai_api_key': '',
+                       'openai_timeout': 5}
+    service = _reasoning_service(mocker, settings_values)
+
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 4
+
+    # The legacy model gets the original payload again, not the reasoning model's adjustments.
+    settings_values['openai_model'] = 'gpt-4o'
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 5
+    assert requests_seen[-1]['chat_template_kwargs'] == {'enable_thinking': False}
+    assert requests_seen[-1]['max_tokens'] == 512
+    assert 'max_completion_tokens' not in requests_seen[-1]
+    assert requests_seen[-1]['temperature'] == 0.1
+
+    # Switching back reuses the entry learned for that model, in one clean request.
+    settings_values['openai_model'] = 'gpt-6-luna'
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 6
+    assert requests_seen[5] == requests_seen[3]
+
+
+def test_base_url_change_uses_a_separate_cache_entry(serve_reasoning_endpoint, mocker):
+    serve, requests_seen = serve_reasoning_endpoint
+    reasoning_url = serve()
+    legacy_url = serve(legacy=True)
+    settings_values = {'openai_base_url': reasoning_url, 'openai_model': 'gpt-6-luna',
+                       'openai_api_key': '', 'openai_timeout': 5}
+    service = _reasoning_service(mocker, settings_values)
+
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 4
+
+    # The same endpoint written in full is the same identity, so no re-probe.
+    settings_values['openai_base_url'] = f'{reasoning_url}/chat/completions'
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 5
+    assert requests_seen[-1] == requests_seen[3]
+
+    # A different endpoint gets the original payload again.
+    settings_values['openai_base_url'] = legacy_url
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 6
+    assert requests_seen[-1]['chat_template_kwargs'] == {'enable_thinking': False}
+    assert requests_seen[-1]['max_tokens'] == 512
+    assert 'max_completion_tokens' not in requests_seen[-1]
+    assert requests_seen[-1]['temperature'] == 0.1
+
+    # Switching back reuses the entry learned for that endpoint.
+    settings_values['openai_base_url'] = reasoning_url
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 7
+    assert requests_seen[6] == requests_seen[3]
+
+
+def test_combined_field_rejection_is_retried_once(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        "Unsupported parameter: chat_template_kwargs; "
+        "'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead. "
+        "Unsupported value: 'temperature' does not support 0.1 with this model."))
+    accepted = _response(mocker, '[{"id":1,"text":"Bonjour"}]')
+    accepted.status_code = 200
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post',
+                               side_effect=[rejected, accepted])
+
+    assert openai_compatible_translator.test_openai_compatible_connection(
+        base_url='http://127.0.0.1/v1', model='gpt-6-luna', api_key='', timeout=5) == 'Bonjour'
+    assert post.call_count == 2
+    payload = post.call_args.kwargs['json']
+    assert 'chat_template_kwargs' not in payload
+    assert 'max_tokens' not in payload
+    assert 'temperature' not in payload
+    assert payload['max_completion_tokens'] == 512
+
+
+def test_max_completion_tokens_mention_alone_does_not_trigger_rename(mocker):
+    response = mocker.Mock(status_code=400, text=(
+        '{"error": {"message": "max_completion_tokens must be at most 4096 for this model"}}'))
+    response.raise_for_status.side_effect = openai_compatible_translator.requests.exceptions.HTTPError(
+        response=response)
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=response)
+
+    with pytest.raises(RuntimeError, match='HTTP 400'):
+        openai_compatible_translator.test_openai_compatible_connection(
+            base_url='http://127.0.0.1/v1', model='some-model', api_key='', timeout=5)
+    assert post.call_count == 1
+
+
+def test_unsupported_other_field_does_not_drop_temperature(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        'Unsupported parameter: chat_template_kwargs. Request echo: model=some-model, '
+        'messages=[...], temperature=0.1, max_tokens=512'))
+    accepted = _response(mocker, '[{"id":1,"text":"Bonjour"}]')
+    accepted.status_code = 200
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post',
+                               side_effect=[rejected, accepted])
+
+    assert openai_compatible_translator.test_openai_compatible_connection(
+        base_url='http://127.0.0.1/v1', model='some-model', api_key='', timeout=5) == 'Bonjour'
+    assert post.call_count == 2
+    payload = post.call_args.kwargs['json']
+    assert 'chat_template_kwargs' not in payload
+    assert payload['temperature'] == 0.1
+    assert payload['max_tokens'] == 512
+
+
+def test_failed_retry_does_not_poison_capabilities(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        "Unsupported parameter: 'max_tokens' is not supported with this model. "
+        "Use 'max_completion_tokens' instead."))
+    still_rejected = mocker.Mock(status_code=400, text='{"error": {"message": "model not found"}}')
+    still_rejected.raise_for_status.side_effect = (
+        openai_compatible_translator.requests.exceptions.HTTPError(response=still_rejected))
+    mocker.patch.object(openai_compatible_translator.requests, 'post',
+                        side_effect=[rejected, still_rejected])
+    with pytest.raises(openai_compatible_translator.requests.exceptions.HTTPError):
+        openai_compatible_translator._request_translation(
+            cues=['Hello'], base_url='http://127.0.0.1/v1', model='gpt-6-luna', api_key='',
+            timeout=5, from_lang='en', to_lang='fra')
+    assert openai_compatible_translator._endpoint_capabilities_cache == {}
+
+
+def test_token_limit_above_floor_survives_rename(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        "Unsupported parameter: 'max_tokens' is not supported with this model. "
+        "Use 'max_completion_tokens' instead."))
+    accepted = _response(mocker, json.dumps([{'id': i, 'text': 'Bonjour'} for i in range(1, 9)]))
+    accepted.status_code = 200
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post',
+                               side_effect=[rejected, accepted])
+
+    result = openai_compatible_translator._request_translation(
+        cues=['Hello'] * 8, base_url='http://127.0.0.1/v1', model='gpt-6-luna', api_key='',
+        timeout=5, from_lang='en', to_lang='fra')
+    assert result == ['Bonjour'] * 8
+    assert post.call_args.kwargs['json']['max_completion_tokens'] == 1024
+
+
+@pytest.mark.parametrize('error_text', [
+    "Unsupported parameter: 'chat_template_kwargs', allowed are temperature, max_tokens",
+    "Unsupported parameter: 'max_tokens' is not supported, use 'max_completion_tokens'; try adjusting temperature",
+])
+def test_same_sentence_field_echo_does_not_drop_temperature(mocker, error_text):
+    rejected = mocker.Mock(status_code=400, text=error_text)
+    rejected.json.side_effect = ValueError('not json')
+    accepted = _response(mocker, '[{"id":1,"text":"Bonjour"}]')
+    accepted.status_code = 200
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post',
+                               side_effect=[rejected, accepted])
+
+    assert openai_compatible_translator.test_openai_compatible_connection(
+        base_url='http://127.0.0.1/v1', model='some-model', api_key='', timeout=5) == 'Bonjour'
+    assert post.call_args.kwargs['json']['temperature'] == 0.1
+
+
+def test_server_error_after_adjustment_does_not_poison_capabilities(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        "Unsupported parameter: 'max_tokens' is not supported with this model. "
+        "Use 'max_completion_tokens' instead."))
+    rejected.json.side_effect = ValueError('not json')
+    server_error = mocker.Mock(status_code=500, ok=False, text='upstream error')
+    server_error.raise_for_status.side_effect = (
+        openai_compatible_translator.requests.exceptions.HTTPError(response=server_error))
+    mocker.patch.object(openai_compatible_translator.requests, 'post',
+                        side_effect=[rejected, server_error])
+    with pytest.raises(openai_compatible_translator.requests.exceptions.HTTPError):
+        openai_compatible_translator._request_translation(
+            cues=['Hello'], base_url='http://127.0.0.1/v1', model='gpt-6-luna', api_key='',
+            timeout=5, from_lang='en', to_lang='fra')
+    assert openai_compatible_translator._endpoint_capabilities_cache == {}
+
+
+
+def test_structured_param_naming_another_field_does_not_strip_fields(mocker):
+    rejected = mocker.Mock(status_code=400)
+    rejected.json.return_value = {'error': {
+        'message': 'Unsupported parameter: other_field. Request echo: chat_template_kwargs, '
+                   'max_tokens, max_completion_tokens, temperature',
+        'param': 'other_field'}}
+    rejected.raise_for_status.side_effect = (
+        openai_compatible_translator.requests.exceptions.HTTPError(response=rejected))
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=rejected)
+
+    with pytest.raises(RuntimeError, match='HTTP 400'):
+        openai_compatible_translator.test_openai_compatible_connection(
+            base_url='http://127.0.0.1/v1', model='some-model', api_key='', timeout=5)
+    assert post.call_count == 1
+    assert openai_compatible_translator._endpoint_capabilities_cache == {}
+
+
+def test_persistent_field_rejection_stops_at_four_attempts(mocker):
+    messages = [
+        "Unrecognized request argument supplied: chat_template_kwargs",
+        "Unsupported parameter: 'max_tokens' is not supported. Use 'max_completion_tokens' instead.",
+        "Unsupported value: 'temperature' does not support 0.1. Only the default (1) is supported.",
+        "Unsupported parameter: 'max_completion_tokens' is not supported either.",
+    ]
+    responses = []
+    for message in messages:
+        response = mocker.Mock(status_code=400, text=message)
+        response.json.side_effect = ValueError('not json')
+        response.raise_for_status.side_effect = (
+            openai_compatible_translator.requests.exceptions.HTTPError(response=response))
+        responses.append(response)
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', side_effect=responses)
+    settings_values = {'openai_base_url': 'http://127.0.0.1/v1', 'openai_model': 'gpt-6-luna',
+                       'openai_api_key': '', 'openai_timeout': 5}
+    service = _reasoning_service(mocker, settings_values)
+
+    # Through the service, so the outer network retry must not replay the probe:
+    # a deterministic 400 is not a transient network failure.
+    with pytest.raises(openai_compatible_translator.requests.exceptions.HTTPError):
+        service._request_with_retry(['Hello'])
+    assert post.call_count == 4
+    assert openai_compatible_translator._endpoint_capabilities_cache == {}
+
+
+def test_http_200_error_body_does_not_poison_capabilities(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        "Unsupported parameter: 'max_tokens' is not supported. Use 'max_completion_tokens' instead."))
+    rejected.json.side_effect = ValueError('not json')
+    error_body = mocker.Mock(status_code=200)
+    error_body.json.return_value = {'error': {'message': 'upstream exploded'}}
+    mocker.patch.object(openai_compatible_translator.requests, 'post',
+                        side_effect=[rejected, error_body])
+
+    with pytest.raises(RuntimeError, match='invalid Chat Completions'):
+        openai_compatible_translator.test_openai_compatible_connection(
+            base_url='http://127.0.0.1/v1', model='gpt-6-luna', api_key='', timeout=5)
+    assert openai_compatible_translator._endpoint_capabilities_cache == {}
+
+
+def test_connection_test_warms_cache_for_translation_jobs(serve_reasoning_endpoint, mocker):
+    serve, requests_seen = serve_reasoning_endpoint
+    base_url = serve()
+    assert openai_compatible_translator.test_openai_compatible_connection(
+        base_url=base_url, model='gpt-6-luna', api_key='', timeout=5) == 'Bonjour'
+    assert len(requests_seen) == 4
+
+    settings_values = {'openai_base_url': base_url, 'openai_model': 'gpt-6-luna',
+                       'openai_api_key': '', 'openai_timeout': 5}
+    service = _reasoning_service(mocker, settings_values)
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert len(requests_seen) == 5
+    assert requests_seen[4] == requests_seen[3]
 
 
 def test_unescaped_subtitle_line_break_in_response_is_repaired(mocker):
