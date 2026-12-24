@@ -81,3 +81,13 @@ def test_sportarr_base_url_is_normalized_when_saved(monkeypatch):
         assert config.settings.sportarr.base_url == '/sportarr'
     finally:
         config.settings.sportarr.base_url = old_base_url
+
+
+def test_start_does_not_wait_when_there_is_no_plex_key_to_migrate(monkeypatch):
+    waits = []
+    monkeypatch.setattr(config.time, 'sleep', waits.append)
+    monkeypatch.setattr(config.settings.general, 'use_plex', False)
+
+    config.migrate_apikey_to_oauth()
+
+    assert waits == []

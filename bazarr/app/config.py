@@ -1402,9 +1402,6 @@ def migrate_apikey_to_oauth():
     - Delays startup to avoid race conditions
     """
     try:
-        # Add startup delay to avoid race conditions with other Plex connections
-        time.sleep(5)
-        
         auth_method = settings.plex.get('auth_method', 'apikey')
         api_key = settings.plex.get('apikey', '')
         
@@ -1431,6 +1428,9 @@ def migrate_apikey_to_oauth():
             logging.info("auto-migration disabled, skipping")
             return
             
+        # Add startup delay to avoid race conditions with other Plex connections
+        time.sleep(5)
+        
         # Create backup of current configuration
         backup_config = {
             'auth_method': auth_method,
