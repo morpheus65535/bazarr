@@ -78,6 +78,42 @@ describe("subtitle actions", () => {
     ).toBe(false);
   });
 
+  it("sends a queued action to the path a previous mod renamed the subtitles file to", async () => {
+    const sentPaths: (string | null)[] = [];
+    server.use(
+      http.patch("/api/subtitles", async ({ request }) => {
+        const body = await request.formData();
+        sentPaths.push(body.get("path") as string | null);
+        if (new URL(request.url).searchParams.get("action") === "remove_HI") {
+          return HttpResponse.json({ path: "/subtitles/rename-test.en.srt" });
+        }
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const staleForm = {
+      ...episodeSelection,
+      path: "/subtitles/rename-test.eng.srt",
+    } satisfies FormType.ModifySubtitle;
+
+    const { result } = renderHook(useSubtitleAction, { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        action: "remove_HI",
+        form: staleForm,
+      });
+      // Captured before the rename finished, as a task queued earlier would be.
+      await result.current.mutateAsync({
+        action: "remove_tags",
+        form: staleForm,
+      });
+    });
+
+    expect(sentPaths).toEqual([
+      "/subtitles/rename-test.eng.srt",
+      "/subtitles/rename-test.en.srt",
+    ]);
+  });
+
   it("invalidates the parent series episode list and only the edited preview", async () => {
     const parentEpisodeList = episodeListQueryKey(episodeSelection.seriesId);
     const unrelatedEpisodeList = episodeListQueryKey(episodeSelection.id);

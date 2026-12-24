@@ -115,3 +115,32 @@ def test_patch_accepts_indexed_sync_reference(api_client, api_key, subtitle, ind
     response = _sync(api_client, api_key, subtitle, reference=str(reference))
 
     assert response.status_code == 204
+
+
+def _mod(api_client, api_key, path, action="remove_HI"):
+    data = {"action": action, "language": "en", "path": str(path), "type": "episode", "id": "1"}
+    return api_client.patch("/api/subtitles", data=data, headers={"X-API-KEY": api_key})
+
+
+def test_patch_mod_returns_renamed_subtitles_path(api_client, api_key, subtitle, indexed_subtitles, episode_lookup,
+                                                  tmp_path):
+    indexed_subtitles(str(subtitle))
+    renamed = tmp_path / "show.en.srt"
+    with mock.patch("api.subtitles.subtitles.subtitles_apply_mods", return_value=str(renamed)) as apply_mods, \
+            mock.patch("api.subtitles.subtitles.postprocess_subtitles") as postprocess:
+        response = _mod(api_client, api_key, subtitle)
+
+    assert response.status_code == 200
+    assert response.get_json() == {"path": str(renamed)}
+    assert apply_mods.call_args.kwargs["subtitle_path"] == str(subtitle)
+    postprocess.assert_called_once()
+
+
+def test_patch_mod_without_output_returns_no_content(api_client, api_key, subtitle, indexed_subtitles, episode_lookup):
+    indexed_subtitles(str(subtitle))
+    with mock.patch("api.subtitles.subtitles.subtitles_apply_mods", return_value=None), \
+            mock.patch("api.subtitles.subtitles.postprocess_subtitles") as postprocess:
+        response = _mod(api_client, api_key, subtitle, action="remove_tags")
+
+    assert response.status_code == 204
+    postprocess.assert_not_called()

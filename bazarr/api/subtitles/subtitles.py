@@ -114,6 +114,7 @@ class Subtitles(Resource):
 
     @authenticate
     @api_ns_subtitles.expect(patch_request_parser)
+    @api_ns_subtitles.response(200, 'Mod applied, returns the resulting subtitles path')
     @api_ns_subtitles.response(204, 'Success')
     @api_ns_subtitles.response(400, 'Subtitles ID is required for extraction or unknown media type')
     @api_ns_subtitles.response(401, 'Not Authenticated')
@@ -275,6 +276,9 @@ class Subtitles(Resource):
                                                              video_path=video_path)
                 if modded_subtitles_path:
                     postprocess_subtitles(modded_subtitles_path, media_type, metadata, id)
+                    # Mods can rename the file (e.g. .eng.srt to .en.srt), so the client needs the new path to
+                    # update any queued action that still references the old one.
+                    return {'path': modded_subtitles_path}, 200
             except OSError:
                 return 'Unable to edit subtitles file. Check logs.', 409
 

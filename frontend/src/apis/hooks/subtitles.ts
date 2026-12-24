@@ -18,6 +18,25 @@ import api from "@/apis/raw";
 
 const queuedSubtitleActions = new Set(["sync", "translate", "extract"]);
 
+// Maps a subtitles path to the path a mod renamed it to (e.g. .eng.srt to .en.srt). Queued tasks capture their
+// form when they are created, so they resolve paths through this map when they run.
+const renamedSubtitlesPaths = new Map<string, string>();
+
+const resolveRenamedPath = (
+  path: string,
+  visited: Set<string> = new Set(),
+): string => {
+  const renamed = renamedSubtitlesPaths.get(path);
+  if (renamed === undefined || visited.has(path)) {
+    return path;
+  }
+  visited.add(path);
+  return resolveRenamedPath(renamed, visited);
+};
+
+const resolveForm = (form: FormType.ModifySubtitle): FormType.ModifySubtitle =>
+  form.path ? { ...form, path: resolveRenamedPath(form.path) } : form;
+
 interface SubtitleAction {
   action: string;
   form: FormType.ModifySubtitle;
@@ -27,15 +46,21 @@ export const useSubtitleAction = () => {
   const client = useQueryClient();
   return useMutation({
     mutationKey: [QueryKeys.Subtitles],
-    mutationFn: ({ action, form }: SubtitleAction) =>
-      api.subtitles.modify(action, form),
+    mutationFn: async ({ action, form: staleForm }: SubtitleAction) => {
+      const form = resolveForm(staleForm);
+      const renamedPath = await api.subtitles.modify(action, form);
+      if (form.path && renamedPath && renamedPath !== form.path) {
+        renamedSubtitlesPaths.set(form.path, renamedPath);
+      }
+    },
 
-    onMutate: ({ action, form }) => {
+    onMutate: ({ action, form: staleForm }) => {
       // Queued actions publish media updates after the job changes the subtitles.
       if (queuedSubtitleActions.has(action)) {
         return;
       }
 
+      const form = resolveForm(staleForm);
       const mediaQueryKey =
         form.type === "episode"
           ? episodeListQueryKey(form.seriesId)

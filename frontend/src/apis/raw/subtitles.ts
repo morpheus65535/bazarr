@@ -35,14 +35,27 @@ class SubtitlesApi extends BaseApi {
     return response.data;
   }
 
-  async modify(action: string, form: FormType.ModifySubtitle) {
+  /**
+   * Applies an action to a subtitles file.
+   *
+   * @returns The resulting subtitles path when the action renamed or rewrote the file (mods), otherwise undefined.
+   */
+  async modify(
+    action: string,
+    form: FormType.ModifySubtitle,
+  ): Promise<string | undefined> {
     const payload = snakeCaseKeys(form);
     const cleaned = Object.fromEntries(
       Object.entries(payload)
         .filter(([, value]) => value != null)
         .filter(([key]) => key !== "media_title" && key !== "series_id"),
     );
-    await this.patch("", cleaned, { action });
+    const response = await this.patch<{ path?: string } | "">("", cleaned, {
+      action,
+    });
+    return typeof response.data === "object" && response.data !== null
+      ? response.data.path
+      : undefined;
   }
 
   async contents(subtitlePath: string) {

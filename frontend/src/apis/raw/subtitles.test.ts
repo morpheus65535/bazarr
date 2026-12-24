@@ -64,5 +64,47 @@ describe("SubtitlesApi", () => {
       expect(capturedBody.current).not.toBeNull();
       expect(capturedBody.current!.get("path")).toBe("/subtitles/sub.srt");
     });
+    it("returns the renamed path when the server responds with one", async () => {
+      server.use(
+        http.patch("/api/subtitles", () =>
+          HttpResponse.json({ path: "/subtitles/sub.en.srt" }),
+        ),
+      );
+
+      const path = await api.subtitles.modify("remove_HI", {
+        id: 1,
+        seriesId: 33,
+        subtitlesId: 2,
+        type: "episode",
+        language: "en",
+        path: "/subtitles/sub.eng.srt",
+        hi: "False",
+        forced: "False",
+      });
+
+      expect(path).toBe("/subtitles/sub.en.srt");
+    });
+
+    it("returns undefined when the server sends no body", async () => {
+      server.use(
+        http.patch(
+          "/api/subtitles",
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+      );
+
+      const path = await api.subtitles.modify("sync", {
+        id: 1,
+        seriesId: 33,
+        subtitlesId: 2,
+        type: "episode",
+        language: "en",
+        path: "/subtitles/sub.srt",
+        hi: "False",
+        forced: "False",
+      });
+
+      expect(path).toBeUndefined();
+    });
   });
 });
