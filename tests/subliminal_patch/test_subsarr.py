@@ -215,8 +215,54 @@ def test_number_is_compared_as_a_whole(requests_mock):
 
 def test_several_episodes_in_one_file_are_skipped(requests_mock):
     Server(requests_mock, [_item('Kim S01E01E02.srt'), _item('Kim S01E01-E02.srt', pack='2'),
-                           _item('Kim S01E01-02.srt', pack='3')])
-    assert _names(_episode(1, 1, 'Crush')) == []
+                           _item('Kim S01E01-02.srt', pack='3'), _item('Kim S01E01-S01E02.srt', pack='4'),
+                           _item('Kim.S01E01.E02.srt', pack='5'), _item('Kim S01E01 & 02.srt', pack='6'),
+                           _item('Kim 1x01-1x02.srt', pack='7'), _item('001-002.srt', pack='8')])
+    assert _names(_episode(1, 1, 'Crush', absolute=1)) == []
+
+
+@pytest.mark.parametrize('filename', ['Kim S01E07.5 - Recap.srt', '07.5.srt', '[Grp] Kim - 07.5 [720p].srt'])
+def test_recap_between_two_episodes_is_skipped(requests_mock, filename):
+    Server(requests_mock, [_item(filename)])
+    assert _names(_episode(1, 7, 'Crush')) == []
+
+
+def test_episode_zero(requests_mock):
+    Server(requests_mock, [_item('Kim S01E00.srt')])
+    subtitle, = _find(_episode(1, 0, 'Unaired Pilot'))
+    assert {'season', 'episode'} <= subtitle.matches
+
+
+@pytest.mark.parametrize('season, slug, title', [
+    (2, 'kim-possible-second-season', 'Kim Possible Second Season'),
+    (21, 'kim-possible-twenty-first-season', 'Kim Possible Twenty First Season'),
+])
+def test_season_page_of_subscene_v2(requests_mock, season, slug, title):
+    """That archive has no IMDb ids, and its titles are made from the slugs."""
+    Server(requests_mock, [_item(f'Kim S{season}E05.srt', title, imdb_id='', slug=slug, language='english')], languages=['english'])
+    subtitle, = _find(_episode(season, 5, 'Crush'))
+    assert {'series', 'season', 'episode'} <= subtitle.matches
+
+
+def test_accents_do_not_matter_for_the_title(requests_mock):
+    Server(requests_mock, [_item('Pokemon S01E05.srt', 'Pokemon', imdb_id='', slug='pokemon')])
+    subtitle, = _find(_episode(1, 5, 'Crush', 'Pok\u00e9mon'))
+    assert 'series' in subtitle.matches
+
+
+def test_title_without_words_is_not_searched(requests_mock):
+    # Subsarr ignores an empty slug and would return every subtitle
+    server = Server(requests_mock, [_item('Other.srt', 'Other', imdb_id='', slug='')])
+    assert _find(Movie('x.mkv', '???')) == []
+    assert server.searches == []
+
+
+def test_incomplete_records_do_not_break_the_search(requests_mock):
+    items = [_item('Dune.srt', 'Dune', releases=['Dune.2021', None]), _item('b.srt', 'Dune'), _item('c.srt', None)]
+    items[1]['filename'] = None
+    Server(requests_mock, items)
+    found = _find(Movie('Dune.mkv', 'Dune', imdb_id='tt0278866'))
+    assert [subtitle.release_info for subtitle in found] == ['Dune.2021', '', 'c.srt']
 
 
 SECOND = 'Kim Possible - Second Season'
@@ -292,6 +338,48 @@ def test_bazarr_accepts_files_that_do_not_name_the_season(requests_mock, monkeyp
     assert [subtitle.filename for subtitle in best] == [filename]
 
 
+@pytest.mark.parametrize('filename, page, series, title', [
+    ('Kim Possible Season 2 Episode 5.srt', 'Kim Possible', 'Kim Possible', 'Crush'),
+    ('[Grp] Kim S2 - 05 [720p].srt', 'Kim Possible', 'Kim Possible', 'Crush'),
+    ('Kim 2nd Season - 05.srt', 'Kim Possible', 'Kim Possible', 'Crush'),
+    ('Kim S02E05-10bit.srt', 'Kim Possible', 'Kim Possible', 'Crush'),
+    ('Trailer Park Boys - S02E05 - Foo.srt', 'Trailer Park Boys', 'Trailer Park Boys', 'Foo'),
+    ('Kim S02E05 - The Preview.srt', 'Kim Possible', 'Kim Possible', 'The Preview'),
+])
+def test_names_that_tell_the_season(requests_mock, filename, page, series, title):
+    Server(requests_mock, [_item(filename, page)])
+    subtitle, = _find(_episode(2, 5, title, series))
+    assert {'season', 'episode'} <= subtitle.matches
+    assert _names(_episode(1, 5, title, series, absolute=5)) == []
+
+
+@pytest.mark.parametrize('page', ['Kim Possible: The Final Season', 'Kim Possible II', 'Kim Possible 2 (Kim Kariusu 2)',
+                                  'Kim Possible Season 3 Part 2'])
+def test_plain_number_needs_a_known_season(requests_mock, page):
+    """These pages may count from 1 again, so their "05" is not the fifth episode of the show or the season."""
+    Server(requests_mock, [_item('05.srt', page), _item('Kim S01E05.srt', page)])
+    assert _names(_episode(1, 5, 'Crush', absolute=5)) == ['Kim S01E05.srt']
+    assert _names(_episode(3, 5, 'Crush', absolute=47)) == []
+
+
+@pytest.mark.parametrize('filename', ['Kim S3 Part 2 - 05.srt', 'Kim Season 3 Part 2 E05.srt', 'Kim Final Season - 05.srt',
+                                      'Kim II - 05.srt'])
+def test_file_name_that_may_count_from_one_again(requests_mock, filename):
+    Server(requests_mock, [_item(filename, 'Kim Possible')])
+    assert _names(_episode(3, 5, 'Crush', absolute=47)) == []
+    assert _names(_episode(1, 5, 'Crush', absolute=5)) == []
+
+
+def test_number_in_the_title_is_not_another_episode(requests_mock):
+    Server(requests_mock, [_item('Kim.S01E05-100.Years.srt')])
+    assert _names(_episode(1, 5, '100 Years')) == ['Kim.S01E05-100.Years.srt']
+
+
+def test_season_in_the_name_of_the_show_is_not_a_season(requests_mock):
+    Server(requests_mock, [_item('05.srt', 'Season of the Witch')])
+    assert _names(_episode(1, 5, 'Crush', 'Season of the Witch')) == ['05.srt']
+
+
 def test_plain_number_counts_within_the_season_of_the_title(requests_mock):
     first, second = 'Tate no Yuusha no Nariagari', 'Tate no Yuusha no Nariagari Season 2'
     Server(requests_mock, [_item('01en.srt', first, '1'), _item('01en.srt', second, '2')])
@@ -328,6 +416,20 @@ def test_release_names_count_for_single_uploads_only(requests_mock):
     ('Foo OVA 2.srt', None, (None, None, '')),
     ('Movie.1080p.x264.AAC2.0.srt', None, (None, None, '')),
     ('LOGH - My Conquest (DVD version 704x400) [2f466b9e].ass', None, (None, None, '')),
+    ('Kim Possible Season 2 Episode 5.srt', None, (2, 5, '')),
+    ('[Grp] Kim S2 - 05 [720p].srt', None, (2, 5, '')),
+    ('Kim 2nd Season - 05.srt', None, (2, 5, '')),
+    ('2.Broke.Girls.05.srt', '2 Broke Girls', (None, 5, '')),
+    ('24 - 05.srt', '24', (None, 5, '')),
+    ('24.srt', '24', (None, 24, '')),
+    ('Kim 12A.srt', None, (None, 12, 'a')),
+    ('Kim E05 - The Second Season Begins.srt', None, (None, 5, '')),
+    ('Kim.7.AAC.5.1.srt', None, (None, 7, '')),
+    ('Kim.7.5.1.srt', None, (None, 7, '')),
+    ('Kim - 56 - 7.5 Degrees.srt', None, (None, 56, '')),
+    ('[Grp] Kim - 10.5 [720p].srt', None, (None, None, '')),
+    ('Kim.4K.60fps.srt', None, (None, None, '')),
+    ('Kim.23.976fps.srt', None, (None, None, '')),
 ])
 def test_parsed_names(filename, series, expected):
     parsed = _ParsedName(_item(filename), series)

@@ -2,6 +2,7 @@
 import logging
 import re
 import time
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 
@@ -39,25 +40,35 @@ for _tens, _ordinal, _cardinal in ((20, 'twentieth', 'twenty'), (30, 'thirtieth'
 
 _SEASON_NUMBER = re.compile(r'\bseason\s+(\d{1,2})\b', re.I)
 _SEASON_ORDINAL = re.compile(r'\b((?:[a-z]+[ -])?[a-z]+|\d{1,2}(?:st|nd|rd|th))\s+season\b', re.I)
+# A season that a name gives before a separate episode number: "S2 - 05", "Season 2 Episode 5"
+_NAME_SEASON = re.compile(r'(?<![a-z0-9])s(?:eason[ ._-]{0,2})?(\d{1,2})(?![a-z0-9])', re.I)
+# Normalized names that may start counting again, without telling the season: "Foo The Final Season", "Foo II"
+_UNKNOWN_SEASON = re.compile(r'\bseason\b|(?<=\S )(?:i{2,3}|iv|vi{0,3}|ix|[2-9])$')
+_LATER_PART = re.compile(r'\b(?:part|cour) (?:i{2,3}|iv|vi{0,3}|ix|[2-9])\b|\b(?:2nd|second) (?:part|cour)\b')
 _YEAR = re.compile(r'\((?:19|20)\d{2}\)')
 _SEASON_EPISODE = re.compile(r'(?<![a-z0-9])s(\d{1,2})[ ._-]*e(?:p)?[ ._-]*(\d{1,4})([a-d](?![a-z]))?(?!\d)', re.I)
 _CROSS = re.compile(r'(?<![a-z0-9])(\d{1,2})x(\d{2,3})([a-d](?![a-z]))?(?!\d)', re.I)
-_EPISODE = re.compile(r'(?<![a-z0-9])e(?:p(?:isode)?)?[ ._+-]*(\d{1,4})([a-d](?![a-z]))?(?!\d)', re.I)
-_MORE_EPISODES = re.compile(r'\s*[-~&+]?\s*e(?:p)?\d|-\d{2}(?!\d)', re.I)
+_EPISODE = re.compile(r'(?<![a-z0-9])e(?:p(?:isode)?)?[ ._+-]*(\d{1,4})([a-d](?![a-z]))?(?!\d|st|nd|rd|th|e(?![a-z]))', re.I)
+# What follows the number if a file holds several episodes ("E02", "-02", "& 02"), or a recap in between ("07.5")
+_MORE_EPISODES = re.compile(r'[\s._]*[-~&+,]?[\s._]*e(?:p)?\d+(?!\d|e(?![a-z]))|'
+                            r'(?:[-~]\d{2}|(?<=\d{3})[-~]\d{3})(?:v\d)?(?![\da-z])|\s*[&+]\s*\d{1,3}(?![\da-z])|'
+                            r'\.5(?=[\s._]*(?:[-\[(]|v\d|\d{3,4}[pi]|$))', re.I)
 _BRACKETS = re.compile(r'\[[^\]]*\]')
 _PARENTHESES = re.compile(r'\([^)]*\)')
 _RELEASE_TAG = re.compile(r'(?<![a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|\d+bit|[xh][ .]?26[45]|hevc|avc|xvid|divx|hdtv|pdtv|dsr|'
                           r'web(?:[ .-]?(?:dl|rip))?|b[dr]rip|blu-?ray|dvd(?:rip)?|remux|proper|repack|rerip|internal|'
                           r'aac|ac3|dts|ddp?|flac|track\d+|v\d)(?![a-z])', re.I)
-# Numbers that are not episodes: "S01", "season.1", "Vol 2", "5.1", "mp4"
+# Numbers that are not episodes: "S01", "season.1", "Vol 2", "2nd", "4K", "60fps", "5.1", "mp4"
 _OTHER_NUMBER = re.compile(r'(?<![a-z0-9])(?:s(?:eason)?|vol(?:ume)?|part|movie|ova|disc|disk|cd)[ ._-]{0,2}\d+|'
-                           r'\d\.\d(?!\d)|mp[34]', re.I)
+                           r'(?<![a-z0-9])(?:\d{1,2}(?:st|nd|rd|th)|[48]k|3d|\d{2,3}fps|2[3-9]\.\d{2,3}(?:fps)?)(?![a-z0-9])|'
+                           r'(?<!\d)[1-9]\.[01](?!\d)|(?<![\d.])\d\.\d(?![\d.])|mp[34]', re.I)
 _NOT_AN_EPISODE = re.compile(r'(?<![a-z])(?:preview|trailer|teaser|creditless|ncop|nced)(?![a-z])', re.I)
 # Tracks that translate only a few lines. Subsarr does not mark them, and they are useless as a full subtitle.
 _PARTIAL = re.compile(r'[\[(]forced[\])]|(?<![a-z])forced[ ._-]*\.[a-z]{3}$|'
                       r'(?<![a-z])signs?[ ._&+-]*(?:and[ ._-]*)?songs?(?![a-z])', re.I)
 _DISC = re.compile(r'(?<![a-z0-9])(?:cd|disc|disk)[ ._-]?\d(?!\d)', re.I)
 _PLACEHOLDER_TITLE = re.compile(r'(?:(?:episode|part|chapter) ?)?\d*|tb[ad]')
+_ORDINAL_NAMES = {number: name for name, number in _ORDINALS.items() if ' ' not in name}
 
 
 def _normalize(text):
@@ -75,14 +86,23 @@ def _language_key(name):
 
 
 def _slug(title):
-    return _normalize(_YEAR.sub('', title or '')).replace(' ', '-')
+    title = unicodedata.normalize('NFKD', _YEAR.sub('', title or ''))
+    return _normalize(''.join(c for c in title if not unicodedata.combining(c))).replace(' ', '-')
+
+
+def _same_title(first, second):
+    slug = _slug(first)
+    return bool(slug) and slug == _slug(second)
 
 
 def _title_season(title):
     """Season number in a Subscene title ('Kim Possible - Second Season', 'Foo Season 2'), or None."""
     match = _SEASON_NUMBER.search(title or '')
-    if match:
-        return int(match.group(1))
+    return int(match.group(1)) if match else _ordinal_season(title)
+
+
+def _ordinal_season(title):
+    """Season number if it is given as an ordinal ('Second Season', '2nd Season'), or None."""
     for ordinal in _SEASON_ORDINAL.findall(title or ''):
         ordinal = ordinal.lower()
         if ordinal[0].isdigit():
@@ -97,54 +117,71 @@ def _title_season(title):
 class _ParsedName:
     """What the name of a subtitle file says about the episode it belongs to."""
 
-    def __init__(self, item, series=None):
+    def __init__(self, item, series=None, title=None):
         self.item = item
+        filename = item.get('filename') or ''
         self.pack = item.get('subscene_id') or item.get('id')
         self.title_season = _title_season(item.get('title'))
         self.season = None
         self.episode = None
         self.part = ''
         self.name = ''
-        self.usable = not _NOT_AN_EPISODE.search(item.get('filename') or '')
+        # "Trailer Park Boys" is not a trailer
+        known = _normalize(f'{series or ""} {title or ""}').split()
+        self.usable = all(word.lower() in known for word in _NOT_AN_EPISODE.findall(filename))
+        page = _PARENTHESES.sub(' ', item.get('title') or '')
+        self.unknown_season = self._may_start_again(page, series, self.title_season)
 
-        filename = re.sub(r'\.[a-z0-9]{2,4}$', '', item.get('filename') or '', flags=re.I)
+        filename = re.sub(r'\.[a-z0-9]{2,4}$', '', filename, flags=re.I)
         text = _BRACKETS.sub(' ', filename)
 
-        match = _SEASON_EPISODE.search(text) or _CROSS.search(text)
-        if not match and _SEASON_EPISODE.search(filename):
-            text = filename
-            match = _SEASON_EPISODE.search(text)
-        if match:
+        numbering = next((n for n in (_SEASON_EPISODE, _CROSS) if n.search(text)), None)
+        if not numbering and _SEASON_EPISODE.search(filename):
+            text, numbering = filename, _SEASON_EPISODE
+        if numbering:
+            match = numbering.search(text)
             self.season, self.episode = int(match.group(1)), int(match.group(2))
             self.part = (match.group(3) or '').lower()
         else:
-            match = _EPISODE.search(text)
+            match = _EPISODE.search(text) or self._plain_number(text, series)
             if match:
                 self.episode, self.part = int(match.group(1)), (match.group(2) or '').lower()
-            else:
-                match = self._plain_number(text, series)
-                if match:
-                    self.episode = int(match.group())
+                before = re.sub(r'[._]', ' ', text[:match.start()])
+                season = _NAME_SEASON.search(text)
+                self.season = int(season.group(1)) if season else _ordinal_season(before)
+                if self._may_start_again(before, series, self.season or self.title_season):
+                    self.season, self.unknown_season = None, True
 
         if match:
             rest = text[match.end():]
-            if _MORE_EPISODES.match(rest):
+            others = {(int(m.group(1)), int(m.group(2))) for m in numbering.finditer(rest)} if numbering else set()
+            if _MORE_EPISODES.match(text, match.end()) or others - {(self.season, self.episode)}:
                 # Several episodes in one file never fit a single one
                 self.usable = False
             tag = _RELEASE_TAG.search(rest)
             self.name = rest[:tag.start()] if tag else rest
 
     @staticmethod
+    def _may_start_again(text, series, season):
+        """Whether the text names a part or a season that may count from 1 again, without telling which season it is."""
+        text = _normalize(text)
+        found = _LATER_PART.search(text) or (season is None and _UNKNOWN_SEASON.search(text))
+        # "Season of the Witch" has the word in its own name
+        return bool(found) and f' {found.group()} ' not in f' {_normalize(series)} '
+
+    @staticmethod
     def _plain_number(text, series):
-        """The episode number in names such as 'LoGH001', '01en' or '03 - Walk of Doom'."""
+        """The episode number in names such as 'LoGH001', '01en' or '03 - Walk of Doom', and the half ('12B')."""
         text = _PARENTHESES.sub(lambda m: ' ' * len(m.group()), text)
-        leading = re.match(r'\s*(\d{1,3})(?=\s*(?:[-_.]|$|[a-z]{2}$))', text, re.I)
-        if leading:
+        leading = re.match(r'\s*(\d{1,3})()(?=\s*(?:[-_.]|$|[a-z]{2}$))', text, re.I)
+        # The first number of "24 - 05" and "2.Broke.Girls.05" belongs to the series
+        if leading and not (_normalize(series) and _normalize(text).startswith(f'{_normalize(series)} ')):
             return leading
         for other in (_RELEASE_TAG, _OTHER_NUMBER):
             text = other.sub(lambda m: ' ' * len(m.group()), text)
         in_series = set(re.findall(r'\d+', series or ''))
-        numbers = [m for m in re.finditer(r'(?<!\d)\d{1,3}(?!\d)', text) if m.group() not in in_series]
+        numbers = [m for m in re.finditer(r'(?<!\d)(\d{1,3})(?!\d)([a-d](?![a-z0-9]))?', text, re.I)
+                   if m.group(1) not in in_series]
         return numbers[0] if len(numbers) == 1 else None
 
     @property
@@ -156,6 +193,8 @@ class _ParsedName:
             return False
         if self.season is not None:
             return (self.season, self.episode) == (video.season, video.episode)
+        if self.unknown_season:
+            return False
         if self.title_season is not None:
             return (self.title_season, self.episode) == (video.season, video.episode)
         if not video.season:
@@ -205,7 +244,7 @@ def _select_episode(items, video):
     if _PLACEHOLDER_TITLE.fullmatch(wanted):
         wanted = None
 
-    parsed = [p for p in (_ParsedName(item, video.series) for item in items) if p.usable]
+    parsed = [p for p in (_ParsedName(item, video.series, video.title) for item in items) if p.usable]
     numbered = [p for p in parsed if p.has_number_of(video)]
     exact = [p for p in parsed if wanted and p.in_season_of(video) and p.has_exact_title(wanted)]
     confirmed = [p for p in numbered if wanted and p.has_title(wanted)]
@@ -285,7 +324,10 @@ class SubsarrSubtitle(Subtitle):
         return self.record_id
 
     def _title_without_season(self):
-        return re.sub(r'\s+-\s+[^-]*(?:-[^-\s]+)?\s+season$|\s+season\s+\d+$', '', self.title, flags=re.I)
+        title = re.sub(r'\s+-\s+[^-]*(?:-[^-\s]+)?\s+season$|\s+season\s+\d+$', '', self.title, flags=re.I)
+        # Subscene V2 has no dash: "Kim Possible Second Season"
+        name = _ORDINAL_NAMES.get(_ordinal_season(title), '').replace('-', '[ -]')
+        return re.sub(rf'\s+{name}\s+season$', '', title, flags=re.I) if name else title
 
     def get_matches(self, video):
         self.matches = set()
@@ -294,17 +336,17 @@ class SubsarrSubtitle(Subtitle):
             if self.imdb_match:
                 # Bazarr rejects episodes without "series", and the titles often differ ("Foo (Original Title)")
                 self.matches.update(('series_imdb_id', 'series'))
-            if video.series and self.title and _slug(video.series) == _slug(self._title_without_season()):
+            if self.title and _same_title(video.series, self._title_without_season()):
                 self.matches.add('series')
             # Season 0 holds the specials
             if video.season is not None and self.season == video.season:
                 self.matches.add('season')
-            if video.episode and self.episode == video.episode:
+            if video.episode is not None and self.episode == video.episode:
                 self.matches.add('episode')
         else:
             if self.imdb_match:
                 self.matches.add('imdb_id')
-            if video.title and self.title and _slug(video.title) == _slug(self.title):
+            if _same_title(video.title, self.title):
                 self.matches.add('title')
 
         utils.update_matches(self.matches, video, self.release_info)
@@ -404,6 +446,12 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
         title = video.series if is_episode else video.title
         imdb_id = video.series_imdb_id if is_episode else video.imdb_id
 
+        # Subsarr returns everything for an empty slug, so a title such as "???" has none to search for
+        slugs = [_slug(title)] if _slug(title) else []
+        if is_episode and slugs and video.season in _ORDINAL_NAMES:
+            # The pages of single seasons. Subscene V2 has no IMDb ids, so this is the only way to find them.
+            slugs.append(f'{slugs[0]}-{_ORDINAL_NAMES[video.season]}-season')
+
         subtitles = []
         lang_names = set()
 
@@ -427,10 +475,11 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
                     items += self._search_all(language=stored_name, imdb_id=imdb_id)
 
             # Fall back to the title if there is nothing for the IMDb id. The slug is indexed, a text query is not.
-            if not items and title:
+            if not items:
                 for stored_name in stored_names:
-                    items += [item for item in self._search_all(language=stored_name, slug=_slug(title))
-                              if not (imdb_id and item.get('imdb_id'))]
+                    for slug in slugs:
+                        items += [item for item in self._search_all(language=stored_name, slug=slug)
+                                  if not (imdb_id and item.get('imdb_id'))]
 
             items = [item for item in items if (item.get('format') or 'srt').lower() in SUBTITLE_FORMATS and
                      not _PARTIAL.search(item.get('filename') or '')]
@@ -454,16 +503,16 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
                     continue
 
                 raw_releases = item.get('releases')
-                releases = raw_releases if isinstance(raw_releases, list) else []
+                releases = [str(name) for name in raw_releases if name] if isinstance(raw_releases, list) else []
 
                 subtitle = SubsarrSubtitle(
                     language=lang_obj,
                     hearing_impaired=hi,
                     record_id=item['id'],
                     download_url=item['download_url'],
-                    title=item.get('title', ''),
+                    title=item.get('title') or '',
                     releases=releases,
-                    filename=item.get('filename', ''),
+                    filename=item.get('filename') or '',
                     season=file_season,
                     episode=file_episode,
                     imdb_match=bool(imdb_id) and item.get('imdb_id') == imdb_id,
