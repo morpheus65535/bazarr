@@ -1,12 +1,13 @@
+from subzero.language import Language
 from subzero.modification import SubtitleModifications
 
 
-def _remove_hi(*texts):
+def _remove_hi(*texts, language=None):
     """Return the text of each entry after remove_HI, or None if the entry was removed."""
     content = "".join("%d\n00:00:%02d,000 --> 00:00:%02d,500\n%s\n\n" % (i + 1, i, i, text)
                       for i, text in enumerate(texts))
     mods = SubtitleModifications()
-    mods.load(content=content, language=None)
+    mods.load(content=content, language=language)
     mods.modify("remove_HI")
     texts_by_start = {event.start: event.text for event in mods.f}
     return [texts_by_start.get(i * 1000) for i in range(len(texts))]
@@ -53,4 +54,21 @@ def test_remove_hi_still_removes_bracket_only_entries():
         None,
         None,
         "Who's there?",
+    ]
+
+
+def test_remove_hi_keeps_dialogue_between_japanese_parentheses():
+    assert _remove_hi(
+        "（咲太）おはよう（ため息）",
+        "(咲太)おはよう(ため息)",
+        "（ため息（深い））おはよう",
+        "（学生たちの笑い声）",
+        "（咲太）（ため息）",
+        language=Language("jpn"),
+    ) == [
+        "おはよう",
+        "おはよう",
+        "おはよう",
+        None,
+        None,
     ]
