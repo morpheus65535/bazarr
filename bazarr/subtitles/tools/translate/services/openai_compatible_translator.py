@@ -25,15 +25,37 @@ from ..core.translator_utils import add_translator_info, create_process_result
 
 logger = logging.getLogger(__name__)
 
-# Request fields some endpoints reject, and what to do when the endpoint names one in a
-# 400/422 response: remove it, or rename it to the replacement the endpoint asks for.
-# chat_template_kwargs is a vLLM/Ollama extension that schema-validating endpoints
-# (Groq, Mistral, OpenAI) reject; newer OpenAI models reject max_tokens in favour of
-# max_completion_tokens and only accept the default temperature.
+def _matches_named_field(field, replacement, rejected_param, rejected_message):
+    return rejected_param == field or field in rejected_message
+
+
+def _matches_unsupported_field(field, replacement, rejected_param, rejected_message):
+    # Only drop the field when the endpoint says it is unsupported, not when an
+    # error about another field merely echoes the request payload.
+    return rejected_param == field or bool(re.search(
+        rf'unsupported[^.,;\n]{{0,60}}{re.escape(field)}|'
+        rf'{re.escape(field)}[^.,;\n]{{0,60}}(unsupported|not supported)',
+        rejected_message, re.IGNORECASE))
+
+
+def _matches_renamed_field(field, replacement, rejected_param, rejected_message):
+    # Only rename when the endpoint names the replacement, so third-party
+    # endpoints that only know the original field keep the current behavior.
+    return replacement in rejected_message and _matches_named_field(
+        field, replacement, rejected_param, rejected_message)
+
+
+# Request fields some endpoints reject, what to do when the endpoint names one in a
+# 400/422 response, and how to recognize that rejection: remove the field, or rename
+# it to the replacement the endpoint asks for. Adding a rejected field means adding
+# one entry here. chat_template_kwargs is a vLLM/Ollama extension that
+# schema-validating endpoints (Groq, Mistral, OpenAI) reject; newer OpenAI models
+# reject max_tokens in favour of max_completion_tokens and only accept the default
+# temperature.
 _REJECTED_FIELD_RULES = (
-    ('chat_template_kwargs', 'remove', None),
-    ('temperature', 'remove', None),
-    ('max_tokens', 'rename', 'max_completion_tokens'),
+    ('chat_template_kwargs', 'remove', None, _matches_named_field),
+    ('temperature', 'remove', None, _matches_unsupported_field),
+    ('max_tokens', 'rename', 'max_completion_tokens', _matches_renamed_field),
 )
 _MAX_FIELD_REJECTION_ATTEMPTS = 4
 
@@ -101,6 +123,11 @@ def _escape_interior_quotes(text: str) -> str:
 
 
 class InvalidTranslationResponseError(RuntimeError):
+    pass
+
+
+class _TransientHTTPError(requests.exceptions.HTTPError):
+    # 429/5xx responses worth retrying; deterministic 4xx keep raising HTTPError.
     pass
 
 
@@ -208,23 +235,13 @@ def _rejected_field(response):
     return '', response.text[:4000]
 
 
-def _field_rejection_matches(field, replacement, rejected_param, rejected_message):
+def _field_rejection_matches(rule, rejected_param, rejected_message):
+    field, _action, replacement, matcher = rule
     if rejected_param and rejected_param != field:
         # The endpoint named a different field; mentions of this one in the message
         # are an echo, not a rejection.
         return False
-    if field == 'temperature':
-        # Only drop temperature when the endpoint says it is unsupported, not when an
-        # error about another field merely echoes the request payload.
-        return rejected_param == 'temperature' or bool(re.search(
-            r'unsupported[^.,;\n]{0,60}temperature|temperature[^.,;\n]{0,60}(unsupported|not supported)',
-            rejected_message, re.IGNORECASE))
-    if replacement is not None:
-        # Only rename when the endpoint names the replacement, so third-party
-        # endpoints that only know the original field keep the current behavior.
-        return replacement in rejected_message and (
-            rejected_param == field or field in rejected_message)
-    return rejected_param == field or field in rejected_message
+    return matcher(field, replacement, rejected_param, rejected_message)
 
 
 def _cached_capabilities(url, model):
@@ -297,9 +314,10 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
         # and endpoints that accept the original payload never see a second request.
         rejected_param, rejected_message = _rejected_field(response)
         changed = False
-        for field, action, replacement in _REJECTED_FIELD_RULES:
+        for rule in _REJECTED_FIELD_RULES:
+            field, action, replacement, _matcher = rule
             if field not in payload or not _field_rejection_matches(
-                    field, replacement, rejected_param, rejected_message):
+                    rule, rejected_param, rejected_message):
                 continue
             if action == 'rename':
                 logger.debug('Translator endpoint rejected %s; retrying with %s', field, replacement)
@@ -312,7 +330,12 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
             changed = True
         if not changed:
             break
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except requests.exceptions.HTTPError as error:
+        if response.status_code == 429 or response.status_code >= 500:
+            raise _TransientHTTPError(str(error), response=response) from error
+        raise
     try:
         choice = response.json()['choices'][0]
         finish_reason = choice.get('finish_reason')
@@ -321,10 +344,6 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
         raise ChatCompletionFormatError('Translator response is not a Chat Completions choice') from error
     if finish_reason != 'stop' or not isinstance(content, str) or not content:
         raise InvalidTranslationResponseError('Translator returned an incomplete response')
-    # The endpoint accepted the adjusted fields and returned a real completion, so
-    # the adjustments are safe to remember. Writing only here keeps an HTTP 200
-    # error body from a proxy from poisoning the cache.
-    _remember_capabilities(url, model, learned)
     match = re.search(r'\[[\s\S]*\]', content)
     if not match:
         raise InvalidTranslationResponseError('Translator response did not contain a JSON array')
@@ -407,6 +426,11 @@ def _request_translation(cues, base_url, model, api_key, timeout, from_lang, to_
         translated_slashes = Counter(part for part in translated_pairs if part not in ('\\N', '\\n', '\\h'))
         if translated_slashes - source_slashes:
             raise InvalidTranslationResponseError(f'Cue {index} contains a stray backslash')
+    # The endpoint accepted the adjusted fields and the response passed every
+    # validation above, so the adjustments are safe to remember. Writing only
+    # here keeps an HTTP 200 error body or a malformed completion from a proxy
+    # from poisoning the cache.
+    _remember_capabilities(url, model, learned)
     return [translations_by_id[index] for index in range(1, cue_count + 1)]
 
 
@@ -468,10 +492,14 @@ class OpenAICompatibleTranslatorService:
     def _setting(name, default):
         return getattr(settings.translator, name, default)
 
-    @retry(exceptions=(requests.exceptions.ConnectionError, requests.exceptions.Timeout),
+    @retry(exceptions=(requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+                       _TransientHTTPError),
            tries=3, delay=1, backoff=2, jitter=(0, 1))
     def _request_with_retry(self, cues: list[str], retry_instruction: str | None = None) -> list[str]:
-        """Send one translation request, retrying only transient network failures.
+        """Send one translation request, retrying only transient failures.
+
+        Connection errors, timeouts, and 429/5xx responses are retried;
+        deterministic 400/401/403/422 responses are not.
 
         :param cues: Subtitle texts to translate, in order.
         :param retry_instruction: Optional correction appended to the system prompt.

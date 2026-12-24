@@ -929,6 +929,56 @@ def test_http_200_error_body_does_not_poison_capabilities(mocker):
     assert openai_compatible_translator._endpoint_capabilities_cache == {}
 
 
+def test_malformed_completion_body_does_not_poison_capabilities(mocker):
+    rejected = mocker.Mock(status_code=400, text=(
+        "Unsupported parameter: 'max_tokens' is not supported. Use 'max_completion_tokens' instead."))
+    rejected.json.side_effect = ValueError('not json')
+    malformed = _response(mocker, '[{"id":2,"text":"Bonjour"}]')
+    malformed.status_code = 200
+    mocker.patch.object(openai_compatible_translator.requests, 'post',
+                        side_effect=[rejected, malformed])
+
+    with pytest.raises(openai_compatible_translator.InvalidTranslationResponseError):
+        openai_compatible_translator._request_translation(
+            cues=['Hello'], base_url='http://127.0.0.1/v1', model='gpt-6-luna', api_key='',
+            timeout=5, from_lang='en', to_lang='fra')
+    assert openai_compatible_translator._endpoint_capabilities_cache == {}
+
+
+@pytest.mark.parametrize('status_code', [429, 503])
+def test_transient_http_error_is_retried(mocker, status_code):
+    transient = mocker.Mock(status_code=status_code, text='try again later')
+    transient.json.side_effect = ValueError('not json')
+    transient.raise_for_status.side_effect = (
+        openai_compatible_translator.requests.exceptions.HTTPError(response=transient))
+    accepted = _response(mocker, '[{"id":1,"text":"Bonjour"}]')
+    accepted.status_code = 200
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post',
+                               side_effect=[transient, accepted])
+    settings_values = {'openai_base_url': 'http://127.0.0.1/v1', 'openai_model': 'some-model',
+                       'openai_api_key': '', 'openai_timeout': 5}
+    service = _reasoning_service(mocker, settings_values)
+
+    assert service._request_with_retry(['Hello']) == ['Bonjour']
+    assert post.call_count == 2
+
+
+@pytest.mark.parametrize('status_code', [401, 403, 422])
+def test_deterministic_http_error_is_not_retried(mocker, status_code):
+    rejected = mocker.Mock(status_code=status_code, text='nope')
+    rejected.json.side_effect = ValueError('not json')
+    rejected.raise_for_status.side_effect = (
+        openai_compatible_translator.requests.exceptions.HTTPError(response=rejected))
+    post = mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=rejected)
+    settings_values = {'openai_base_url': 'http://127.0.0.1/v1', 'openai_model': 'some-model',
+                       'openai_api_key': '', 'openai_timeout': 5}
+    service = _reasoning_service(mocker, settings_values)
+
+    with pytest.raises(openai_compatible_translator.requests.exceptions.HTTPError):
+        service._request_with_retry(['Hello'])
+    assert post.call_count == 1
+
+
 def test_connection_test_warms_cache_for_translation_jobs(serve_reasoning_endpoint, mocker):
     serve, requests_seen = serve_reasoning_endpoint
     base_url = serve()
