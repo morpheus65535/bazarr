@@ -12,6 +12,7 @@ from sonarr.info import get_sonarr_info
 from sportarr.info import get_sportarr_info
 from app.config import settings
 from app.get_args import args
+from app.oidc import _insecure_transport_enabled
 from init import startTime
 
 from ..utils import authenticate
@@ -57,5 +58,6 @@ class SystemStatus(Resource):
         system_status.update({'start_time': startTime})
         system_status.update({'timezone': timezone})
         system_status.update({'cpu_cores': os.cpu_count()})
+        system_status.update({'oidc_insecure_transport': _insecure_transport_enabled()})
 
         return {'data': system_status}
