@@ -118,9 +118,8 @@ def test_imdb_match_is_enough_for_another_title(requests_mock):
     video = _episode(1, 1, 'In the Eternal Night', series='Legend of the Galactic Heroes', imdb_id='tt0096633',
                      absolute=1, year=1988)
     subtitle, = _find(video)
-    # LoGH001 names no season, so "season" only matches when the file name actually says so.
-    assert {'series', 'episode'} <= subtitle.matches
-    assert 'season' not in subtitle.matches
+    # LoGH001 names no season, but its absolute number identifies the season as well as the episode.
+    assert {'series', 'season', 'episode'} <= subtitle.matches
 
 
 def test_specials_match_the_season(requests_mock):
@@ -274,6 +273,23 @@ def test_absolute_numbers(requests_mock):
            [_item('LOGH Movie - Golden Wings [1C88CBCA]- Central Anime.ass', title, 'c')])
     video = _episode(2, 1, 'Something', 'Legend of the Galactic Heroes', absolute=27)
     assert _names(video) == ['LoGH027.srt', 'Legend.of.the.Galactic.Heroes.027.[x264.720p.10bit.AAC].ass']
+
+
+@pytest.mark.parametrize('filename, title, season, episode, absolute', [
+    ('LoGH027.srt', 'Kim Possible', 2, 1, 27),
+    ('Kim 03.srt', 'Kim Possible', 1, 3, None),
+    ('01en.srt', SECOND, 2, 1, 26),
+])
+def test_bazarr_accepts_files_that_do_not_name_the_season(requests_mock, monkeypatch, filename, title, season, episode,
+                                                          absolute):
+    """Runs the selection of Bazarr itself: it drops episodes without a "season" and an "episode" match."""
+    Server(requests_mock, [_item(filename, title)])
+    video = _episode(season, episode, 'Something', absolute=absolute)
+    found = _find(video)
+    pool = SZProviderPool(providers=['subsarr'], provider_configs={'subsarr': {'base_url': URL}})
+    monkeypatch.setattr(pool, 'download_subtitle', lambda subtitle: True)
+    best = pool.download_best_subtitles(found, video, ENGLISH, min_score=288)
+    assert [subtitle.filename for subtitle in best] == [filename]
 
 
 def test_plain_number_counts_within_the_season_of_the_title(requests_mock):

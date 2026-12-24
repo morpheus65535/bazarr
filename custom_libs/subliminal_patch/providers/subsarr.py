@@ -167,6 +167,16 @@ class _ParsedName:
             return self.episode == absolute
         return video.season == 1 and self.episode == video.episode
 
+    def matched_numbers(self, video):
+        """Season and episode to compare with the video, in the numbering of the video.
+
+        A name such as 'LoGH027' (absolute number) or '01en' (season only in the title) identifies the episode without
+        spelling out its season and episode. Any other file keeps the numbers from its own name.
+        """
+        if self.has_number_of(video):
+            return video.season, video.episode
+        return self.season, self.episode
+
     def in_season_of(self, video):
         season = self.title_season if self.season is None else self.season
         return not video.season or season in (None, video.season)
@@ -425,9 +435,9 @@ class SubsarrProvider(ProviderRetryMixin, Provider):
             items = [item for item in items if (item.get('format') or 'srt').lower() in SUBTITLE_FORMATS and
                      not _PARTIAL.search(item.get('filename') or '')]
             if is_episode:
-                # Each file's own season/episode (parsed from its name), not video.season/video.episode: a
-                # file that wasn't actually confirmed as the right one must not claim a match it didn't earn.
-                selection = [(p.item, p.season, p.episode) for p in _select_episode(items, video)]
+                # Not simply video.season/video.episode: a file whose number isn't the one of the video must not
+                # claim a match it didn't earn.
+                selection = [(p.item, *p.matched_numbers(video)) for p in _select_episode(items, video)]
             else:
                 selection = [(item, None, None) for item in items if not _DISC.search(item.get('filename') or '')]
 
