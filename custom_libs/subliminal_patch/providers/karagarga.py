@@ -81,12 +81,29 @@ class KaragargaProvider(Provider):
         self._login_forum()
 
     def _login_main(self):
+        login_page = self._session.get(f"{_BASE_URL}/login.php")
+        login_page.raise_for_status()
+
+        token_input = bso(login_page.content, "html.parser").find(
+            "input", {"name": "login[_token]"}
+        )
+        token = (token_input.get("value") if token_input else "") or ""
+
         data = {
-            "username": self._username,
-            "password": self._password,
+            "login[username]": self._username,
+            "login[password]": self._password,
+            "login[_token]": token,
+            "login[submit]": "Log in!",
         }
 
-        self._session.post(f"{_BASE_URL}/takelogin.php", data=data)
+        self._session.post(
+            f"{_BASE_URL}/login.php",
+            data=data,
+            headers={
+                "Origin": _BASE_URL,
+                "Referer": f"{_BASE_URL}/login.php",
+            },
+        )
 
         if "pass" not in self._session.cookies:
             raise AuthenticationError("Invalid username/password")
