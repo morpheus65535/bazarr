@@ -6,6 +6,7 @@ pytest-flakes
 pytest-cov
 pytest-vcr
 pytest-mock
+pytest-xdist
 requests-mock
 setuptools<81
 basedpyright
