@@ -13,7 +13,7 @@ from subliminal.exceptions import ConfigurationError, AuthenticationError, Servi
 from subliminal.utils import sanitize
 from subliminal.video import Episode, Movie
 from subliminal_patch.providers import Provider
-from subliminal_patch.subtitle import Subtitle
+from subliminal_patch.subtitle import Subtitle, guess_matches
 from subliminal_patch.exceptions import APIThrottled
 from subliminal_patch.providers.utils import get_subtitle_from_archive, get_archive_from_bytes
 from urllib.parse import urlencode, urljoin
@@ -25,6 +25,32 @@ logger = logging.getLogger(__name__)
 # Unhandled formats, such files will always get filtered out
 unhandled_archive_formats = (".7z",)
 accepted_archive_formats = (".zip", ".rar")
+
+def _matches_absolute_episode(video: Episode, guess: dict) -> bool:
+    """Tell whether a filename guess matches the video by absolute episode number.
+
+    Anime filenames often use absolute numbering, so the guessed episode is compared with
+    ``video.absolute_episode``. The guessed season, when present, must agree with ``video.season``
+    to avoid matching an absolute number that belongs to another season.
+
+    :param video: the episode being searched for.
+    :type video: :class:`~subliminal.video.Episode`
+    :param guess: the guessit result for the subtitle filename.
+    :type guess: dict
+    :return: ``True`` if the guessed episode equals the absolute episode and the season does not conflict.
+    :rtype: bool
+    """
+    absolute_episode = getattr(video, 'absolute_episode', None)
+    guessed_episode = guess.get('episode')
+    if not absolute_episode or not isinstance(guessed_episode, int):
+        return False
+
+    guessed_season = guess.get('season')
+    if guessed_season is not None and video.season is not None and guessed_season != video.season:
+        return False
+
+    return guessed_episode == absolute_episode
+
 
 class JimakuSubtitle(Subtitle):
     '''Jimaku Subtitle.'''
@@ -52,28 +78,21 @@ class JimakuSubtitle(Subtitle):
             if sanitize(video.series) and sanitize(self.video.series) in (
                     sanitize(name) for name in [video.series] + video.alternative_series):
                 self.matches.add('series')
-            
-            if video.season and self.video.season is None or video.season and video.season == self.video.season:
-                self.matches.add('season')
         elif isinstance(video, Movie):
             if sanitize(video.title) and sanitize(self.video.title) in (
                     sanitize(name) for name in [video.title] + video.alternative_titles):
                 self.matches.add('title')
 
-        # General matches
-        if video.year and video.year == self.video.year:
-            self.matches.add('year')
-
         video_type = 'movie' if isinstance(video, Movie) else 'episode'
-        self.matches.add(video_type)
-        
         guess = guessit(self.filename, {'type': video_type})
-        for g in guess:
-            if g[0] == "release_group" or "source":
-                if video.release_group == g[1]:
-                    self.matches.add('release_group')
-                    break
-                
+        self.matches |= guess_matches(video, guess)
+
+        if isinstance(video, Episode) and 'episode' not in self.matches and _matches_absolute_episode(video, guess):
+            self.matches.add('episode')
+            # The absolute number identifies the episode, so the season is inferred when the filename names none.
+            if guess.get('season') is None:
+                self.matches.add('season')
+
         # Prioritize .srt by repurposing the audio_codec match
         if self.filename.endswith(".srt"):
             self.matches.add('audio_codec')
