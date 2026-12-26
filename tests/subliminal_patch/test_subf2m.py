@@ -304,3 +304,110 @@ def test_complex_episode_name(provider):
         }
     )
     assert provider.list_subtitles(episode, {Language.fromietf("en")})
+
+
+def test_list_subtitles_computes_full_matches_for_movie(provider, monkeypatch, movies):
+    # Regression for #3852: Subf2mSubtitle pre-fills matches, so the core and
+    # manual search never called get_matches() and every movie subtitle
+    # scored the same 56%. list_subtitles must compute the full matches.
+    monkeypatch.setattr(
+        provider, "_search_movie", lambda title, year: {"/subtitles/dune-2021"}
+    )
+    monkeypatch.setattr(
+        provider,
+        "_find_movie_subtitles",
+        lambda path, language, imdb_id: [
+            Subf2mSubtitle(
+                language,
+                "https://example.test/1",
+                "Dune.2021.1080p.WEBRip.x264-SHITBOX",
+            ),
+            Subf2mSubtitle(
+                language,
+                "https://example.test/2",
+                "Dune.2021.720p.BluRay.x264-OTHER",
+            ),
+        ],
+    )
+
+    subtitles = provider.list_subtitles(movies["dune"], {Language.fromalpha2("en")})
+
+    assert len(subtitles) == 2
+    assert {"title", "year", "source", "resolution", "release_group"}.issubset(
+        subtitles[0].matches
+    )
+    # release info differentiates the subtitles instead of one shared score
+    assert "release_group" not in subtitles[1].matches
+    assert subtitles[0].matches is not subtitles[1].matches
+
+
+def test_list_subtitles_computes_full_matches_for_episode(
+    provider, monkeypatch, episodes
+):
+    monkeypatch.setattr(
+        provider,
+        "_search_tv_show_season",
+        lambda series, season, year=None: {"/subtitles/breaking-bad-first-season"},
+    )
+    monkeypatch.setattr(
+        provider,
+        "_find_episode_subtitles",
+        lambda path, season, episode, language, episode_title=None, imdb_id=None: [
+            Subf2mSubtitle(
+                language,
+                "https://example.test/1",
+                "Breaking.Bad.S01E01.720p.BluRay.x264-REWARD",
+                episode,
+            )
+        ],
+    )
+
+    subtitles = provider.list_subtitles(
+        episodes["breaking_bad_s01e01"], {Language.fromalpha2("en")}
+    )
+
+    assert len(subtitles) == 1
+    assert {"series", "season", "episode", "source", "resolution"}.issubset(
+        subtitles[0].matches
+    )
+
+
+def test_list_subtitles_keeps_subtitle_when_match_computation_fails(
+    provider, monkeypatch, movies
+):
+    from guessit.api import GuessitException
+
+    monkeypatch.setattr(
+        provider, "_search_movie", lambda title, year: {"/subtitles/dune-2021"}
+    )
+    monkeypatch.setattr(
+        provider,
+        "_find_movie_subtitles",
+        lambda path, language, imdb_id: [
+            Subf2mSubtitle(language, "https://example.test/1", "unparseable"),
+            Subf2mSubtitle(
+                language,
+                "https://example.test/2",
+                "Dune.2021.1080p.WEBRip.x264-SHITBOX",
+            ),
+        ],
+    )
+
+    original_get_matches = Subf2mSubtitle.get_matches
+
+    def flaky_get_matches(self, video):
+        if self.page_link.endswith("/1"):
+            # update_matches() mutates matches line by line before failing
+            self.matches.add("source")
+            raise GuessitException(self.release_info, {})
+        return original_get_matches(self, video)
+
+    monkeypatch.setattr(Subf2mSubtitle, "get_matches", flaky_get_matches)
+
+    subtitles = provider.list_subtitles(movies["dune"], {Language.fromalpha2("en")})
+
+    assert len(subtitles) == 2
+    # the failing subtitle keeps exactly its pre-filled matches (the partial
+    # mutation before the failure is rolled back), the other is scored
+    assert subtitles[0].matches == {"title", "year", "imdb_id"}
+    assert "source" in subtitles[1].matches
