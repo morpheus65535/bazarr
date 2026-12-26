@@ -2,11 +2,12 @@
 """
 Tests for the Sonarr and Radarr SignalR clients and the event pipeline in app/signalr_client.py.
 
-Importing the module starts two consumer threads over module-level deques. The fixtures swap
-those deques and the last-event globals for fresh ones, so the threads cannot drain what a test
+Importing the module starts two consumer threads over module-level queues. The fixtures swap
+those queues and the last-event globals for fresh ones, so the threads cannot drain what a test
 queued. Connections are mocks, and sleep is patched so reconnect loops finish immediately.
 """
 import json
+import threading
 from collections import deque
 from types import SimpleNamespace
 from unittest import mock
@@ -367,6 +368,42 @@ def test_legacy_stop_marks_client_disconnected(sr_settings, legacy_connection):
     client.stop()
 
     assert client.connected is False
+
+
+def test_event_queue_discards_pending_events_on_disconnect():
+    queue = sr._EventQueue()
+    queue.append("stale")
+    queue.clear()
+    queue.append("series")
+    queue.append("episode")
+    assert queue.get() == "series"
+    assert queue.get() == "episode"
+
+
+def test_idle_consumer_wakes_on_append(monkeypatch):
+    queue = sr._EventQueue()
+    waiting = threading.Event()
+    dispatched = []
+    wait = queue._ready.wait
+
+    def on_wait(timeout=None):
+        if dispatched:
+            raise SystemExit
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(queue._ready, "wait", on_wait)
+    monkeypatch.setattr(sr, "dispatcher", dispatched.append)
+    monkeypatch.setattr(sr, "sleep", mock.Mock())
+    worker = threading.Thread(target=sr.consume_queue, args=(queue,), daemon=True)
+    worker.start()
+    assert waiting.wait(2)
+    sr.sleep.assert_not_called()
+    queue.append("movie")
+    worker.join(2)
+    assert not worker.is_alive()
+    assert dispatched == ["movie"]
+    sr.sleep.assert_called_once_with(0.1)
 
 
 # feed_queue and filter_nested_dict
