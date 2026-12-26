@@ -9,6 +9,7 @@ import urllib.parse
 
 from bs4 import BeautifulSoup as bso
 from guessit import guessit
+from guessit.api import GuessitException
 from requests import Session
 from subliminal.exceptions import ConfigurationError
 from subliminal_patch.core import Episode
@@ -422,6 +423,27 @@ class Subf2mProvider(Provider):
             if must_break:
                 logger.debug("Good path found: %s. Not running over others.", path)
                 break
+
+        # Compute the full matches now: Subf2mSubtitle pre-fills matches with
+        # title/year/imdb_id, so the core and manual search would otherwise
+        # use that partial set as-is and never call get_matches(), leaving
+        # the release info out of the score (same approach as BetaSeries).
+        for sub in subs:
+            prefilled_matches = set(sub.matches)
+            try:
+                sub.get_matches(video)
+            except GuessitException as e:
+                # release_info is scraped free text (release names plus a
+                # comment), so one unparseable subtitle shouldn't lose every
+                # result from the provider: keep its pre-filled matches.
+                # update_matches() mutates the set line by line, so restore
+                # the copy taken before the call.
+                sub.matches = prefilled_matches
+                logger.warning(
+                    "Couldn't compute matches for %r: %s",
+                    sub,
+                    (str(e).splitlines() or [""])[0][:200],
+                )
 
         return subs
 
