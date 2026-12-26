@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import pkgutil
+from contextlib import contextmanager
 from importlib.metadata import distributions
 from pathlib import Path
 
@@ -27,9 +28,38 @@ pytest_plugins = ("tests.bazarr.wanted_search_fixtures",)
 def pytest_configure(config):
     """Tests import bazarr modules directly, skipping the startup code that normally creates the
     database directory and schema. Do the minimum of it here so the suite also runs from a fresh
-    checkout (e.g. CI)."""
-    os.makedirs(os.path.join(os.path.dirname(__file__), "..", "data", "db"), exist_ok=True)
+    checkout (e.g. CI).
 
+    Each pytest-xdist worker runs this hook, and every worker shares the same data directory, binaries
+    and config file. The bootstrap runs under an exclusive lock so the workers do not create the schema,
+    download binaries or write the config file at the same time."""
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    os.makedirs(os.path.join(data_dir, "db"), exist_ok=True)
+
+    with _bootstrap_lock(data_dir):
+        _bootstrap()
+
+
+@contextmanager
+def _bootstrap_lock(data_dir):
+    """Hold an exclusive advisory lock on a file in the data directory while the block runs.
+
+    Falls back to no locking where fcntl is unavailable (Windows); the bootstrap then runs unserialized there.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+
+    with open(os.path.join(data_dir, ".test-bootstrap.lock"), "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+def _bootstrap():
+    """Create the schema, seed languages and import ``init`` so its import-time side effects (database
+    migrations, binary setup, config writes) happen once, inside the bootstrap lock."""
     from app.database import database, engine, metadata
 
     metadata.create_all(engine)
@@ -38,6 +68,8 @@ def pytest_configure(config):
 
     load_language_in_db()
     database.commit()
+
+    import init  # noqa: F401
 
 
 def pytest_report_header(config):

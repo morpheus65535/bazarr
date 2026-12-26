@@ -198,11 +198,14 @@ def test_upgrade_subtitles_runs_the_sports_job_when_sportarr_is_enabled(monkeypa
 def sports_history_rows(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
     """One event with an English and a French subtitles file, and history for both plus a removed German file."""
     from app.database import (TableHistorySports, TableLanguagesProfiles, TableSportsEvents,
-                              TableSportsEventsSubtitles, TableSportsLeagues, database, delete, insert)
+                              TableSportsEventsSubtitles, TableSportsLeagues, database, delete, insert,
+                              update_profile_id_list)
     import api.sports.history as sports_history
 
     monkeypatch.setattr(sports_history, "_language_still_desired", lambda language, profile_id: True)
     league_id, event_id, profile_id = 9201, 9201, 9201
+    # The profile list is cached per process, so a profile inserted here is invisible until the cache is dropped.
+    update_profile_id_list.invalidate()
     database.execute(insert(TableLanguagesProfiles).values(profileId=profile_id, name="Sports upgrade", items="[]"))
     database.execute(insert(TableSportsLeagues).values(
         sportarrLeagueId=league_id, title="UFC", sortTitle="UFC", path="/sports/9201", monitored="True", tags="[]",
@@ -221,6 +224,7 @@ def sports_history_rows(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, i
             score_out_of=MAX_SCORES["episode"], sportsEventId=event_id, sportarrLeagueId=league_id,
             subs_id=f"sub-{language}", subtitles_path=f"/sports/9201/ufc300.{language}.srt",
             video_path="/sports/9201/ufc300.mkv", timestamp=datetime.now())).inserted_primary_key[0]
+    update_profile_id_list.invalidate()
     try:
         yield ids
     finally:
@@ -229,6 +233,7 @@ def sports_history_rows(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, i
         database.execute(delete(TableSportsEvents).where(TableSportsEvents.id == event_id))
         database.execute(delete(TableSportsLeagues).where(TableSportsLeagues.sportarrLeagueId == league_id))
         database.execute(delete(TableLanguagesProfiles).where(TableLanguagesProfiles.profileId == profile_id))
+        update_profile_id_list.invalidate()
 
 
 def test_sports_history_marks_each_subtitles_file_that_can_be_upgraded(api_client: Any, api_key: str,
