@@ -190,7 +190,7 @@ class WebHooksPlex(Resource):
                     episode_imdb_id = next((x['imdb'] for x in ids if 'imdb' in x), None)
                     if episode_imdb_id:
                         r = requests.get(f'https://imdb.com/title/{episode_imdb_id}',
-                                         headers={"User-Agent": os.environ["SZ_USER_AGENT"]})
+                                         headers={"User-Agent": os.environ["SZ_USER_AGENT"]}, timeout=10)
                         soup = bso(r.content, "html.parser")
                         script_tag = soup.find(id='__NEXT_DATA__')
                         script_tag_json = script_tag.string

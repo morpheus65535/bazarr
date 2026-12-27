@@ -287,3 +287,19 @@ def test_translate_does_not_record_success_when_all_keys_rate_limited(tmp_path, 
     add_info_mock.assert_not_called()
     history_mock.assert_not_called()
     assert (tmp_path / "output.srt").read_text(encoding="utf-8").startswith("1\n00:00:00,000")
+
+
+def test_gemini_request_is_sent_with_timeout(mocker):
+    service = _build_service()
+    service.api_keys = ["key-1"]
+    service.current_api_key = "key-1"
+    service.model_name = "gemini-test"
+    service.job_id = "job-1"
+    mocker.patch.object(service, "_build_generate_payload", return_value={})
+    # Stop right after the request is made; only its arguments matter here.
+    request = mocker.patch.object(gemini_translator.requests, "request", side_effect=RuntimeError("stop"))
+
+    with pytest.raises(RuntimeError, match="stop"):
+        service._process_batch([], [], 1, 0)
+
+    assert request.call_args.kwargs["timeout"] == gemini_translator.GEMINI_REQUEST_TIMEOUT

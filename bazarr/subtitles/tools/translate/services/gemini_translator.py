@@ -33,6 +33,9 @@ DEFAULT_GEMINI_BATCH_SIZE = 300
 DEFAULT_GEMINI_KEY_COOLDOWN_SECONDS = 60
 _GEMINI_KEY_COOLDOWNS = {}
 _GEMINI_KEY_COOLDOWNS_LOCK = threading.Lock()
+# Seconds allowed to connect to Gemini and to wait for its response. Translating a large batch can take
+# minutes, so the read timeout is generous; it only exists so a stalled connection cannot hold a job slot forever.
+GEMINI_REQUEST_TIMEOUT = (10, 300)
 
 
 class SubtitleObject(typing.TypedDict):
@@ -418,7 +421,7 @@ class GeminiTranslatorService:
         }
 
         try:
-            response = requests.request("POST", url, headers=headers, data=payload)
+            response = requests.request("POST", url, headers=headers, data=payload, timeout=GEMINI_REQUEST_TIMEOUT)
             response.raise_for_status()  # Raise an exception for bad status codes
 
             def clean_json_string(json_string):
