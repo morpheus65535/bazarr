@@ -112,7 +112,8 @@ class AniDBClient(object):
 
                 # Handle mapping list for Specials
                 if mapping_list is not None:
-                    for mapping in mapping_list.findall("mapping"):
+                    # Mappings of other TVDB seasons, usually of the specials, number different episodes
+                    for mapping in mapping_list.findall(f"mapping[@tvdbseason='{tvdb_series_season}']"):
                         if mapping.text is None:
                             continue
 
@@ -131,6 +132,9 @@ class AniDBClient(object):
                             for tvdb_episode in tvdb_episodes:
                                 if int(tvdb_episode) == episode:
                                     anidb_id = int(anime.attrib.get('anidbid'))
+                                    if mapping.attrib.get('anidbseason') == '0':
+                                        # A special on AniDB, so it has no number among the regular episodes
+                                        return anidb_id, None, 0
                                     anidb_episode = int(episode_ref.split('-')[0])
                                     return anidb_id, anidb_episode, 0
 
@@ -210,7 +214,11 @@ def refine_from_anidb(path, video):
         return
 
     if refined_providers.intersection(settings.general.enabled_providers) and video.series_anidb_id is None:
-        refine_anidb_ids(video)
+        try:
+            refine_anidb_ids(video)
+        except Exception:
+            # Providers that do not need these IDs must still be searched
+            logger.exception(f'AniDB refinement failed for {video.series}')
 
 
 def refine_anidb_ids(video):
@@ -231,7 +239,9 @@ def refine_anidb_ids(video):
     
     anidb_episode_id = None
 
-    if anidb_client.has_api_credentials:
+    if anidb_episode_no is None:
+        logger.debug(f'AniDB lists this episode of {video.series} as a special. Skipping episode ID refinement')
+    elif anidb_client.has_api_credentials:
         if anidb_client.is_throttled:
             logger.warning(f'API daily limit reached. Skipping episode ID refinement for {video.series}')
         else:
