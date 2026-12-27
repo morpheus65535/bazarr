@@ -212,7 +212,10 @@ class TsukiHimeProvider(Provider):
 
     def _get_entries(self, video, anime_id):
         if isinstance(video, Episode):
-            episode_no = self._scalar(getattr(video, "series_anidb_episode_no", None)) or video.episode
+            episode_no = self._scalar(getattr(video, "series_anidb_episode_no", video.episode))
+            if episode_no is None:
+                logger.debug("Skipping %r because AniDB lists it as a special", video)
+                return []
             data = self._get_json(f"/animes/{anime_id}/episodes/{episode_no}")
         else:
             data = self._get_json(f"/animes/{anime_id}")
