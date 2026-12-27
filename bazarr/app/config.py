@@ -26,6 +26,7 @@ from dynaconf.utils.functional import empty
 from ipaddress import ip_address
 from binascii import hexlify
 from types import MappingProxyType
+from typing import Any
 from shutil import move
 
 from utilities.text_list import parse_text_list_or_default
@@ -830,6 +831,28 @@ def validate_auth():
             raise ValidationError('A password is required when authentication is enabled.')
 
 
+def _restart_client_in_background(client: Any, name: str) -> None:
+    """
+    Restart a live update client on a daemon thread so the caller is not blocked.
+
+    The client's ``restart()`` method reconnects to the arr instance, and the reconnect loop
+    keeps retrying while that instance is unreachable. Running it on the settings request
+    thread would hold the HTTP request open for as long as the outage lasts. Any exception
+    raised by the restart is logged, since nothing else would report it.
+
+    :param client: Live update client exposing a ``restart()`` method, such as a SignalR or SSE client.
+    :param name: Human readable client name used in log messages.
+    :return: None. The restart continues on the background thread after this function returns.
+    """
+    def restart_client() -> None:
+        try:
+            client.restart()
+        except Exception:
+            logging.exception(f'BAZARR cannot restart the {name} client')
+
+    threading.Thread(target=restart_client, name=f'{name} restart', daemon=True).start()
+
+
 def save_settings(settings_items):
     configure_debug = False
     configure_captcha = False
@@ -1187,24 +1210,15 @@ def save_settings(settings_items):
 
         if sonarr_changed:
             from .signalr_client import sonarr_signalr_client
-            try:
-                sonarr_signalr_client.restart()
-            except Exception:
-                pass
+            _restart_client_in_background(sonarr_signalr_client, 'Sonarr SignalR')
 
         if radarr_changed:
             from .signalr_client import radarr_signalr_client
-            try:
-                radarr_signalr_client.restart()
-            except Exception:
-                pass
+            _restart_client_in_background(radarr_signalr_client, 'Radarr SignalR')
 
         if sportarr_changed:
             from sportarr.sse_client import sportarr_sse_client
-            try:
-                sportarr_sse_client.restart()
-            except Exception:
-                pass
+            _restart_client_in_background(sportarr_sse_client, 'Sportarr SSE')
 
         if update_path_map:
             from utilities.path_mappings import path_mappings
