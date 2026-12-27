@@ -242,6 +242,29 @@ class OpenSubtitlesComProvider(ProviderRetryMixin, Provider):
             else:
                 self.session.headers.pop('Authorization', None)
 
+    @classmethod
+    def imdb_ids_match(cls, feature_details: dict, video: Episode | Movie) -> bool:
+        """
+        Tell whether the IMDb IDs of a search result identify the same title as the video.
+
+        Only the IDs that exist on the video are compared. Episodes match on the parent series ID or
+        their own ID, movies only on their own ID. A missing ID on either side never produces a match.
+
+        :param dict feature_details: ``feature_details`` object of an OpenSubtitles.com search result.
+        :param video: video being searched.
+        :type video: :class:`Episode` or :class:`Movie`
+        :return: ``True`` if one of the applicable IMDb IDs matches, ``False`` otherwise.
+        :rtype: bool
+        """
+        if isinstance(video, Episode) and video.series_imdb_id:
+            if feature_details.get('parent_imdb_id') == cls.sanitize_external_ids(video.series_imdb_id):
+                return True
+
+        if video.imdb_id:
+            return feature_details.get('imdb_id') == cls.sanitize_external_ids(video.imdb_id)
+
+        return False
+
     @staticmethod
     def sanitize_external_ids(external_id):
         if isinstance(external_id, str):
@@ -435,10 +458,7 @@ class OpenSubtitlesComProvider(ProviderRetryMixin, Provider):
 
                 try:
                     # compare imdb ids to be able to use this matching status to override subtitle match guess
-                    imdb_match = (item['attributes']['feature_details']['parent_imdb_id'] == self.sanitize_external_ids(
-                        self.video.series_imdb_id)) \
-                                 or (item['attributes']['feature_details']['imdb_id'] == self.sanitize_external_ids(
-                        self.video.imdb_id))
+                    imdb_match = self.imdb_ids_match(item['attributes']['feature_details'], self.video)
                 except Exception as e:
                     logger.debug(f"Error while comparing imdb ids: {e}")
                     imdb_match = False
