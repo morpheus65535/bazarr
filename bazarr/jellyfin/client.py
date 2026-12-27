@@ -11,10 +11,10 @@ logger = logging.getLogger(__name__)
 class JellyfinClient:
     """Thin HTTP client for the Jellyfin REST API."""
 
-    def __init__(self, url: str, api_key: str):
+    def __init__(self, url: str, api_key: str, verify_ssl: bool = False):
         self.base_url = url.rstrip('/')
         self.session = requests.Session()
-        self.session.verify = False
+        self.session.verify = verify_ssl
 
         bazarr_version = os.environ.get('BAZARR_VERSION', 'unknown')
         self.session.headers.update({

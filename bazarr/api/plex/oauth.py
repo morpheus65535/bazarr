@@ -223,7 +223,7 @@ def test_plex_connection(uri, token):
             f"{uri}/identity",
             headers=headers,
             timeout=3,
-            verify=False
+            verify=settings.plex.verify_ssl
         )
         latency_ms = int((time.time() - start_time) * 1000)
 
@@ -641,7 +641,7 @@ class PlexLibraries(Resource):
                         f"{server_url}/library/sections",
                         headers=headers,
                         timeout=10,
-                        verify=False
+                        verify=settings.plex.verify_ssl
                     )
 
                     if lib_response.status_code in (401, 403):
@@ -707,7 +707,7 @@ class PlexLibraries(Resource):
                             f"{successful_server_url}/library/sections/{section_key}/all",
                             headers={'X-Plex-Token': decrypted_token, 'Accept': 'application/json'},
                             timeout=5,
-                            verify=False
+                            verify=settings.plex.verify_ssl
                         )
                         
                         actual_count = 0
@@ -860,7 +860,7 @@ class PlexTestConnection(Resource):
                 f"{uri}/identity",
                 headers=headers,
                 timeout=3,
-                verify=False
+                verify=settings.plex.verify_ssl
             )
 
             if response.status_code == 200:

@@ -20,7 +20,7 @@ def get_sportarr_rootfolder():
 
     try:
         rootfolder = requests.get(url_sportarr_api_rootfolder, timeout=int(settings.sportarr.http_timeout),
-                                  verify=False, headers=HEADERS)
+                                  verify=settings.sportarr.verify_ssl, headers=HEADERS)
     except requests.exceptions.ConnectionError:
         logging.exception("BAZARR Error trying to get rootfolder from Sportarr. Connection Error.")
         return []

@@ -247,7 +247,7 @@ def test_proxy_image_returns_not_found_on_request_exception():
     with app.test_request_context():
         with patch('bazarr.app.ui.requests.get',
                    side_effect=requests.exceptions.ConnectionError("upstream down")):
-            result = _proxy_image('http://sonarr/MediaCover/1/poster-250.jpg?apikey=key')
+            result = _proxy_image('http://sonarr/MediaCover/1/poster-250.jpg?apikey=key', verify_ssl=False)
 
             assert result == ('', 404)
 
@@ -262,7 +262,7 @@ def test_proxy_image_returns_not_found_on_upstream_error_status():
         mock_response.status_code = 404
 
         with patch('bazarr.app.ui.requests.get', return_value=mock_response):
-            result = _proxy_image('http://sonarr/MediaCover/1/poster-250.jpg?apikey=key')
+            result = _proxy_image('http://sonarr/MediaCover/1/poster-250.jpg?apikey=key', verify_ssl=False)
 
             assert result == ('', 404)
 
@@ -279,7 +279,7 @@ def test_proxy_image_streams_upstream_response_with_cache_headers():
         mock_response.iter_content.return_value = iter([b'image-data'])
 
         with patch('bazarr.app.ui.requests.get', return_value=mock_response):
-            result = _proxy_image('http://sonarr/MediaCover/1/poster-250.jpg?apikey=key')
+            result = _proxy_image('http://sonarr/MediaCover/1/poster-250.jpg?apikey=key', verify_ssl=False)
 
             assert result.status_code == 200
             assert result.content_type == 'image/jpeg'

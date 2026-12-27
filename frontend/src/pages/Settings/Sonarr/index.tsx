@@ -45,7 +45,13 @@ const SettingsSonarrView: FunctionComponent = () => {
             settingKey="settings-sonarr-http_timeout"
           ></Selector>
           <Text label="API Key" settingKey="settings-sonarr-apikey"></Text>
-          <Check label="SSL" settingKey="settings-sonarr-ssl"></Check>
+          <Check label="Use SSL" settingKey="settings-sonarr-ssl"></Check>
+          <CollapseBox settingKey="settings-sonarr-ssl" indent>
+            <Check
+              label="Verify SSL certificate"
+              settingKey="settings-sonarr-verify_ssl"
+            ></Check>
+          </CollapseBox>
           <URLTestButton category="sonarr"></URLTestButton>
           <Message>
             Bazarr reads from Sonarr through its API and listens to Sonarr's

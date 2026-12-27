@@ -13,7 +13,7 @@ def get_plex_server() -> PlexServer:
     from api.plex.security import TokenManager, get_or_create_encryption_key, encrypt_api_key
     
     session = requests.Session()
-    session.verify = False
+    session.verify = settings.plex.verify_ssl
 
     try:
         auth_method = settings.plex.get('auth_method', 'apikey')

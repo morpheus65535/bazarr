@@ -24,7 +24,7 @@ def test_sportarr_browser_encodes_special_path_characters(monkeypatch):
     monkeypatch.setattr(filesystem.requests, 'get', fake_get)
     monkeypatch.setattr(filesystem, 'url_api_sportarr', lambda: 'http://sportarr/api/')
     monkeypatch.setattr(filesystem, 'settings', SimpleNamespace(sportarr=SimpleNamespace(
-        apikey='key#1', http_timeout=10,
+        apikey='key#1', http_timeout=10, verify_ssl=False,
     )))
 
     result = filesystem.browse_sportarr_filesystem('/media/A & B #1')

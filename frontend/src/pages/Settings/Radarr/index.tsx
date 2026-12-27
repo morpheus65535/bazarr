@@ -43,7 +43,13 @@ const SettingsRadarrView: FunctionComponent = () => {
             settingKey="settings-radarr-http_timeout"
           ></Selector>
           <Text label="API Key" settingKey="settings-radarr-apikey"></Text>
-          <Check label="SSL" settingKey="settings-radarr-ssl"></Check>
+          <Check label="Use SSL" settingKey="settings-radarr-ssl"></Check>
+          <CollapseBox settingKey="settings-radarr-ssl" indent>
+            <Check
+              label="Verify SSL certificate"
+              settingKey="settings-radarr-verify_ssl"
+            ></Check>
+          </CollapseBox>
           <URLTestButton category="radarr"></URLTestButton>
           <Message>
             Bazarr reads from Radarr through its API and listens to Radarr's

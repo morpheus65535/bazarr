@@ -188,14 +188,15 @@ def download_log():
 _IMAGE_CACHE_MAX_AGE = 86400
 
 
-def _proxy_image(url_image):
+def _proxy_image(url_image, verify_ssl: bool):
     """Stream an image from Sonarr/Radarr back to the client with caching headers.
 
     :param url_image: the Sonarr/Radarr MediaCover URL to proxy, apikey included
+    :param verify_ssl: whether to verify the certificate of the Sonarr/Radarr instance
     :returns: the proxied image response, or an empty 404 if unavailable
     """
     try:
-        req = requests.get(url_image, stream=True, timeout=15, verify=False, headers=HEADERS)
+        req = requests.get(url_image, stream=True, timeout=15, verify=verify_ssl, headers=HEADERS)
     except requests.RequestException:
         return '', 404
     else:
@@ -231,7 +232,7 @@ def series_images(url):
     separator = '&' if '?' in url_image else '?'
     url_image = f'{url_image}{separator}apikey={apikey}'.replace('poster-250', 'poster-500')
 
-    return _proxy_image(url_image)
+    return _proxy_image(url_image, verify_ssl=settings.sonarr.verify_ssl)
 
 
 @ui_bp.route('/images/movies/<path:url>', methods=['GET'])
@@ -259,7 +260,7 @@ def movies_images(url):
     separator = '&' if '?' in url_image else '?'
     url_image = f'{url_image}{separator}apikey={apikey}'
 
-    return _proxy_image(url_image)
+    return _proxy_image(url_image, verify_ssl=settings.radarr.verify_ssl)
 
 
 @ui_bp.route('/system/backup/download/<path:filename>', methods=['GET'])

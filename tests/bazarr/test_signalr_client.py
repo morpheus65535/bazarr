@@ -31,8 +31,8 @@ class _Section(dict):
 def sr_settings(monkeypatch):
     fake = SimpleNamespace(
         general=_Section(use_sonarr=True, use_radarr=True),
-        sonarr=_Section(apikey="sonarr-key", series_sync_on_live=True, defer_search_signalr=False, http_timeout=5),
-        radarr=_Section(apikey="radarr-key", movies_sync_on_live=True, defer_search_signalr=False, http_timeout=5),
+        sonarr=_Section(apikey="sonarr-key", series_sync_on_live=True, defer_search_signalr=False, http_timeout=5, verify_ssl=False),
+        radarr=_Section(apikey="radarr-key", movies_sync_on_live=True, defer_search_signalr=False, http_timeout=5, verify_ssl=False),
     )
     monkeypatch.setattr(sr, "settings", fake)
     monkeypatch.setattr(sr, "url_sonarr", lambda: "http://sonarr:8989")

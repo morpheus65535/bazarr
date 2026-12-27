@@ -27,7 +27,7 @@ class _Section(dict):
 def arr(request):
     arr_name, func_name, command, id_key = request.param
     module = importlib.import_module(f"{arr_name}.notify")
-    settings = SimpleNamespace(**{arr_name: _Section(apikey="key123", http_timeout="7")})
+    settings = SimpleNamespace(**{arr_name: _Section(apikey="key123", http_timeout="7", verify_ssl=False)})
     with mock.patch.object(module, "settings", settings), \
             mock.patch.object(module, f"url_api_{arr_name}", return_value=f"http://{arr_name}/api/v3/"):
         yield SimpleNamespace(

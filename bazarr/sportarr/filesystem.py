@@ -21,7 +21,7 @@ def browse_sportarr_filesystem(path='#'):
     try:
         r = requests.get(url_sportarr_api_filesystem,
                          params={'path': path, 'includeFiles': 'false', 'apikey': settings.sportarr.apikey},
-                         timeout=int(settings.sportarr.http_timeout), verify=False, headers=HEADERS)
+                         timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl, headers=HEADERS)
         r.raise_for_status()
     except requests.exceptions.HTTPError:
         logging.exception("BAZARR Error trying to browse the file system from Sportarr. Http error.")

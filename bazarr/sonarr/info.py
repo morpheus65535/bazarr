@@ -31,7 +31,7 @@ class GetSonarrInfo:
         if settings.general.use_sonarr:
             try:
                 sv = f"{url_sonarr()}/api/system/status?apikey={settings.sonarr.apikey}"
-                sonarr_json = requests.get(sv, timeout=int(settings.sonarr.http_timeout), verify=False,
+                sonarr_json = requests.get(sv, timeout=int(settings.sonarr.http_timeout), verify=settings.sonarr.verify_ssl,
                                            headers=HEADERS).json()
                 if 'version' in sonarr_json:
                     sonarr_version = sonarr_json['version']
@@ -40,7 +40,7 @@ class GetSonarrInfo:
             except JSONDecodeError:
                 try:
                     sv = f"{url_sonarr()}/api/v3/system/status?apikey={settings.sonarr.apikey}"
-                    sonarr_version = requests.get(sv, timeout=int(settings.sonarr.http_timeout), verify=False,
+                    sonarr_version = requests.get(sv, timeout=int(settings.sonarr.http_timeout), verify=settings.sonarr.verify_ssl,
                                                   headers=HEADERS).json()['version']
                 except (RequestException, JSONDecodeError, KeyError):
                     logging.debug('BAZARR cannot get Sonarr version')

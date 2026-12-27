@@ -41,7 +41,7 @@ class SonarrSignalrClientLegacy:
         self.apikey_sonarr = None
         self.session = Session()
         self.session.timeout = 60
-        self.session.verify = False
+        self.session.verify = settings.sonarr.verify_ssl
         self.session.headers = HEADERS
         self.connection = None
         self.connected = False
@@ -180,7 +180,7 @@ class SonarrSignalrClient:
         self.connection = HubConnectionBuilder() \
             .with_url(f"{url_sonarr()}/signalr/messages?access_token={quote(self.apikey_sonarr, safe='')}",
                       options={
-                          "verify_ssl": False,
+                          "verify_ssl": settings.sonarr.verify_ssl,
                           "headers": HEADERS
                       }) \
             .with_automatic_reconnect({
@@ -257,7 +257,7 @@ class RadarrSignalrClient:
         self.connection = HubConnectionBuilder() \
             .with_url(f"{url_radarr()}/signalr/messages?access_token={quote(self.apikey_radarr, safe='')}",
                       options={
-                          "verify_ssl": False,
+                          "verify_ssl": settings.radarr.verify_ssl,
                           "headers": HEADERS
                       }) \
             .with_automatic_reconnect({

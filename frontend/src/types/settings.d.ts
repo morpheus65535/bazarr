@@ -8,6 +8,7 @@ interface Settings {
   sonarr: Settings.Sonarr;
   sportarr: Settings.Sportarr;
   radarr: Settings.Radarr;
+  jellyfin: Settings.Jellyfin;
   backup: Settings.Backup;
   translator: Settings.Translator;
   // Anitcaptcha
@@ -179,6 +180,7 @@ declare namespace Settings {
     port: number;
     base_url?: string;
     ssl: boolean;
+    verify_ssl: boolean;
     apikey?: string;
     full_update: FullUpdateOptions;
     full_update_day: number;
@@ -194,6 +196,7 @@ declare namespace Settings {
     port: number;
     base_url?: string;
     ssl: boolean;
+    verify_ssl: boolean;
     apikey?: string;
     full_update: FullUpdateOptions;
     full_update_day: number;
@@ -213,6 +216,7 @@ declare namespace Settings {
     port: number;
     base_url?: string;
     ssl: boolean;
+    verify_ssl: boolean;
     apikey?: string;
     full_update: FullUpdateOptions;
     full_update_day: number;
@@ -246,6 +250,7 @@ declare namespace Settings {
     port: number;
     apikey?: string;
     ssl?: boolean;
+    verify_ssl?: boolean;
     set_movie_added?: boolean;
     set_episode_added?: boolean;
     movie_library?: string[];
@@ -257,6 +262,12 @@ declare namespace Settings {
     autopulse_port?: number;
     autopulse_username?: string;
     autopulse_password?: string;
+  }
+
+  interface Jellyfin {
+    url?: string;
+    apikey?: string;
+    verify_ssl: boolean;
   }
 
   interface Anticaptcha {

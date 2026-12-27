@@ -21,7 +21,7 @@ def browse_sonarr_filesystem(path='#'):
     })
     url_sonarr_api_filesystem = f"{url_api_sonarr()}filesystem?{query}"
     try:
-        r = requests.get(url_sonarr_api_filesystem, timeout=int(settings.sonarr.http_timeout), verify=False,
+        r = requests.get(url_sonarr_api_filesystem, timeout=int(settings.sonarr.http_timeout), verify=settings.sonarr.verify_ssl,
                          headers=HEADERS)
         r.raise_for_status()
     except requests.exceptions.HTTPError:

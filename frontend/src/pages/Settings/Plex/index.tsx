@@ -41,6 +41,10 @@ const SettingsPlexView = () => {
       <CollapseBox settingKey={plexEnabledKey}>
         <Section header="Connection">
           <AuthSection />
+          <Check
+            label="Verify SSL certificate"
+            settingKey="settings-plex-verify_ssl"
+          />
         </Section>
 
         {isAuthenticated && (

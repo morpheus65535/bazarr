@@ -15,6 +15,6 @@ def notify_radarr(radarr_id):
             'name': 'RescanMovie',
             'movieId': int(radarr_id)
         }
-        requests.post(url, json=data, timeout=int(settings.radarr.http_timeout), verify=False, headers=HEADERS)
+        requests.post(url, json=data, timeout=int(settings.radarr.http_timeout), verify=settings.radarr.verify_ssl, headers=HEADERS)
     except Exception:
         logging.exception('BAZARR cannot notify Radarr')

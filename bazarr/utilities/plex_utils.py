@@ -42,7 +42,7 @@ def get_plex_libraries_with_paths() -> dict[str, list[str]]:
             f"{server_url}/library/sections",
             headers={'X-Plex-Token': decrypted_token, 'Accept': 'application/json'},
             timeout=5,
-            verify=False
+            verify=settings.plex.verify_ssl
         )
         
         if response.status_code != 200:
@@ -104,7 +104,7 @@ def _get_library_locations(server_url: str, section_key: str, token: str) -> lis
             f"{server_url}/library/sections/{section_key}",
             headers={'X-Plex-Token': token, 'Accept': 'application/json'},
             timeout=5,
-            verify=False
+            verify=settings.plex.verify_ssl
         )
         
         if response.status_code == 200:

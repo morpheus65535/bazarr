@@ -47,7 +47,7 @@ def arr(request, db):
     is_sonarr = arr_name == "sonarr"
     series_model = TableShows if is_sonarr else TableMovies
     rootfolder_model = TableShowsRootfolder if is_sonarr else TableMoviesRootfolder
-    settings = SimpleNamespace(**{arr_name: _Section(apikey="key", http_timeout=5)})
+    settings = SimpleNamespace(**{arr_name: _Section(apikey="key", http_timeout=5, verify_ssl=False)})
     path_mappings = mock.MagicMock(path_replace=lambda p: p, path_replace_movie=lambda p: p)
 
     with mock.patch.object(module, "database", db), \

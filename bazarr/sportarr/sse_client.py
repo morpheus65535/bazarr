@@ -349,7 +349,7 @@ class SportarrSSEClient:
 
         logging.debug('BAZARR trying to connect to Sportarr event stream...')
         with Session() as session:
-            session.verify = False
+            session.verify = settings.sportarr.verify_ssl
             session.headers = HEADERS
             with session.get(url, stream=True, timeout=(10, 60)) as response:
                 response.raise_for_status()

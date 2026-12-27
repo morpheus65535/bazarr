@@ -187,6 +187,10 @@ const SettingsJellyfinContent: FunctionComponent = () => {
               placeholder="Enter your Jellyfin API key"
               description="Generate an API key in Jellyfin Dashboard > API Keys"
             />
+            <Check
+              label="Verify SSL certificate"
+              settingKey="settings-jellyfin-verify_ssl"
+            />
             <RefreshMethodSelector />
             <Group gap="xs" align="center" wrap="wrap">
               <Button

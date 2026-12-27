@@ -60,7 +60,13 @@ const SettingsSportarrView: FunctionComponent = () => {
             settingKey="settings-sportarr-http_timeout"
           ></Selector>
           <Text label="API Key" settingKey="settings-sportarr-apikey"></Text>
-          <Check label="SSL" settingKey="settings-sportarr-ssl"></Check>
+          <Check label="Use SSL" settingKey="settings-sportarr-ssl"></Check>
+          <CollapseBox settingKey="settings-sportarr-ssl" indent>
+            <Check
+              label="Verify SSL certificate"
+              settingKey="settings-sportarr-verify_ssl"
+            ></Check>
+          </CollapseBox>
           <URLTestButton category="sportarr"></URLTestButton>
         </Section>
         <Section header="Options">

@@ -32,7 +32,7 @@ class GetSportarrInfo:
         if settings.general.use_sportarr:
             try:
                 sv = f"{url_sportarr()}/api/health"
-                sportarr_json = requests.get(sv, timeout=int(settings.sportarr.http_timeout), verify=False,
+                sportarr_json = requests.get(sv, timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl,
                                              headers=HEADERS).json()
                 # build is the full number, for example 4.1.12.1122. version
                 # is the short one, and an older Sportarr can send only that.

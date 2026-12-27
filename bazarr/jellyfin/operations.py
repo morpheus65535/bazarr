@@ -18,7 +18,7 @@ def get_jellyfin_client(url: str = None, apikey: str = None) -> JellyfinClient:
     if not apikey:
         raise ValueError("Jellyfin API key not configured.")
 
-    return JellyfinClient(url, apikey)
+    return JellyfinClient(url, apikey, verify_ssl=settings.jellyfin.verify_ssl)
 
 
 def jellyfin_test_connection(url: str = None, apikey: str = None) -> dict:

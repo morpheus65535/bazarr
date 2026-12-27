@@ -247,6 +247,7 @@ validators = [
     Validator('sonarr.port', must_exist=True, default=8989, is_type_of=int, gte=1, lte=65535),
     Validator('sonarr.base_url', must_exist=True, default='/', is_type_of=str),
     Validator('sonarr.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('sonarr.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('sonarr.http_timeout', must_exist=True, default=60, is_type_of=int,
               is_in=[60, 120, 180, 240, 300, 600]),
     Validator('sonarr.apikey', must_exist=True, default='', is_type_of=str),
@@ -271,6 +272,7 @@ validators = [
     Validator('sportarr.port', must_exist=True, default=1867, is_type_of=int, gte=1, lte=65535),
     Validator('sportarr.base_url', must_exist=True, default='/', is_type_of=str),
     Validator('sportarr.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('sportarr.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('sportarr.http_timeout', must_exist=True, default=60, is_type_of=int,
               is_in=[60, 120, 180, 240, 300, 600]),
     Validator('sportarr.apikey', must_exist=True, default='', is_type_of=str),
@@ -294,6 +296,7 @@ validators = [
     Validator('radarr.port', must_exist=True, default=7878, is_type_of=int, gte=1, lte=65535),
     Validator('radarr.base_url', must_exist=True, default='/', is_type_of=str),
     Validator('radarr.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('radarr.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('radarr.http_timeout', must_exist=True, default=60, is_type_of=int,
               is_in=[60, 120, 180, 240, 300, 600]),
     Validator('radarr.apikey', must_exist=True, default='', is_type_of=str),
@@ -314,6 +317,7 @@ validators = [
     Validator('plex.ip', must_exist=True, default='127.0.0.1', is_type_of=str),
     Validator('plex.port', must_exist=True, default=32400, is_type_of=int, gte=1, lte=65535),
     Validator('plex.ssl', must_exist=True, default=False, is_type_of=bool),
+    Validator('plex.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('plex.apikey', must_exist=True, default='', is_type_of=str),
     Validator('plex.movie_library', must_exist=True, default=[], is_type_of=(str, list)),
     Validator('plex.series_library', must_exist=True, default=[], is_type_of=(str, list)),
@@ -344,6 +348,7 @@ validators = [
     # jellyfin section
     Validator('jellyfin.url', must_exist=True, default='', is_type_of=str),
     Validator('jellyfin.apikey', must_exist=True, default='', is_type_of=str),
+    Validator('jellyfin.verify_ssl', must_exist=True, default=False, is_type_of=bool),
     Validator('jellyfin.movie_library', must_exist=True, default=[], is_type_of=list),
     Validator('jellyfin.series_library', must_exist=True, default=[], is_type_of=list),
     Validator('jellyfin.movie_library_ids', must_exist=True, default=[], is_type_of=list),
@@ -981,15 +986,18 @@ def save_settings(settings_items):
             update_schedule = True
 
         if key in ['settings-general-use_sonarr', 'settings-sonarr-ip', 'settings-sonarr-port',
-                   'settings-sonarr-base_url', 'settings-sonarr-ssl', 'settings-sonarr-apikey']:
+                   'settings-sonarr-base_url', 'settings-sonarr-ssl', 'settings-sonarr-verify_ssl',
+                   'settings-sonarr-apikey']:
             sonarr_changed = True
 
         if key in ['settings-general-use_sportarr', 'settings-sportarr-ip', 'settings-sportarr-port',
-                   'settings-sportarr-base_url', 'settings-sportarr-ssl', 'settings-sportarr-apikey']:
+                   'settings-sportarr-base_url', 'settings-sportarr-ssl', 'settings-sportarr-verify_ssl',
+                   'settings-sportarr-apikey']:
             sportarr_changed = True
 
         if key in ['settings-general-use_radarr', 'settings-radarr-ip', 'settings-radarr-port',
-                   'settings-radarr-base_url', 'settings-radarr-ssl', 'settings-radarr-apikey']:
+                   'settings-radarr-base_url', 'settings-radarr-ssl', 'settings-radarr-verify_ssl',
+                   'settings-radarr-apikey']:
             radarr_changed = True
 
         if key in ['settings-general-path_mappings', 'settings-general-path_mappings_movie',

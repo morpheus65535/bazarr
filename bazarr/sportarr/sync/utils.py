@@ -16,7 +16,7 @@ def get_tags():
     url_sportarr_api_tags = f"{url_api_sportarr()}tag?apikey={apikey_sportarr}"
 
     try:
-        tagsDict = requests.get(url_sportarr_api_tags, timeout=int(settings.sportarr.http_timeout), verify=False,
+        tagsDict = requests.get(url_sportarr_api_tags, timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl,
                                 headers=HEADERS)
     except requests.exceptions.ConnectionError:
         logging.exception("BAZARR Error trying to get tags from Sportarr. Connection Error.")
@@ -43,7 +43,7 @@ def get_event_from_sportarr_api(apikey_sportarr, event_id):
     # file on a share that is down keeps its row. Older Sportarr ignores it.
     url_sportarr_api_event = f"{url_api_sportarr()}events/{event_id}?includeMissing=true&apikey={apikey_sportarr}"
 
-    r = requests.get(url_sportarr_api_event, timeout=int(settings.sportarr.http_timeout), verify=False,
+    r = requests.get(url_sportarr_api_event, timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl,
                      headers=HEADERS)
     if r.status_code == 404:
         return None
@@ -68,7 +68,7 @@ def get_league_from_sportarr_api(apikey_sportarr, league_id):
     """
     url_sportarr_api_league = f"{url_api_sportarr()}leagues/{league_id}?apikey={apikey_sportarr}"
 
-    r = requests.get(url_sportarr_api_league, timeout=int(settings.sportarr.http_timeout), verify=False,
+    r = requests.get(url_sportarr_api_league, timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl,
                      headers=HEADERS)
     if r.status_code == 404:
         return None
@@ -97,7 +97,7 @@ def get_events_from_sportarr_api(apikey_sportarr, league_id):
                                    f"&apikey={apikey_sportarr}")
 
         try:
-            r = requests.get(url_sportarr_api_events, timeout=int(settings.sportarr.http_timeout), verify=False,
+            r = requests.get(url_sportarr_api_events, timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl,
                              headers=HEADERS)
             r.raise_for_status()
         except requests.exceptions.HTTPError as e:
@@ -151,7 +151,7 @@ def get_leagues_from_sportarr_api(apikey_sportarr, sportarr_league_id=None):
                                 f"apikey={apikey_sportarr}")
 
     try:
-        r = requests.get(url_sportarr_api_leagues, timeout=int(settings.sportarr.http_timeout), verify=False,
+        r = requests.get(url_sportarr_api_leagues, timeout=int(settings.sportarr.http_timeout), verify=settings.sportarr.verify_ssl,
                          headers=HEADERS)
         r.raise_for_status()
     except requests.exceptions.HTTPError as e:
