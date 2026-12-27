@@ -6,7 +6,8 @@ import logging
 import requests
 import json
 import hashlib
-import stat
+import shutil
+import tempfile
 from typing import TypedDict
 
 from whichcraft import which
@@ -28,15 +29,17 @@ class BinaryDescriptor(TypedDict):
     url: str
 
 
-@region.cache_on_arguments()
-def _md5(fname: str) -> str:
+# Seconds allowed for connecting to the server and for each read while downloading a binary
+BINARY_DOWNLOAD_TIMEOUT = 60
+BINARY_DOWNLOAD_CHUNK_SIZE = 64 * 1024
+
+
+def _compute_md5(fname: str) -> str:
     """
     Compute the MD5 hexadecimal digest of a file identified by its path.
     The file is opened in binary mode and read in chunks of 4096 bytes so
     that large files can be hashed without loading them entirely into
-    memory. The result is cached on the given arguments via the region
-    cache decorator, so repeated calls with the same path return the
-    previously computed digest.
+    memory. Unlike ``_md5``, the result is never cached.
 
     :param fname: Path to the file whose MD5 digest should be computed.
     :return: Hexadecimal string representation of the MD5 digest of the
@@ -53,6 +56,29 @@ def _md5(fname: str) -> str:
         for chunk in iter(lambda: f.read(4096), b""):
             hash_md5.update(chunk)
     return hash_md5.hexdigest()
+
+
+@region.cache_on_arguments()
+def _md5(fname: str) -> str:
+    """
+    Return the MD5 hexadecimal digest of a file, cached on its path.
+
+    The digest is computed by ``_compute_md5`` and cached via the region
+    cache decorator. Callers that replace the file at ``fname`` must call
+    ``_md5.invalidate(fname)`` afterwards, otherwise the stale digest is
+    returned.
+
+    :param fname: Path to the file whose MD5 digest should be computed.
+    :return: Hexadecimal string representation of the MD5 digest of the
+        file contents.
+    :raises FileNotFoundError: If the file at the given path does not
+        exist.
+    :raises PermissionError: If the file cannot be opened for reading due
+        to insufficient permissions.
+    :raises OSError: If any other I/O error occurs while opening or
+        reading the file.
+    """
+    return _compute_md5(fname)
 
 
 @region.cache_on_arguments()
@@ -81,6 +107,57 @@ def _get_binaries_from_json() -> list[BinaryDescriptor]:
         return []
     else:
         return binaries_json
+
+
+def _download_binary(url: str, destination: str, expected_md5: str, make_executable: bool) -> None:
+    """
+    Download a binary and install it at ``destination`` only if its content is verified.
+
+    The response body is streamed into a temporary file created next to ``destination``, so
+    the destination is never left partially written. The HTTP status is checked before any
+    byte is saved, and the MD5 digest of the downloaded file must match ``expected_md5``.
+    Only then is the file given execute permission (when requested) and moved over
+    ``destination`` with ``shutil.move``. The temporary file is removed on any failure.
+
+    On POSIX systems ``shutil.move`` renames the file over the destination, which is atomic
+    because both paths are in the same directory. On Windows, if the destination already
+    exists, ``shutil.move`` falls back to copying the file, which is not atomic.
+
+    :param url: URL the binary is downloaded from.
+    :param destination: Absolute path where the verified binary is installed. Its directory
+        must already exist.
+    :param expected_md5: Expected hexadecimal MD5 digest of the binary, from ``binaries.json``.
+    :param make_executable: Whether to add execute permission to the installed file.
+    :return: None. The binary is installed at ``destination`` when the function returns.
+    :raises requests.HTTPError: If the server answers with an HTTP error status.
+    :raises requests.RequestException: If the connection fails or times out.
+    :raises ValueError: If the downloaded content does not match ``expected_md5``.
+    :raises OSError: If the temporary file cannot be written or moved into place.
+    """
+    file_descriptor, temp_path = tempfile.mkstemp(dir=os.path.dirname(destination),
+                                                  prefix=f'{os.path.basename(destination)}.', suffix='.part')
+    os.close(file_descriptor)
+    try:
+        with requests.get(url, stream=True, timeout=BINARY_DOWNLOAD_TIMEOUT) as response:
+            response.raise_for_status()
+            with open(temp_path, 'wb') as temp_file:
+                for chunk in response.iter_content(chunk_size=BINARY_DOWNLOAD_CHUNK_SIZE):
+                    temp_file.write(chunk)
+
+        downloaded_md5 = _compute_md5(temp_path)
+        if downloaded_md5 != expected_md5:
+            raise ValueError(f'checksum mismatch for {url}: expected {expected_md5}, got {downloaded_md5}')
+
+        if make_executable:
+            logging.debug(f'BAZARR adding execute permission on {temp_path}')
+            os.chmod(temp_path, 0o755)
+        shutil.move(temp_path, destination)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+    # The cached digest of this path, if any, describes the file that was just replaced.
+    _md5.invalidate(destination)
 
 
 def get_binary(name: str) -> str:
@@ -153,14 +230,7 @@ def get_binary(name: str) -> str:
                 logging.debug(f'BAZARR creating directory tree for {exe_dir}')
                 os.makedirs(exe_dir, exist_ok=True)
                 logging.debug(f'BAZARR downloading {name} from {binary["url"]}')
-                r = requests.get(binary['url'])
-                logging.debug(f'BAZARR saving {name} to {exe_dir}')
-                with open(exe, 'wb') as f:
-                    f.write(r.content)
-                if system != 'Windows':
-                    logging.debug(f'BAZARR adding execute permission on {exe}')
-                    st = os.stat(exe)
-                    os.chmod(exe, st.st_mode | stat.S_IEXEC)
+                _download_binary(binary['url'], exe, binary['checksum'], make_executable=system != 'Windows')
             except Exception:
                 logging.exception(f'BAZARR unable to download {name} to {exe_dir}')
                 raise BinaryNotFound
