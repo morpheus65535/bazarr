@@ -507,19 +507,28 @@ class JobsQueue:
     def force_start_pending_job(self, job_id: int) -> bool:
         """
         Forces the execution of a job currently in the pending queue. Only jobs with
-        a status of 'pending' will be processed. If a matching job is found and
-        successfully initiated, the function returns True. Otherwise, it returns False.
+        a status of 'pending' will be processed. The job is moved to the running queue
+        and executed on its own thread, so the caller is not blocked for the duration of
+        the job. The concurrent jobs and concurrent syncs limits do not apply to a forced
+        job. If a matching job is found and successfully initiated, the function returns
+        True. Otherwise, it returns False.
 
         :param job_id: Identifier of the job to be forcefully started.
         :type job_id: int
         :return: A boolean value indicating whether the job was successfully initiated.
         :rtype: bool
         """
-        for job in self.jobs_pending_queue:
-            if job.job_id == job_id and job.status == 'pending':
-                self._run_job(job_instance=job)
-                return True
-        return False
+        with self._queue_lock:
+            job = next((job for job in self.jobs_pending_queue
+                        if job.job_id == job_id and job.status == 'pending'), None)
+            if job is None:
+                return False
+            self.jobs_pending_queue.remove(job)
+            job.status = 'running'
+            self.jobs_running_queue.append(job)
+
+        Thread(target=self._run_job, kwargs={'job_instance': job, 'reserved': True}, daemon=True).start()
+        return True
 
     def empty_jobs_queue(self, queue_name: str):
         """

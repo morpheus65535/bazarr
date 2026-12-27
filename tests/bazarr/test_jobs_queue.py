@@ -1,3 +1,6 @@
+import threading
+import time
+
 import pytest
 
 from app import jobs_queue as jobs_queue_module
@@ -162,3 +165,65 @@ def test_emptying_other_queues_does_not_run_callbacks(queue, monkeypatch):
 
     assert queue.empty_jobs_queue("canceled") is True
     assert calls == []
+
+
+def _wait_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _blocking_job_module(release, started):
+    def update_series(**kwargs):
+        started.set()
+        assert release.wait(5), "test did not release the job"
+
+    return type("M", (), {"update_series": staticmethod(update_series)})
+
+
+def test_force_start_returns_before_job_finishes(queue, monkeypatch):
+    release, started = threading.Event(), threading.Event()
+    monkeypatch.setattr(jobs_queue_module.importlib, "import_module",
+                        lambda name: _blocking_job_module(release, started))
+    job_id = _add_other(queue, "series")
+
+    assert queue.force_start_pending_job(job_id=job_id) is True
+    # the caller got control back while the job is still blocked on its own thread
+    assert started.wait(5)
+    assert [job.job_id for job in queue.jobs_running_queue] == [job_id]
+    assert len(queue.jobs_pending_queue) == 0
+
+    release.set()
+    assert _wait_until(lambda: any(job.job_id == job_id for job in queue.jobs_completed_queue))
+    assert len(queue.jobs_running_queue) == 0
+
+
+def test_force_start_ignores_concurrent_jobs_limit(queue, monkeypatch):
+    monkeypatch.setattr(jobs_queue_module.settings.general, "concurrent_jobs", 1)
+    release, started = threading.Event(), threading.Event()
+    monkeypatch.setattr(jobs_queue_module.importlib, "import_module",
+                        lambda name: _blocking_job_module(release, started))
+    running_id = _add_other(queue, "running series")
+    forced_id = _add_other(queue, "forced series")
+    queue._reserve_next_runnable_job()
+    assert [job.job_id for job in queue.jobs_running_queue] == [running_id]
+
+    assert queue.force_start_pending_job(job_id=forced_id) is True
+    # both jobs are running at once, even though concurrent_jobs is 1
+    assert _wait_until(lambda: len(queue.jobs_running_queue) == 2)
+
+    release.set()
+    assert _wait_until(lambda: any(job.job_id == forced_id for job in queue.jobs_completed_queue))
+    # the reserved job was never handed to a thread, so it stays in the running queue
+    assert [job.job_id for job in queue.jobs_running_queue] == [running_id]
+
+
+def test_force_start_returns_false_for_unknown_or_non_pending_job(queue, monkeypatch):
+    job_id = _add_other(queue, "series")
+    job = queue._reserve_next_runnable_job()
+
+    assert queue.force_start_pending_job(job_id=job.job_id) is False
+    assert queue.force_start_pending_job(job_id=job_id + 100) is False
