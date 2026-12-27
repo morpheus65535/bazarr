@@ -88,6 +88,10 @@ def provider_throttle_map():
             DownloadLimitExceeded: (datetime.timedelta(hours=6), "6 hours"),
             ProviderError: (datetime.timedelta(minutes=1), "1 minute"),
         },
+        "animesubinfo": {
+            # The limit is counted per minute.
+            TooManyRequests: (datetime.timedelta(minutes=1), "1 minute"),
+        },
         "addic7ed": {
             DownloadLimitExceeded: (datetime.timedelta(hours=3), "3 hours"),
             TooManyRequests: (datetime.timedelta(minutes=5), "5 minutes"),
