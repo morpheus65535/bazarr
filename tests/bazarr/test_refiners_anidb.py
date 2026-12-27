@@ -43,6 +43,22 @@ def test_anidb_special_has_no_regular_episode_number(get_show_information):
     assert get_show_information(500, 1, 26) == (20, None, 0)
 
 
+def test_failed_episode_id_request_keeps_the_series_id(monkeypatch):
+    def fail(*args):
+        raise ConnectionError
+
+    monkeypatch.setattr(anidb.AniDBClient, 'get_show_information', lambda *args: (12, 3, 0))
+    monkeypatch.setattr(anidb.AniDBClient, 'get_episode_ids', fail)
+    monkeypatch.setattr(anidb.AniDBClient, 'has_api_credentials', True)
+    monkeypatch.setattr(anidb.AniDBClient, 'is_throttled', False)
+    monkeypatch.setattr(anidb.settings.general, 'enabled_providers', ['jimaku'])
+    video = Episode('chobits.mkv', 'Chobits', 1, 3, series_tvdb_id=72070)
+
+    anidb.refine_from_anidb('chobits.mkv', video)
+
+    assert (video.series_anidb_id, video.series_anidb_episode_no) == (12, 3)
+
+
 def test_failed_download_of_the_mappings_does_not_stop_the_search(monkeypatch):
     def fail(*args):
         raise ConnectionError

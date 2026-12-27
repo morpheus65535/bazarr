@@ -237,6 +237,11 @@ def refine_anidb_ids(video):
 
     logger.debug(f'AniDB refinement identified {video.series} as {anidb_series_id}.')
     
+    video.series_anidb_id = anidb_series_id
+    video.series_anidb_episode_no = anidb_episode_no
+    video.series_anidb_season_episode_offset = anidb_season_episode_offset
+
+    # Most providers do not need the episode ID, so the values above are kept if the API fails
     anidb_episode_id = None
 
     if anidb_episode_no is None:
@@ -258,7 +263,4 @@ def refine_anidb_ids(video):
         if len(intersect) >= 1:
             logger.warn(f'AniDB API credentials are not fully set up, the following providers may not work: {intersect}')
 
-    video.series_anidb_id = anidb_series_id
     video.series_anidb_episode_id = anidb_episode_id
-    video.series_anidb_episode_no = anidb_episode_no
-    video.series_anidb_season_episode_offset = anidb_season_episode_offset

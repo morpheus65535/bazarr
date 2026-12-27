@@ -94,7 +94,7 @@ class AnimesubinfoProvider(Provider):
     def _get(self, url, params=None):
         response = self.session.get(url, params=params, timeout=10)
 
-        # Let Bazarr throttle the provider instead of asking again for the next video.
+        # Let Bazarr slow down, and throttle the provider if this repeats, instead of asking again for the next video.
         if response.status_code == 429:
             raise TooManyRequests('AnimeSub.info rate limit exceeded')
         if response.status_code == 503:

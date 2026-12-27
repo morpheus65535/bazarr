@@ -521,3 +521,13 @@ def test_forced_and_hi_variants_are_declared():
     assert Language("por", "BR") in TsukiHimeProvider.languages
     assert Language("zho", "CN") in TsukiHimeProvider.languages
     assert Language("spa", "MX") in TsukiHimeProvider.languages
+
+
+def test_episode_that_anidb_lists_as_a_special_is_skipped(episode, requests_mock):
+    episode.series_anidb_episode_no = None
+    requests_mock.get(f"{API}/animes/anidb/69", json={"id": 1, "release_year": 1999})
+
+    with TsukiHimeProvider() as provider:
+        assert provider.list_subtitles(episode, {Language("eng")}) == []
+
+    assert requests_mock.call_count == 1
