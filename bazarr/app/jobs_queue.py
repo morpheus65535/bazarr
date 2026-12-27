@@ -223,17 +223,37 @@ class JobsQueue:
             If no matches are found, an empty list is returned.
         :rtype: list[dict]
         """
-        queues = self.jobs_pending_queue + self.jobs_running_queue + self.jobs_failed_queue + self.jobs_canceled_queue + self.jobs_completed_queue
-        if status:
-            try:
-                queues = self.__dict__[f'jobs_{status}_queue']
-            except KeyError:
-                return []
+        with self._queue_lock:
+            if status:
+                queue = self._queues_by_status().get(status)
+                if queue is None:
+                    return []
+                queues = list(queue)
+            else:
+                queues = [job for queue in self._queues_by_status().values() for job in queue]
 
         if job_id:
             return [vars(job) for job in queues if job.job_id == job_id]
         else:
             return [vars(job) for job in queues]
+
+    def _queues_by_status(self) -> dict[str, deque]:
+        """
+        Map each job status to the queue that holds jobs with that status.
+
+        The keys are the values accepted by the ``status`` filter of ``list_jobs_from_queue``.
+        Callers that iterate the returned queues must hold ``_queue_lock``.
+
+        :return: A dictionary from status name to the matching queue, in display order.
+        :rtype: dict[str, deque]
+        """
+        return {
+            'pending': self.jobs_pending_queue,
+            'running': self.jobs_running_queue,
+            'failed': self.jobs_failed_queue,
+            'canceled': self.jobs_canceled_queue,
+            'completed': self.jobs_completed_queue,
+        }
 
     def get_job_status(self, job_id: int):
         """
@@ -450,18 +470,17 @@ class JobsQueue:
                  True if the job was removed, otherwise False.
         :rtype: bool
         """
-        for job in self.jobs_pending_queue:
-            if job.job_id == job_id and job.status == 'pending':
-                try:
-                    self.jobs_pending_queue.remove(job)
-                except ValueError:
-                    return False
-                else:
-                    logging.debug(f"Task {job.job_name} ({job.job_id}) removed from queue")
-                    event_stream(type='jobs', action='delete', payload={"job_id": job.job_id})
-                    self._run_callbacks_of_removed_jobs([job])
-                    return True
-        return False
+        with self._queue_lock:
+            job = next((job for job in self.jobs_pending_queue
+                        if job.job_id == job_id and job.status == 'pending'), None)
+            if job is None:
+                return False
+            self.jobs_pending_queue.remove(job)
+
+        logging.debug(f"Task {job.job_name} ({job.job_id}) removed from queue")
+        event_stream(type='jobs', action='delete', payload={"job_id": job.job_id})
+        self._run_callbacks_of_removed_jobs([job])
+        return True
 
     def move_job_in_pending_queue(self, job_id: int, move_destination: str) -> bool:
         """
@@ -479,30 +498,25 @@ class JobsQueue:
         :return: A boolean indicating whether the operation was successful.
         :rtype: bool
         """
-        for job in self.jobs_pending_queue:
-            if job.job_id == job_id and job.status == 'pending':
-                try:
-                    self.jobs_pending_queue.remove(job)
-                except ValueError:
-                    return False
-                except Exception as e:
-                    logging.exception(f"Unhandled exception while trying to move job {job.job_name} ({job.job_id}) in "
-                                      f"pending queue: {e}")
-                    return False
-                else:
-                    if move_destination == 'top':
-                        self.jobs_pending_queue.appendleft(job)
-                    elif move_destination == 'bottom':
-                        self.jobs_pending_queue.append(job)
-                    else:
-                        logging.error(f"Invalid move destination: {move_destination}. Accepted values are 'top' and "
-                                      f"'bottom'")
-                        return False
-                    logging.debug(f"Task {job.job_name} ({job.job_id}) moved to {move_destination} of the pending "
-                                  f"queue")
-                    event_stream(type='jobs', action='update', payload={"job_id": job.job_id})
-                    return True
-        return False
+        if move_destination not in ('top', 'bottom'):
+            # Validated before touching the queue so an invalid value cannot remove the job.
+            logging.error(f"Invalid move destination: {move_destination}. Accepted values are 'top' and 'bottom'")
+            return False
+
+        with self._queue_lock:
+            job = next((job for job in self.jobs_pending_queue
+                        if job.job_id == job_id and job.status == 'pending'), None)
+            if job is None:
+                return False
+            self.jobs_pending_queue.remove(job)
+            if move_destination == 'top':
+                self.jobs_pending_queue.appendleft(job)
+            else:
+                self.jobs_pending_queue.append(job)
+
+        logging.debug(f"Task {job.job_name} ({job.job_id}) moved to {move_destination} of the pending queue")
+        event_stream(type='jobs', action='update', payload={"job_id": job.job_id})
+        return True
 
     def force_start_pending_job(self, job_id: int) -> bool:
         """

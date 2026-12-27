@@ -227,3 +227,68 @@ def test_force_start_returns_false_for_unknown_or_non_pending_job(queue, monkeyp
 
     assert queue.force_start_pending_job(job_id=job.job_id) is False
     assert queue.force_start_pending_job(job_id=job_id + 100) is False
+
+
+def test_list_jobs_filters_by_status(queue):
+    pending_id = _add_other(queue, "pending series")
+    running_id = _add_other(queue, "running series")
+    queue._reserve_next_runnable_job()  # moves the first job to running
+
+    assert [job["job_id"] for job in queue.list_jobs_from_queue(status="running")] == [running_id - 1]
+    assert [job["job_id"] for job in queue.list_jobs_from_queue(status="pending")] == [running_id]
+    # the unfiltered listing shows pending jobs before running ones
+    assert [job["job_id"] for job in queue.list_jobs_from_queue()] == [running_id, pending_id]
+    assert queue.list_jobs_from_queue(status="unknown") == []
+
+
+def test_move_with_invalid_destination_keeps_job_in_pending_queue(queue):
+    first_id = _add_other(queue, "first")
+    second_id = _add_other(queue, "second")
+
+    assert queue.move_job_in_pending_queue(job_id=second_id, move_destination="middle") is False
+    assert [job.job_id for job in queue.jobs_pending_queue] == [first_id, second_id]
+
+
+def test_move_job_to_top_and_bottom(queue):
+    first_id = _add_other(queue, "first")
+    second_id = _add_other(queue, "second")
+
+    assert queue.move_job_in_pending_queue(job_id=second_id, move_destination="top") is True
+    assert [job.job_id for job in queue.jobs_pending_queue] == [second_id, first_id]
+    assert queue.move_job_in_pending_queue(job_id=second_id, move_destination="bottom") is True
+    assert [job.job_id for job in queue.jobs_pending_queue] == [first_id, second_id]
+
+
+def test_listing_and_reordering_pending_queue_while_jobs_are_added(queue):
+    # Readers iterate and reorder the pending queue while a writer appends to it. Iterating the live deque
+    # in that situation raises "deque mutated during iteration".
+    for index in range(1500):
+        _add_other(queue, f"initial {index}")
+    errors = []
+    writer_done = threading.Event()
+
+    def writer():
+        try:
+            for index in range(1500):
+                _add_other(queue, f"added {index}")
+        except Exception as error:  # pragma: no cover - reported through the assertion below
+            errors.append(error)
+        finally:
+            writer_done.set()
+
+    def reader():
+        try:
+            while not writer_done.is_set():
+                listed = queue.list_jobs_from_queue(status="pending")
+                queue.move_job_in_pending_queue(job_id=listed[-1]["job_id"], move_destination="top")
+                queue.remove_job_from_pending_queue(job_id=listed[0]["job_id"])
+        except Exception as error:  # pragma: no cover - reported through the assertion below
+            errors.append(error)
+
+    threads = [threading.Thread(target=writer), threading.Thread(target=reader)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == []
