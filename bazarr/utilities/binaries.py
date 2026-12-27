@@ -8,6 +8,7 @@ import json
 import hashlib
 import shutil
 import tempfile
+import threading
 from typing import TypedDict
 
 from whichcraft import which
@@ -58,15 +59,20 @@ def _compute_md5(fname: str) -> str:
     return hash_md5.hexdigest()
 
 
-@region.cache_on_arguments()
+# Digests of files already hashed, keyed by path. Each entry stores the size and modification time
+# the digest was computed from, so a replaced file is hashed again without any explicit invalidation.
+_md5_cache: dict[str, tuple[int, int, str]] = {}
+_md5_cache_lock = threading.Lock()
+
+
 def _md5(fname: str) -> str:
     """
-    Return the MD5 hexadecimal digest of a file, cached on its path.
+    Return the MD5 hexadecimal digest of a file, reusing the previous result while the file is unchanged.
 
-    The digest is computed by ``_compute_md5`` and cached via the region
-    cache decorator. Callers that replace the file at ``fname`` must call
-    ``_md5.invalidate(fname)`` afterwards, otherwise the stale digest is
-    returned.
+    The file's size and modification time are read before hashing and compared with the
+    values stored with the cached digest. If they differ, the file is hashed again with
+    ``_compute_md5``. Because the file's metadata is taken before its content is read, a file
+    modified while being hashed is hashed again on the next call.
 
     :param fname: Path to the file whose MD5 digest should be computed.
     :return: Hexadecimal string representation of the MD5 digest of the
@@ -78,7 +84,16 @@ def _md5(fname: str) -> str:
     :raises OSError: If any other I/O error occurs while opening or
         reading the file.
     """
-    return _compute_md5(fname)
+    file_stat = os.stat(fname)
+    with _md5_cache_lock:
+        cached = _md5_cache.get(fname)
+    if cached and cached[0] == file_stat.st_size and cached[1] == file_stat.st_mtime_ns:
+        return cached[2]
+
+    digest = _compute_md5(fname)
+    with _md5_cache_lock:
+        _md5_cache[fname] = (file_stat.st_size, file_stat.st_mtime_ns, digest)
+    return digest
 
 
 @region.cache_on_arguments()
@@ -155,9 +170,6 @@ def _download_binary(url: str, destination: str, expected_md5: str, make_executa
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
-
-    # The cached digest of this path, if any, describes the file that was just replaced.
-    _md5.invalidate(destination)
 
 
 def get_binary(name: str) -> str:
