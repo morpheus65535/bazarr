@@ -15,6 +15,11 @@ export const securityOptions: SelectorOption<string>[] = [
   },
 ];
 
+export const externalSecurityOption: SelectorOption<string> = {
+  label: "External",
+  value: "external",
+};
+
 export const proxyOptions: SelectorOption<string>[] = [
   {
     label: "Socks5 (local DNS)",

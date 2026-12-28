@@ -142,7 +142,9 @@ def get_health_issues() -> list[HealthIssue]:
                               'issue': 'general.allowed_hosts is empty and authentication is disabled, so Bazarr '
                                        'answers requests for any host name, which leaves it open to DNS rebinding '
                                        'attacks. Enable authentication, or add the host names you use for Bazarr '
-                                       'under Settings > General > Allowed hosts.'})
+                                       'under Settings > General > Allowed hosts. If a reverse proxy handles '
+                                       'authentication, stop Bazarr and set auth.type to external in '
+                                       'config.yaml.'})
 
     mismatches = scheme_mismatch_count()
     if mismatches:

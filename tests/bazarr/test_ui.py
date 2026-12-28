@@ -51,16 +51,16 @@ def test_check_login_decorator_is_wrapper():
     assert decorated_function.__name__ == original_function.__name__
 
 
-def test_check_login_no_authentication():
+@pytest.mark.parametrize("auth_type", [None, "external"])
+def test_check_login_without_bazarr_authentication(auth_type):
     """
-    Test check_login decorator when no authentication is configured.
+    Test check_login decorator when Bazarr does not authenticate requests itself.
     """
     def test_function():
         return "success_response"
 
-    # Mock settings for no authentication
     with patch('bazarr.app.ui.settings') as mock_settings:
-        mock_settings.auth.type = None
+        mock_settings.auth.type = auth_type
 
         decorated_function = check_login(test_function)
         result = decorated_function()

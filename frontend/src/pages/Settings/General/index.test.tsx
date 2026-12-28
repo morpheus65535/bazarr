@@ -234,6 +234,43 @@ describe("SettingsGeneralView", () => {
     ).toBeInTheDocument();
   });
 
+  it("does not offer external authentication when it is not configured", async () => {
+    renderPage();
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    );
+
+    expect(
+      screen.getByRole("option", { hidden: true, name: "Basic" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { hidden: true, name: "External" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows external authentication when it is configured", () => {
+    setupMocks();
+    mockedUseSystemSettings.mockReturnValue({
+      data: {
+        ...baseSettings,
+        auth: { ...baseSettings.auth, type: "external" },
+      },
+      isLoading: false,
+      isRefetching: false,
+    });
+    customRender(<SettingsGeneralView />);
+
+    expect(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    ).toHaveValue("External");
+    expect(
+      screen.getByText(/Bazarr does not ask for a login/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Username" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows an insecure transport warning when the server enables it", async () => {
     renderPage(undefined, { oidc_insecure_transport: true });
     await userEvent.click(
