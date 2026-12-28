@@ -13,11 +13,12 @@ export const securityOptions: SelectorOption<string>[] = [
     label: "OpenID Connect (OIDC)",
     value: "oidc",
   },
-  {
-    label: "External",
-    value: "external",
-  },
 ];
+
+export const externalSecurityOption: SelectorOption<string> = {
+  label: "External",
+  value: "external",
+};
 
 export const proxyOptions: SelectorOption<string>[] = [
   {

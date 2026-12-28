@@ -9,7 +9,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { range } from "lodash";
-import { useSystemStatus } from "@/apis/hooks";
+import { useSystemSettings, useSystemStatus } from "@/apis/hooks";
 import {
   Action,
   Check,
@@ -25,7 +25,11 @@ import {
 } from "@/pages/Settings/components";
 import { toggleState } from "@/utilities";
 import ExternalWebhookSelector from "./ExternalWebhookSelector";
-import { proxyOptions, securityOptions } from "./options";
+import {
+  externalSecurityOption,
+  proxyOptions,
+  securityOptions,
+} from "./options";
 
 const characters = "abcdef0123456789";
 const settingApiKey = "settings-auth-apikey";
@@ -39,6 +43,7 @@ const generateApiKey = () => {
 
 const SettingsGeneralView: FunctionComponent = () => {
   const { data: status } = useSystemStatus();
+  const { data: settings } = useSystemSettings();
   const [copied, setCopy] = useState(false);
 
   const clipboard = useClipboard();
@@ -98,7 +103,12 @@ const SettingsGeneralView: FunctionComponent = () => {
         <Selector
           label="Authentication"
           clearable
-          options={securityOptions}
+          options={
+            // Can only be enabled from config.yaml, like in Sonarr and Radarr
+            settings?.auth.type === "external"
+              ? [...securityOptions, externalSecurityOption]
+              : securityOptions
+          }
           placeholder="No Authentication"
           settingKey="settings-auth-type"
         ></Selector>
@@ -129,7 +139,8 @@ const SettingsGeneralView: FunctionComponent = () => {
           <Message>
             Bazarr does not ask for a login and gives full access to anyone who
             can reach it. Use this only when a reverse proxy authenticates every
-            request and Bazarr cannot be reached without going through it.
+            request and Bazarr cannot be reached without going through it. Once
+            changed, it can only be set again from config.yaml.
           </Message>
         </CollapseBox>
         <CollapseBox

@@ -234,15 +234,35 @@ describe("SettingsGeneralView", () => {
     ).toBeInTheDocument();
   });
 
-  it("explains external authentication and hides local login credentials", async () => {
+  it("does not offer external authentication when it is not configured", async () => {
     renderPage();
     await userEvent.click(
       screen.getByRole("combobox", { name: "Authentication" }),
     );
-    fireEvent.click(
-      screen.getByRole("option", { hidden: true, name: "External" }),
-    );
 
+    expect(
+      screen.getByRole("option", { hidden: true, name: "Basic" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { hidden: true, name: "External" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows external authentication when it is configured", () => {
+    setupMocks();
+    mockedUseSystemSettings.mockReturnValue({
+      data: {
+        ...baseSettings,
+        auth: { ...baseSettings.auth, type: "external" },
+      },
+      isLoading: false,
+      isRefetching: false,
+    });
+    customRender(<SettingsGeneralView />);
+
+    expect(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    ).toHaveValue("External");
     expect(
       screen.getByText(/Bazarr does not ask for a login/),
     ).toBeInTheDocument();
