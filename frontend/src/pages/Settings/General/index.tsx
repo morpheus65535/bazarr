@@ -124,6 +124,16 @@ const SettingsGeneralView: FunctionComponent = () => {
         </CollapseBox>
         <CollapseBox
           settingKey="settings-auth-type"
+          on={(value) => value === "external"}
+        >
+          <Message>
+            Bazarr does not ask for a login and gives full access to anyone who
+            can reach it. Use this only when a reverse proxy authenticates every
+            request and Bazarr cannot be reached without going through it.
+          </Message>
+        </CollapseBox>
+        <CollapseBox
+          settingKey="settings-auth-type"
           on={(value) => value === "oidc"}
         >
           {status?.oidc_insecure_transport && (

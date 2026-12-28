@@ -234,6 +234,23 @@ describe("SettingsGeneralView", () => {
     ).toBeInTheDocument();
   });
 
+  it("explains external authentication and hides local login credentials", async () => {
+    renderPage();
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Authentication" }),
+    );
+    fireEvent.click(
+      screen.getByRole("option", { hidden: true, name: "External" }),
+    );
+
+    expect(
+      screen.getByText(/Bazarr does not ask for a login/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Username" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows an insecure transport warning when the server enables it", async () => {
     renderPage(undefined, { oidc_insecure_transport: true });
     await userEvent.click(

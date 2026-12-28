@@ -191,13 +191,21 @@ def test_configured_allowed_hosts_is_not_reported(db, health_settings):
     assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
 
 
-@pytest.mark.parametrize("auth_type", ["basic", "form", "oidc"])
+@pytest.mark.parametrize("auth_type", ["basic", "form", "oidc", "external"])
 def test_empty_allowed_hosts_is_not_reported_when_authentication_is_enabled(db, health_settings, auth_type):
     health_settings.general["allowed_hosts"] = []
     health_settings.auth["type"] = auth_type
     _profile(db, 1, "Default", [{"id": 1, "language": "en", "forced": "False", "hi": "False"}])
     issues = health.get_health_issues()
     assert not any(issue["object"] == "Host name checking disabled" for issue in issues)
+
+
+def test_external_authentication_type_is_valid(monkeypatch):
+    from app.config import settings, validators
+    validator = next(v for v in validators if "auth.type" in v.names)
+    monkeypatch.setitem(settings.auth, "type", "external")
+    validator.validate(settings)
+    assert settings.auth.type == "external"
 
 
 def test_star_allowed_hosts_is_not_reported_when_authentication_is_enabled(db, health_settings):
