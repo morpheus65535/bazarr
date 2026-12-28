@@ -7,6 +7,8 @@ import time
 
 from subliminal.core import check_video
 
+from subliminal_patch.core import HearingImpairedMode
+
 logger = logging.getLogger(__name__)
 
 # list_all_subtitles, list_supported_languages, list_supported_video_types, download_subtitles, download_best_subtitles
@@ -47,7 +49,7 @@ def download_best_subtitles(
     languages,
     pool_instance,
     min_score=0,
-    hearing_impaired=False,
+    hearing_impaired: HearingImpairedMode = False,
     only_one=False,
     use_original_format=False,
     fallback_allowed=False,

@@ -33,9 +33,17 @@ from subliminal.core import guessit, ProviderPool, io, is_windows_special_path, 
     ThreadPoolExecutor, check_video
 
 from subzero.language import Language, ENDSWITH_LANGUAGECODE_RE, FULL_LANGUAGE_LIST, m49_basename
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from subliminal.subtitle import Subtitle
 from subzero.modification.mods import MAX_LINE_LENGTH
 
 logger = logging.getLogger(__name__)
+
+# Hearing-impaired preference passed to the download functions. The strings are the modes Bazarr sends; a plain bool
+# is accepted too and behaves like "don't prefer" (False) unless it is one of the strings below.
+HearingImpairedMode = Literal["don't prefer", "prefer", "force HI", "force non-HI"] | bool
 
 # may be absolute or relative paths; set to selected options
 CUSTOM_PATHS = []
@@ -79,6 +87,25 @@ def parse_for_hi_regex(subtitle_text: str, alpha3_language: str | None) -> bool:
         pattern = HI_REGEX_WITH_PARENTHESIS
 
     return any(re.search(pattern, line) for line in subtitle_text.split('\n') if len(line) <= MAX_LINE_LENGTH)
+
+
+def is_hi_by_content(subtitle: 'Subtitle') -> bool:
+    """
+    Tell whether saving a downloaded subtitle would tag it hearing-impaired from its text.
+
+    This is the condition :func:`save_subtitles` applies. It is shared with the download loop, so a subtitle
+    that would be saved as HI can be rejected before it is accepted when HI is excluded.
+
+    :param subtitle: downloaded subtitle.
+    :return: ``True`` if the text has sound cues and the subtitle is a plain SRT that is not already HI, forced or
+        from the embedded provider, ``False`` otherwise.
+    """
+    language = subtitle.language
+    return bool(subtitle.text and subtitle.format == 'srt' and hasattr(language, 'hi') and not language.hi and
+                not getattr(language, 'forced', False) and
+                getattr(subtitle, 'provider_name', None) != 'embeddedsubtitles' and
+                parse_for_hi_regex(subtitle_text=subtitle.text,
+                                   alpha3_language=language.alpha3 if hasattr(language, 'alpha3') else None))
 
 
 def remove_crap_from_fn(fn):
@@ -564,7 +591,8 @@ class SZProviderPool(ProviderPool):
 
         return True
 
-    def download_best_subtitles(self, subtitles, video, languages, min_score=0, hearing_impaired=False, only_one=False,
+    def download_best_subtitles(self, subtitles, video, languages, min_score=0,
+                                hearing_impaired: HearingImpairedMode = False, only_one=False,
                                 use_original_format=False, fallback_allowed=False):
         """Download the best matching subtitles.
 
@@ -580,7 +608,9 @@ class SZProviderPool(ProviderPool):
         :param languages: languages to download.
         :type languages: set of :class:`~babelfish.language.Language`
         :param int min_score: minimum score for a subtitle to be downloaded.
-        :param bool hearing_impaired: hearing impaired preference.
+        :param hearing_impaired: hearing impaired preference: ``"don't prefer"``, ``"prefer"``, ``"force HI"``,
+            ``"force non-HI"``, or a bool (``False`` behaves like ``"don't prefer"``).
+        :type hearing_impaired: :data:`HearingImpairedMode`
         :param bool only_one: download only one subtitle, not one per language.
         :param bool use_original_format: preserve original subtitles format
         :return: downloaded subtitles.
@@ -672,6 +702,11 @@ class SZProviderPool(ProviderPool):
             logger.debug("%r: Trying to download subtitle with matches %s, score: %s; release(s): %s", subtitle,
                          matches, score, subtitle.release_info)
             if self.download_subtitle(subtitle):
+                # save_subtitles tags a text with sound cues as HI, which breaks an exclusion of HI
+                if hearing_impaired == "force non-HI" and is_hi_by_content(subtitle):
+                    logger.info('%r: Skipping subtitle, its text has hearing-impaired cues and hearing-impaired is '
+                                'excluded', subtitle)
+                    continue
                 subtitle.score = score
                 downloaded_subtitles.append(subtitle)
 
@@ -1156,8 +1191,8 @@ def download_subtitles(subtitles, pool_class=ProviderPool, **kwargs):
             pool.download_subtitle(subtitle)
 
 
-def download_best_subtitles(videos, languages, min_score=0, hearing_impaired=False, only_one=False,
-                            pool_class=ProviderPool, throttle_time=0, **kwargs):
+def download_best_subtitles(videos, languages, min_score=0, hearing_impaired: HearingImpairedMode = False,
+                            only_one=False, pool_class=ProviderPool, throttle_time=0, **kwargs):
     r"""List and download the best matching subtitles.
 
     The `videos` must pass the `languages` and `undefined` (`only_one`) checks of :func:`check_video`.
@@ -1167,7 +1202,8 @@ def download_best_subtitles(videos, languages, min_score=0, hearing_impaired=Fal
     :param languages: languages to download.
     :type languages: set of :class:`~babelfish.language.Language`
     :param int min_score: minimum score for a subtitle to be downloaded.
-    :param bool hearing_impaired: hearing impaired preference.
+    :param hearing_impaired: hearing impaired preference, see :data:`HearingImpairedMode`.
+    :type hearing_impaired: :data:`HearingImpairedMode`
     :param bool only_one: download only one subtitle, not one per language.
     :param pool_class: class to use as provider pool.
     :type pool_class: :class:`ProviderPool`, :class:`AsyncProviderPool` or similar
@@ -1287,12 +1323,7 @@ def save_subtitles(file_path, subtitles, single=False, directory=None, chmod=Non
         # inspected, so a track the container does not flag is never renamed to .hi.
         # Forced subtitles are never tagged HI: their bracketed cues and lyrics are not HI markers, and
         # a .hi tag would make the upgrade job treat them as normal subtitles.
-        if (subtitle.text and subtitle.format == 'srt' and (hasattr(subtitle.language, 'hi') and
-                                                            not subtitle.language.hi) and
-                not getattr(subtitle.language, 'forced', False) and
-                getattr(subtitle, 'provider_name', None) != 'embeddedsubtitles' and
-                parse_for_hi_regex(subtitle_text=subtitle.text, alpha3_language=subtitle.language.alpha3 if
-                                   (hasattr(subtitle, 'language') and hasattr(subtitle.language, 'alpha3')) else None)):
+        if is_hi_by_content(subtitle):
             subtitle.language.hi = True
 
         # check if HI mods will be used to get the proper name for the subtitles file
