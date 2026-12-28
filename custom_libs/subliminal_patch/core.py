@@ -704,8 +704,8 @@ class SZProviderPool(ProviderPool):
             if self.download_subtitle(subtitle):
                 # save_subtitles tags a text with sound cues as HI, which breaks an exclusion of HI
                 if hearing_impaired == "force non-HI" and is_hi_by_content(subtitle):
-                    logger.info('%r: Skipping subtitle, its text has hearing-impaired cues and hearing-impaired is '
-                                'excluded', subtitle)
+                    logger.debug('%r: Skipping subtitle, its text has hearing-impaired cues and hearing-impaired is '
+                                 'excluded', subtitle)
                     continue
                 subtitle.score = score
                 downloaded_subtitles.append(subtitle)
