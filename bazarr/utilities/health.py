@@ -141,8 +141,9 @@ def get_health_issues() -> list[HealthIssue]:
         health_issues.append({'object': 'Host name checking disabled',
                               'issue': 'general.allowed_hosts is empty and authentication is disabled, so Bazarr '
                                        'answers requests for any host name, which leaves it open to DNS rebinding '
-                                       'attacks. Enable authentication, or add the host names you use for Bazarr '
-                                       'under Settings > General > Allowed hosts.'})
+                                       'attacks. Enable authentication, set it to External if a reverse proxy '
+                                       'handles it, or add the host names you use for Bazarr under Settings > '
+                                       'General > Allowed hosts.'})
 
     mismatches = scheme_mismatch_count()
     if mismatches:
