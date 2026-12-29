@@ -155,3 +155,21 @@ def test_lingarr_request_uses_configured_timeout(mocker, tmp_path):
     service._translate_content(["Hello"], job_id="job-1")
 
     assert post.call_args.kwargs["timeout"] == 600
+
+
+def test_lingarr_translate_keeps_srt_position_tag(mocker, tmp_path):
+    """Lingarr only receives the plain text, so the source's position tag must be put back."""
+    (tmp_path / "input.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\n{\\an8}Hello\n\n", encoding="utf-8")
+    service = _build_service(tmp_path)
+    post = _patch_lingarr(mocker, [{"position": 0, "line": "Bonjour"}])
+    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_timeout", 600, create=True)
+    mocker.patch.object(lingarr_translator, "jobs_queue")
+    mocker.patch.object(lingarr_translator, "add_translator_info")
+    mocker.patch.object(lingarr_translator, "create_process_result")
+    mocker.patch.object(lingarr_translator, "history_log_movie")
+
+    service.translate(job_id="job-1")
+
+    assert post.call_args.kwargs["json"]["lines"] == [{"position": 0, "line": "Hello"}]
+    assert "\n{\\an8}Bonjour\n" in (tmp_path / "output.srt").read_text(encoding="utf-8")

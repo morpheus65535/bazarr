@@ -64,6 +64,28 @@ def test_corrupted_ass_response_is_retried_before_srt_save(mocker, tmp_path, sou
     assert ('Con gái bạn\nHọc ở đây à?' if '\n' in source else '<i>Xin chào</i>') in saved
 
 
+@pytest.mark.parametrize('translated', [
+    r'{\an8}{\i1}Radio: Sturmwarnung.{\i0}',
+    r'{\an8\i1}Radio: Sturmwarnung.{\i0}',
+])
+def test_position_tag_is_kept_in_saved_srt(mocker, tmp_path, translated):
+    _settings(mocker)
+    service = _service()
+    service.source_srt_file = str(tmp_path / 'in.srt')
+    service.dest_srt_file = str(tmp_path / 'out.srt')
+    (tmp_path / 'in.srt').write_text(
+        '1\n00:00:01,000 --> 00:00:03,000\n{\\an8}<i>Radio: storm warning.</i>\n', encoding='utf-8')
+    mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=_response(
+        mocker, json.dumps([{'id': 1, 'text': translated}])))
+    for name in ('jobs_queue', 'add_translator_info', 'create_process_result', 'history_log'):
+        mocker.patch.object(openai_compatible_translator, name)
+
+    service.translate()
+
+    assert (tmp_path / 'out.srt').read_text(encoding='utf-8') == (
+        '1\n00:00:01,000 --> 00:00:03,000\n{\\an8}<i>Radio: Sturmwarnung.</i>\n\n')
+
+
 @pytest.mark.parametrize(('source', 'translated', 'valid'), [
     (r'first\Nsecond', r'premier\Ndeuxième', True),
     (r'first\Nsecond', 'premier deuxième', False),
