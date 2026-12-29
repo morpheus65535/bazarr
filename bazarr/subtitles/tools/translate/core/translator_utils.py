@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import srt
 import datetime
 
@@ -149,6 +150,46 @@ def create_process_result(message, video_path, orig_to_lang, forced, hi, dest_sr
         reversed_subtitles_path=prr(dest_srt_file),
         hearing_impaired=hi
     )
+
+
+def _style_toggles_to_html(text):
+    """Turn the ``i``/``b``/``u``/``s`` toggles that pysubs2 creates from SRT HTML tags back into HTML."""
+    def convert(match):
+        block = match.group()
+        # A model may merge tags, e.g. {\an8\i1}, so only take the toggles out of the block.
+        rest = re.sub(r'\\[ibus][01](?=[\\}])', '', block)
+        if rest == block:
+            return block
+        html = ''.join(f'<{"/" if state == "0" else ""}{style}>'
+                       for style, state in re.findall(r'\\([ibus])([01])(?=[\\}])', block))
+        return ('' if rest == '{}' else rest) + html
+
+    return re.sub(r'{[^{}]*}', convert, text)
+
+
+def save_translated_subtitles(subs, source_texts, dest_srt_file):
+    """
+    Save the translated subtitles without losing the ``{\\an8}`` style position tags of an SRT source.
+
+    By default, the pysubs2 SRT writer removes every ``{...}`` block. That is right for ASS sources, but in an SRT
+    source these blocks are either position tags, which players support, or plain text.
+
+    :param subs: pysubs2 subtitles loaded from the source file, with their text already translated.
+    :param source_texts: text of each cue of ``subs`` before translation. Used to restore the position tag when the
+        translator only received the plain text.
+    :param dest_srt_file: path of the file to write.
+    """
+    if subs.format != 'srt' or os.path.splitext(dest_srt_file)[1].lower() != '.srt':
+        subs.save(dest_srt_file)
+        return
+
+    for line, source_text in zip(subs, source_texts):
+        position = re.search(r'{[^{}]*(\\an[1-9])[^{}]*}', source_text)
+        if position and position.group(1) not in line.text:
+            line.text = f'{{{position.group(1)}}}{line.text}'
+        line.text = _style_toggles_to_html(line.text)
+
+    subs.save(dest_srt_file, keep_ssa_tags=True)
 
 
 def add_translator_info(dest_srt_file, info):

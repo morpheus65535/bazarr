@@ -80,7 +80,7 @@ def test_translate_aborts_when_lines_fail_instead_of_writing_partial_file(mocker
     mocker.patch.object(service, "_translate_text", side_effect=RequestError("boom"))
     mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
     # Guard: saving must never happen when translation failed.
-    save_mock = mocker.patch("pysubs2.SSAFile.save", autospec=True)
+    save_mock = mocker.patch.object(google_translator, "save_translated_subtitles")
 
     with pytest.raises(RequestError, match="1/1 line"):
         service.translate(job_id="job-1")
@@ -104,3 +104,20 @@ def test_translate_succeeds_when_all_lines_translate(mocker, tmp_path):
 
     assert result == str(output_file)
     assert output_file.exists()
+
+
+def test_translate_keeps_srt_position_tag(mocker, tmp_path):
+    """Google only receives the plain text, so the source's position tag must be put back."""
+    (tmp_path / "input.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\n{\\an8}<i>Hello world</i>\n\n", encoding="utf-8")
+
+    service = _build_service(tmp_path)
+    translate_text = mocker.patch.object(service, "_translate_text", return_value="Bonjour le monde")
+    mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
+    mocker.patch.object(google_translator, "add_translator_info")
+    mocker.patch.object(google_translator, "history_log_movie")
+
+    service.translate(job_id="job-1")
+
+    assert translate_text.call_args.args[0] == "Hello world"
+    assert "\n{\\an8}Bonjour le monde\n" in (tmp_path / "output.srt").read_text(encoding="utf-8")

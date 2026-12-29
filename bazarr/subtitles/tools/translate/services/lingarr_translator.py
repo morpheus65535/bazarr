@@ -16,7 +16,7 @@ from radarr.history import history_log_movie
 from sonarr.history import history_log
 from sportarr.history import history_log_sports
 
-from ..core.translator_utils import add_translator_info, create_process_result, get_title
+from ..core.translator_utils import add_translator_info, create_process_result, get_title, save_translated_subtitles
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,7 @@ class LingarrTranslatorService:
             jobs_queue.update_job_progress(job_id=job_id, progress_max=1, progress_message=self.source_srt_file)
 
             subs = pysubs2.load(self.source_srt_file, encoding='utf-8')
+            source_texts = [x.text for x in subs]
             lines_list = [x.plaintext for x in subs]
             lines_list_len = len(lines_list)
 
@@ -79,7 +80,7 @@ class LingarrTranslatorService:
                     line.text = translation_map[i]
 
             try:
-                subs.save(self.dest_srt_file)
+                save_translated_subtitles(subs, source_texts, self.dest_srt_file)
                 add_translator_info(self.dest_srt_file, f"# Subtitles translated with Lingarr # ")
             except OSError:
                 logger.error(f'BAZARR is unable to save translated subtitles to {self.dest_srt_file}')

@@ -21,7 +21,7 @@ from languages.get_languages import language_from_alpha2, language_from_alpha3
 from radarr.history import history_log_movie
 from sonarr.history import history_log
 from sportarr.history import history_log_sports
-from ..core.translator_utils import add_translator_info, create_process_result
+from ..core.translator_utils import add_translator_info, create_process_result, save_translated_subtitles
 
 logger = logging.getLogger(__name__)
 
@@ -562,7 +562,7 @@ class OpenAICompatibleTranslatorService:
                     subs[index].text = text
                 jobs_queue.update_job_progress(job_id=job_id, progress_value=start + len(indices))
             os.makedirs(os.path.dirname(self.dest_srt_file) or '.', exist_ok=True)
-            subs.save(self.dest_srt_file)
+            save_translated_subtitles(subs, cues, self.dest_srt_file)
             add_translator_info(self.dest_srt_file,
                                 f'# Subtitles translated with '
                                 f'{self._setting("openai_model", "OpenAI-compatible model")} # ')
