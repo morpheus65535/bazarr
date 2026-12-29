@@ -161,21 +161,22 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
       </Section>
       <Section
         header="Tag-Based Automatic Language Profile Selection"
-        summary="Assign profiles via Sonarr/Radarr tags"
+        summary="Assign profiles via Sonarr/Radarr/Sportarr tags"
       >
         <Message>
           If enabled, Bazarr will look at the names of all tags of a Series from
-          Sonarr (or a Movie from Radarr) to find a matching Bazarr language
-          profile tag. It will use as the language profile the FIRST tag from
-          Sonarr/Radarr that matches the tag of a Bazarr language profile
-          EXACTLY. If multiple tags match, there is no guarantee as to which one
-          will be used, so choose your tag names carefully. Also, if you update
-          the tag names in Sonarr/Radarr, Bazarr will detect this and repeat the
+          Sonarr, a Movie from Radarr or a League from Sportarr to find a
+          matching Bazarr language profile tag. It will use as the language
+          profile the FIRST tag from Sonarr/Radarr/Sportarr that matches the tag
+          of a Bazarr language profile EXACTLY. If multiple tags match, there is
+          no guarantee as to which one will be used, so choose your tag names
+          carefully. Also, if you update the tag names in
+          Sonarr/Radarr/Sportarr, Bazarr will detect this and repeat the
           matching process for the affected shows. However, if a show's only
-          matching tag is removed from Sonarr/Radarr, Bazarr will NOT remove the
-          show's existing language profile for that reason. But if you wish to
-          have language profiles removed automatically by tag value, simply
-          enter a list of one or more tags in the{" "}
+          matching tag is removed from Sonarr/Radarr/Sportarr, Bazarr will NOT
+          remove the show's existing language profile for that reason. But if
+          you wish to have language profiles removed automatically by tag value,
+          simply enter a list of one or more tags in the{" "}
           <MantineText fw={700} span>
             Remove Profile Tags
           </MantineText>{" "}
@@ -191,6 +192,10 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
         <Check
           label="Movies"
           settingKey="settings-general-movie_tag_enabled"
+        ></Check>
+        <Check
+          label="Sports"
+          settingKey="settings-general-league_tag_enabled"
         ></Check>
         <Chips
           label="Remove Profile Tags"
