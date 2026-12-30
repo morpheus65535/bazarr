@@ -44,11 +44,6 @@ class YifySubtitle(Subtitle):
     def id(self):
         return self.page_link
 
-    def make_picklable(self):
-        self.content = None
-        self._is_valid = False
-        return self
-
     def get_matches(self, video):
         self.matches.add('imdb_id')
         self.matches |= guess_matches(video, guessit(self.release_info, video.hints))

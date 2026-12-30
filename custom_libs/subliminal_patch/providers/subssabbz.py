@@ -100,11 +100,6 @@ class SubsSabBzSubtitle(Subtitle):
     def get_fps(self):
         return self.fps
 
-    def make_picklable(self):
-        self.content = None
-        self._is_valid = False
-        return self
-
     def get_matches(self, video):
         video_filename = video.name
         video_filename = os.path.basename(video_filename)

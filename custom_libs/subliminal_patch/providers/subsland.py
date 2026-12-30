@@ -260,11 +260,6 @@ class SubslandSubtitle(Subtitle):
     def get_fps(self):
         return self.fps
 
-    def make_picklable(self):
-        self.content = None
-        self._is_valid = False
-        return self
-
     def get_matches(self, video):
         self.matches = set()
 

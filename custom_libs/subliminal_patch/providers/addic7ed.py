@@ -76,7 +76,6 @@ class Addic7edProvider(_Addic7edProvider):
 
     video_types = (Episode, Movie)
     vip = False
-    USE_ADDICTED_RANDOM_AGENTS = False
     hearing_impaired_verifiable = True
     subtitle_class = Addic7edSubtitle
     server_url = 'https://www.addic7ed.com/'
@@ -84,11 +83,9 @@ class Addic7edProvider(_Addic7edProvider):
     sanitize_characters = {'-', ':', '(', ')', '.', '/'}
     last_show_ids_fetch_key = "addic7ed_last_id_fetch"
 
-    def __init__(self, username=None, password=None, cookies=None, user_agent=None, use_random_agents=False,
-                 is_vip=False):
+    def __init__(self, username=None, password=None, cookies=None, user_agent=None, is_vip=False):
         super(Addic7edProvider, self).__init__(username=username, password=password, cookies=cookies,
                                                user_agent=user_agent)
-        self.USE_ADDICTED_RANDOM_AGENTS = use_random_agents
         self.vip = is_vip
 
         if not all((username, password)) and not cookies:

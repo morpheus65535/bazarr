@@ -17,7 +17,6 @@ MAX_ENTRY_LENGTH = 1000
 class SubtitleModification(object):
     identifier = None
     description = None
-    long_description = None
     exclusive = False
     advanced = False  # has parameters
     args_mergeable = False
@@ -71,14 +70,8 @@ class SubtitleModification(object):
 
         return new_content
 
-    def pre_process(self, content, debug=False, parent=None, **kwargs):
-        return self._process(content, self.pre_processors, debug=debug, parent=parent, **kwargs)
-
     def process(self, content, debug=False, parent=None, **kwargs):
         return self._process(content, self.processors, debug=debug, parent=parent, **kwargs)
-
-    def post_process(self, content, debug=False, parent=None, **kwargs):
-        return self._process(content, self.post_processors, debug=debug, parent=parent, **kwargs)
 
     def modify(self, content, debug=False, parent=None, procs=None, **kwargs):
         if not content:
