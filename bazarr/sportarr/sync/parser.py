@@ -114,6 +114,21 @@ def eventParser(event, file):
     }
 
 
+def get_matching_league_profile(tags: list[str], language_profiles: list[tuple[int, str, str]]) -> int | None:
+    """Return the first language profile whose tag is one of the league's Sportarr tags.
+
+    :param list[str] tags: Sportarr tag labels assigned to the league.
+    :param list[tuple[int, str, str]] language_profiles: ``(profileId, name, tag)`` tuples.
+    :return: The matching profile id, or ``None`` when no profile tag matches.
+    :rtype: int | None
+    """
+    if len(tags) > 0:
+        for profile_id, name, tag in language_profiles:
+            if tag in tags:
+                return profile_id
+    return None
+
+
 def leagueParser(league, action, tags_dict, language_profiles, league_default_profile):
     overview = league['overview'] if 'overview' in league else ''
     poster = league.get('posterUrl') or ''
@@ -142,5 +157,14 @@ def leagueParser(league, action, tags_dict, language_profiles, league_default_pr
 
     if action == 'insert':
         parsed_league['profileId'] = league_default_profile
+
+    if settings.general.league_tag_enabled:
+        tag_profile = get_matching_league_profile(tags, language_profiles)
+        if tag_profile is not None:
+            parsed_league['profileId'] = tag_profile
+        remove_profile_tags_list = settings.general.remove_profile_tags
+        if len(remove_profile_tags_list) > 0:
+            if set(tags) & set(remove_profile_tags_list):
+                parsed_league['profileId'] = None
 
     return parsed_league

@@ -20,6 +20,7 @@ export const baseSettings = {
     default_und_embedded_subtitles_lang: "",
     serie_tag_enabled: false,
     movie_tag_enabled: false,
+    league_tag_enabled: false,
     remove_profile_tags: [],
     serie_default_enabled: false,
     movie_default_enabled: false,
