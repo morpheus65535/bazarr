@@ -173,6 +173,10 @@ class ChineseTraditional(CustomLanguage):
     # _scripts = (Script("Hant"),)
     # We'll use literals for now
     _scripts = ("Hant",)
+    _possible_matches = (
+        "traditional", "trad", "hant", "zh-tw", "zh-hk", "zh-hant", "zht", "cht",
+        "cantonese", "yue", "hong kong", "taiwan", "big5", "繁", "粵", "粤",
+    )
     _extensions = (
         ".cht", ".tc", ".zh-tw", ".zht", ".zh-hant", ".zhhant", ".zh_hant", ".hant", ".big5", ".traditional",
     )
