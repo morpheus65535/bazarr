@@ -178,6 +178,37 @@ def test_movies_download_subtitles_reports_throttled_when_no_providers(
     assert names == [f"Downloaded missing subtitles for {movie.title} ({movie.year})"]
 
 
+def test_movies_download_subtitles_searches_without_providers_when_a_step_needs_none(
+    monkeypatch,
+    mass_download_module,
+    movie_row_factory,
+    jobs_queue_factory,
+):
+    # G5: without a provider, the embedded translation can still run.
+    from app.config import settings
+
+    monkeypatch.setattr(settings.translator, "translate_fallback_enabled", True)
+    monkeypatch.setattr(settings.general, "use_embedded_subs", True)
+    module = mass_download_module
+    movie = movie_row_factory(missing_languages=["en"])
+    progress = []
+    generated = []
+
+    monkeypatch.setattr(module, "get_exclusion_clause", _no_exclusions)
+    monkeypatch.setattr(module, "get_subtitles", _indexed_subtitles)
+    monkeypatch.setattr(module.path_mappings, "path_replace_movie", lambda path: path)
+    monkeypatch.setattr(module.os.path, "exists", _path_exists)
+    monkeypatch.setattr(module, "get_audio_profile_languages", _english_audio_languages)
+    monkeypatch.setattr(module, "get_providers", _empty_provider_list)
+    monkeypatch.setattr(module, "generate_subtitles", _capture_generate_subtitles(generated))
+    monkeypatch.setattr(module, "jobs_queue", jobs_queue_factory(progress_updates=progress))
+
+    module.movies_download_subtitles(movie.radarrId, job_id="job")
+
+    assert len(generated) == 1
+    assert progress[-1]["progress_message"] == "No subtitles found, providers throttled"
+
+
 def test_movies_download_subtitles_raises_when_path_missing(
     monkeypatch,
     mass_download_module,

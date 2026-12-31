@@ -17,6 +17,7 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from app.get_providers import get_providers
 from subliminal_patch.score import MAX_SCORES
 from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers
 from utilities.path_mappings import path_mappings
 from .download import generate_subtitles
 from .language_utils import format_episode_part, resolve_audio_language
@@ -136,7 +137,8 @@ def upgrade_episodes_subtitles(job_id: int | None = None, wait_for_completion: b
                                        progress_message=f'{episode["seriesTitle"]} - S{season_part}E'
                                                         f'{episode_part} - {episode["title"]}')
 
-        if not providers_list:
+        if not providers_list and not can_run_without_providers("upgrade", 'series'):
+            # The default workflow upgrades through the providers only: without one, nothing can run.
             logging.info("BAZARR All providers are throttled")
             return
 
@@ -261,7 +263,8 @@ def upgrade_movies_subtitles(job_id: int | None = None, wait_for_completion: boo
 
         jobs_queue.update_job_progress(job_id=job_id, progress_value=i, progress_message=movie['title'])
 
-        if not providers_list:
+        if not providers_list and not can_run_without_providers("upgrade", 'movie'):
+            # The default workflow upgrades through the providers only: without one, nothing can run.
             logging.info("BAZARR All providers are throttled")
             return
 
@@ -385,7 +388,8 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
         jobs_queue.update_job_progress(job_id=job_id, progress_value=i,
                                        progress_message=f'{event["leagueTitle"]} - {event_title}')
 
-        if not providers_list:
+        if not providers_list and not can_run_without_providers("upgrade", 'sports'):
+            # The default workflow upgrades through the providers only: without one, nothing can run.
             logging.info("BAZARR All providers are throttled")
             return
 

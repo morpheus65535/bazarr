@@ -7,6 +7,8 @@ Only the default workflow runs here for now, with the behaviour Bazarr had befor
   saving it failed; the translate chain is controlled by ``Attempt.only_if_no_source_from``;
 - an exception raised while searching ends the whole run, as it did in ``generate_subtitles``. Errors raised while
   saving, blacklisting or removing an upgraded subtitle are not caught;
+- without an enabled and unthrottled provider, only the attempts that need no provider run (the embedded track
+  translated by the fallback). When none of them can run, the run ends before reading the video;
 - a downloaded subtitle in the translation source language is translated instead of processed, also during an
   upgrade. A translated result gets no final step and is not yielded;
 - a result is recorded, then published. The final steps that precede the recording run before the result is
@@ -23,6 +25,7 @@ import os
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import subliminal
@@ -45,7 +48,7 @@ from subtitles.workflows import finalize
 from subtitles.workflows.conditions import attempt_applies, is_score_allowed, percent_score
 from subtitles.workflows.default import build_default_workflow
 from subtitles.workflows.model import (Artifact, Attempt, HiMode, MediaType, Origin, RunContext, ScoreCondition,
-                                       StepOutcome, Transform, WantedLanguage)
+                                       StepOutcome, Transform, WantedLanguage, Workflow)
 from subtitles.workflows.steps import command as command_step
 from subtitles.workflows.steps import mods as mods_step
 from subtitles.workflows.steps import sync as sync_step
@@ -198,6 +201,13 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
     forced_required = all([x.forced for x in language_set])
     _set_forced_providers(pool=pool, also_forced=also_forced, forced_required=forced_required)
 
+    workflow = build_default_workflow(origin, media_type, fallback_allowed)
+    if not providers:
+        if not runs_without_providers(workflow):
+            logging.info("BAZARR All providers are throttled")
+            return None
+        logging.debug("BAZARR All providers are throttled: only the steps that need no provider will run")
+
     try:
         video = get_video(force_unicode(path), title, scene_name, providers=providers, media_type=media_type,
                           media_id=media_id)
@@ -213,14 +223,10 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
         minimum_score_movie = settings.general.minimum_score_movie
         min_score, max_score, _ = _get_scores(media_type, minimum_score_movie, minimum_score)
 
-        if not providers:
-            logging.info("BAZARR All providers are throttled")
-            return None
-
         if forced_minimum_score:
             min_score = int(forced_minimum_score) + 1
 
-        ctx = RunContext(workflow=build_default_workflow(origin, media_type, fallback_allowed),
+        ctx = RunContext(workflow=workflow,
                          origin=origin,
                          media_type=media_type,
                          path=path,
@@ -237,6 +243,7 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
                          translation_score=settings.translator.default_score,
                          video=video,
                          pool=pool,
+                         providers_available=bool(providers),
                          previous_subtitles_to_delete=previous_subtitles_to_delete,
                          save_mods=tuple(get_array_from(settings.general.subzero_mods)))
 
@@ -253,13 +260,14 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
                                           hi_mode=_hi_mode(profile, language),
                                           item=language_items.get(language) if language_items else None)
             ctx.found_sources.clear()
-            if attempted_languages is not None and _applicable_attempts(ctx):
-                attempted_languages.add(language_items[language])
-
+            progress = _LanguageProgress()
             try:
-                saved = yield from _run_language(ctx)
+                saved = yield from _run_language(ctx, progress)
             except _RunAborted:
                 return None
+            finally:
+                if attempted_languages is not None and progress.counts_as_attempted:
+                    attempted_languages.add(language_items[language])
             saved_any = saved_any or saved
 
         if not saved_any:
@@ -289,6 +297,75 @@ def _hi_mode(profile: dict, language: Language) -> HiMode:
                 return "force non-HI"
             break
     return "don't prefer"
+
+
+@dataclass
+class _LanguageProgress:
+    """What the attempts of one wanted language did, to tell whether the language counts as searched.
+
+    :ivar ran: at least one attempt ran.
+    :ivar skipped_without_providers: an applicable attempt was skipped because no provider is enabled and
+        unthrottled.
+    """
+
+    ran: bool = False
+    skipped_without_providers: bool = False
+
+    @property
+    def counts_as_attempted(self) -> bool:
+        """Tell whether the language counts as searched, for the adaptive searching of the caller.
+
+        A language for which no attempt ran was not searched. Neither was one whose provider attempts were
+        skipped for lack of an available provider: recording a failure would delay its next provider search.
+
+        :return: ``True`` if the language was searched.
+        """
+        return self.ran and not self.skipped_without_providers
+
+
+def needs_providers(attempt: Attempt) -> bool:
+    """Tell whether an attempt of the default workflow needs an enabled and unthrottled provider.
+
+    The providers source searches the provider pool. The embedded source without a translation searches the
+    embedded subtitles provider, which is in the pool only while it is enabled and unthrottled. The embedded
+    source of a translating attempt reads the indexed tracks and needs no provider.
+
+    :param attempt: attempt to check.
+    :return: ``True`` if the attempt cannot run without a provider.
+    """
+    if attempt.source == "providers":
+        return True
+    return attempt.source == "embedded" and attempt.translate_transform is None
+
+
+def runs_without_providers(workflow: Workflow) -> bool:
+    """Tell whether an attempt of a workflow can run while no provider is enabled and unthrottled.
+
+    Only the conditions of the settings are checked, not those of a language or a media file: an embedded track
+    can only be found when the embedded subtitles are indexed (``general.use_embedded_subs``).
+
+    :param workflow: workflow to check.
+    :return: ``True`` if at least one attempt may run without a provider.
+    """
+    for attempt in workflow.attempts:
+        if needs_providers(attempt):
+            continue
+        if attempt.source == "embedded" and settings.general.use_embedded_subs:
+            return True
+    return False
+
+
+def can_run_without_providers(origin: Origin, media_type: MediaType) -> bool:
+    """Tell whether a search of the default workflow can do anything while no provider is enabled and unthrottled.
+
+    Callers looping over many media use it to stop when nothing can run, as they did before any search could run
+    without a provider.
+
+    :param origin: what starts the searches.
+    :param media_type: series, movie or sports.
+    :return: ``True`` if at least one attempt may run without a provider.
+    """
+    return runs_without_providers(build_default_workflow(origin, media_type, fallback_allowed=False))
 
 
 def _applicable_attempts(ctx: RunContext) -> list[Attempt]:
@@ -323,18 +400,28 @@ def _attempt_runs(ctx: RunContext, attempt: Attempt) -> bool:
     return True
 
 
-def _run_language(ctx: RunContext) -> Generator["ProcessSubtitlesResult", None, bool]:
+def _run_language(ctx: RunContext,
+                  progress: _LanguageProgress | None = None) -> Generator["ProcessSubtitlesResult", None, bool]:
     """Run the attempts for the current language until one succeeds or a source found a subtitle.
 
+    Without an available provider, the attempts that need one are skipped and the others still run.
+
     :param ctx: run state, with its current language.
+    :param progress: filled with what the attempts did, even if the run is aborted.
     :return: generator of the processed subtitles, returning whether a subtitle was saved or translated.
     :raises _RunAborted: if searching a source raised an error.
     """
+    progress = progress if progress is not None else _LanguageProgress()
     saved = False
     for attempt in _applicable_attempts(ctx):
+        if not ctx.providers_available and needs_providers(attempt):
+            logging.debug(f"BAZARR workflow attempt {attempt.id} skipped: no enabled or unthrottled provider")
+            progress.skipped_without_providers = True
+            continue
         if not _attempt_runs(ctx, attempt):
             continue
 
+        progress.ran = True
         result = _obtain(ctx, attempt)
         saved = saved or result.saved
 

@@ -20,6 +20,7 @@ from app.event_handler import event_stream
 from app.notifier import send_notifications_sports
 
 from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -33,7 +34,19 @@ def _event_label(event):
     return f'{event.title} - {event.eventTitle}{part}'
 
 
-def league_download_subtitles(no, job_id=None, job_sub_function=False):
+def league_download_subtitles(no: int, job_id: int | None = None, job_sub_function: bool = False) -> None:
+    """Search the missing subtitles of every event of a sports league, as a job.
+
+    The search stops when no provider is enabled and unthrottled, unless steps that need no provider can run:
+    it then goes on with those steps only.
+
+    :param no: Sportarr league id.
+    :param job_id: id of the running job; without one, the call is queued as a job.
+    :param job_sub_function: the call runs inside another job.
+    :return: None
+    :raises OSError: if the league folder does not exist.
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_sub_function and not job_id:
         jobs_queue.add_job_from_function(f"""Downloading missing subtitles for {database.scalar(
             select(TableSportsLeagues.title).where(TableSportsLeagues.sportarrLeagueId == no))
@@ -72,6 +85,8 @@ def league_download_subtitles(no, job_id=None, job_sub_function=False):
         .where(reduce(operator.and_, conditions))) \
         .all()
     throttled = False
+    without_providers = can_run_without_providers("manual_series", 'sports')
+    searched_without_providers = False
     if not events_details:
         logging.debug(f"BAZARR no sports event for that league have been found in database or they have all been "
                       f"ignored because of monitored status, sport or league tags: {no}")
@@ -91,7 +106,11 @@ def league_download_subtitles(no, job_id=None, job_sub_function=False):
 
             providers_list = get_providers()
             fallback_allowed = settings.general.use_whisper_fallback and settings.general.use_whisper_fallback_series
-            if providers_list:
+            if not providers_list and without_providers and not searched_without_providers:
+                logging.info("BAZARR All providers are throttled: searching only with the steps that need no "
+                             "provider")
+                searched_without_providers = True
+            if providers_list or without_providers:
                 sports_event_download_subtitles(no=event.id, job_id=job_id, job_sub_function=True,
                                                 providers_list=providers_list, fallback_allowed=fallback_allowed,
                                                 missing_languages=missing_languages_by_event[event.id])
@@ -101,8 +120,12 @@ def league_download_subtitles(no, job_id=None, job_sub_function=False):
                 throttled = True
                 break
 
-    outcome_msg = ("All providers throttled" if throttled
-                   else "Search completed")
+    if throttled:
+        outcome_msg = "All providers throttled"
+    elif searched_without_providers:
+        outcome_msg = "Search completed, providers throttled"
+    else:
+        outcome_msg = "Search completed"
     jobs_queue.update_job_progress(job_id=job_id, progress_message=outcome_msg)
     jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Downloaded missing subtitles for {league_row.title}")
 
@@ -110,6 +133,20 @@ def league_download_subtitles(no, job_id=None, job_sub_function=False):
 def sports_event_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False,
                                     providers_list: list[str] | None = None, fallback_allowed: bool = False,
                                     missing_languages: list[str] | None = None) -> None:
+    """Search the missing subtitles of a sports event, refreshing its index and missing languages if needed.
+
+    Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
+    allow one.
+
+    :param no: Sportarr event id.
+    :param job_id: id of the running job; without one, the call is queued as a job.
+    :param job_sub_function: the call runs inside the job of its league.
+    :param providers_list: enabled and unthrottled providers; read when empty.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort.
+    :param missing_languages: missing languages already read by the caller.
+    :return: None
+    :raises OSError: if the event file does not exist.
+    """
     if not job_sub_function and not job_id:
         jobs_queue.add_job_from_function(f"""Downloading missing subtitles for {database.scalar(
             select(TableSportsEvents.title).where(TableSportsEvents.id == no)) or 'Unknown Event'}""",
@@ -175,7 +212,7 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
         providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list:
+    if providers_list or can_run_without_providers("manual_item", 'sports'):
         audio_language_list = get_audio_profile_languages(event.audio_language)
         audio_language = resolve_audio_language(audio_language_list)
 
@@ -211,8 +248,12 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
                     finally:
                         # Recorded above: run the synchronization job or the publication.
                         finalize.complete(result)
-        outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
-                       if downloaded_count else "No subtitles found")
+        if downloaded_count:
+            outcome_msg = f"{downloaded_count} subtitle(s) downloaded"
+        elif providers_list:
+            outcome_msg = "No subtitles found"
+        else:
+            outcome_msg = "No subtitles found, providers throttled"
     else:
         logging.info("BAZARR All providers are throttled")
         outcome_msg = "All providers throttled"

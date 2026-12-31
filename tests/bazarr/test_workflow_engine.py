@@ -363,14 +363,84 @@ def test_upgrade_result_is_processed_as_an_upgrade(run, tmp_path):
     assert not previous.exists()
 
 
-def test_without_providers_nothing_is_searched(run, caplog):
+@pytest.mark.parametrize("setting, value", [
+    ("translator__translate_fallback_enabled", False),
+    ("general__use_embedded_subs", False),
+])
+def test_without_providers_and_nothing_else_to_run_the_video_is_not_read(run, monkeypatch, caplog, setting,
+                                                                       value):
+    section, name = setting.split("__")
+    monkeypatch.setattr(getattr(settings, section), name, value)
     run.pool.providers = []
+    attempted: set = set()
 
     with caplog.at_level(logging.INFO):
-        assert _run() == []
+        assert _run(attempted_languages=attempted) == []
 
     run.download.assert_not_called()
+    run.get_video.assert_not_called()
+    run.find_source.assert_not_called()
+    assert attempted == set()
     assert "BAZARR All providers are throttled" in caplog.text
+
+
+@pytest.mark.parametrize("prefer_embedded", [False, True])
+def test_without_providers_only_the_embedded_translation_runs(run, monkeypatch, caplog, prefer_embedded):
+    # G5: no enabled or unthrottled provider only skips the provider attempts.
+    monkeypatch.setattr(settings.embeddedsubtitles, "prefer_embedded", prefer_embedded)
+    monkeypatch.setattr(settings.general, "use_embedded_subs", True)
+    run.pool.providers = []
+    run.find_source.return_value = {"id": 5}
+    attempted: set = set()
+
+    with caplog.at_level(logging.DEBUG):
+        assert _run(fallback_allowed=True, attempted_languages=attempted) == []
+
+    run.download.assert_not_called()
+    run.embedded_pool.assert_not_called()
+    run.get_video.assert_called_once_with("/media/Movie.mkv", "Movie", "scene", providers=[], media_type="movie",
+                                          media_id=None)
+    run.find_source.assert_called_once_with(run.video, "en", "movie")
+    assert run.extract.call_args.kwargs["to_lang"] == "fr"
+    assert "skipped: no enabled or unthrottled provider" in caplog.text
+    # The provider attempts were not tried: the language must not count as a failed search.
+    assert attempted == set()
+    run.region.region.backend.sync.assert_called_once()
+
+
+def test_without_providers_an_upgrade_does_nothing(run, monkeypatch):
+    monkeypatch.setattr(settings.embeddedsubtitles, "prefer_embedded", True)
+    run.pool.providers = []
+
+    assert _run(origin="upgrade") == []
+
+    run.get_video.assert_not_called()
+    run.find_source.assert_not_called()
+
+
+@pytest.mark.parametrize("origin, fallback, use_embedded_subs, expected", [
+    ("scheduled", True, True, True),
+    ("manual_series", True, True, True),
+    ("scheduled", False, True, False),
+    ("scheduled", True, False, False),
+    ("upgrade", True, True, False),
+    ("manual_pick", True, True, False),
+])
+def test_can_run_without_providers(run, monkeypatch, origin, fallback, use_embedded_subs, expected):
+    monkeypatch.setattr(settings.translator, "translate_fallback_enabled", fallback)
+    monkeypatch.setattr(settings.general, "use_embedded_subs", use_embedded_subs)
+    monkeypatch.setattr(settings.embeddedsubtitles, "prefer_embedded", True)
+
+    assert engine.can_run_without_providers(origin, "movie") is expected
+
+
+def test_a_language_whose_search_raised_counts_as_attempted(run):
+    attempted: set = set()
+    run.download.side_effect = RuntimeError("provider down")
+
+    assert _run(attempted_languages=attempted) == []
+
+    assert attempted == {("fr", "False", "False")}
 
 
 def test_missing_profile_stops_before_the_video(run, caplog):

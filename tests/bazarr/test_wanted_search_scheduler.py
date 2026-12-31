@@ -383,3 +383,86 @@ def test_completed_failures_are_saved_when_later_search_raises(
         .where(attempts.c.media_id == media_id)
     ).one()
     assert window.initial_attempt_at == window.latest_attempt_at
+
+
+def _enable_search_without_providers(monkeypatch, enabled=True):
+    from app.config import settings
+
+    monkeypatch.setattr(settings.translator, "translate_fallback_enabled", enabled)
+    monkeypatch.setattr(settings.general, "use_embedded_subs", True)
+
+
+@pytest.mark.parametrize("kind,id_attr", [("movies", "radarrId"), ("series", "sonarrEpisodeId")])
+def test_wanted_search_goes_on_without_providers_when_a_step_needs_none(
+    monkeypatch, wanted_module, row_factory, jobs_queue_factory, wanted_search_job, kind, id_attr
+):
+    # G5: without a provider, the embedded translation can still run, so the search goes on.
+    _enable_search_without_providers(monkeypatch)
+    row_one = row_factory()
+    if kind == "movies":
+        row_two = row_factory(radarrId=20, title="Second")
+    else:
+        row_two = row_factory(sonarrEpisodeId=20, title="Series", episodeTitle="Second", episode=2)
+    searches = []
+    progress_updates = []
+
+    monkeypatch.setattr(wanted_module, "jobs_queue", jobs_queue_factory(progress_updates=progress_updates))
+    monkeypatch.setattr(wanted_module, "get_exclusion_clause", _no_exclusions)
+    monkeypatch.setattr(wanted_module, "get_providers", _empty_provider_list)
+    monkeypatch.setattr(wanted_module, "wanted_download_subtitles_movie" if kind == "movies"
+                        else "wanted_download_subtitles", partial(_capture_wanted_download_subtitles, searches))
+
+    wanted_search_job(job_id="job")
+
+    assert sorted(searches) == sorted([getattr(row_one, id_attr), getattr(row_two, id_attr)])
+    assert progress_updates[-1]["progress_message"] == "Search completed, providers throttled"
+
+
+@pytest.mark.parametrize("kind", ["movies", "series"])
+@pytest.mark.parametrize("engine_attempted", [False, True])
+def test_wanted_item_without_providers_records_only_the_searched_languages(
+    monkeypatch, wanted_module, row_factory, kind, engine_attempted
+):
+    _enable_search_without_providers(monkeypatch)
+    item = row_factory(missing_languages=["en"], failed_attempts=[])
+    recorded = []
+    received = []
+
+    def generate(*args, attempted_languages=None, **kwargs):
+        received.append(attempted_languages)
+        if engine_attempted:
+            attempted_languages.add(("en", "False", "False"))
+        return iter(())
+
+    monkeypatch.setattr(wanted_module, "generate_subtitles", generate)
+    monkeypatch.setattr(wanted_module, "record_failed_subtitle_attempts",
+                        lambda media_type, media_id, languages: recorded.append(languages))
+
+    item_id = item.radarrId if kind == "movies" else item.sonarrEpisodeId
+    monkeypatch.setattr(wanted_module, "get_due_missing_languages_map",
+                        lambda media_type, media_ids, adaptive_search_policy=None: {item_id: ["en"]})
+
+    search = wanted_module._wanted_movie if kind == "movies" else wanted_module._wanted_episode
+    search(item, [], due_languages=["en"], adaptive_search_policy=None)
+
+    # Without a provider, the searched languages always come from the engine, never assumed.
+    assert len(received) == 1 and isinstance(received[0], set)
+    assert recorded == ([["en"]] if engine_attempted else [])
+
+
+@pytest.mark.parametrize("kind", ["movies", "series"])
+def test_wanted_download_without_providers_searches_when_a_step_needs_none(
+    monkeypatch, wanted_module, wanted_download_subtitles, row_factory, kind
+):
+    _enable_search_without_providers(monkeypatch)
+    item = row_factory(missing_languages=["en"], failed_attempts=[])
+    searches = []
+    monkeypatch.setattr(wanted_module, "_movie_needs_wanted_lookup_refresh" if kind == "movies"
+                        else "_episode_needs_wanted_lookup_refresh", lambda row: False)
+    monkeypatch.setattr(wanted_module, "_wanted_movie" if kind == "movies" else "_wanted_episode",
+                        lambda row, providers_list, **kwargs: searches.append(providers_list))
+    monkeypatch.setattr(wanted_module, "get_providers", _empty_provider_list)
+
+    wanted_download_subtitles(item.radarrId if kind == "movies" else item.sonarrEpisodeId, job_id="job")
+
+    assert searches == [[]]

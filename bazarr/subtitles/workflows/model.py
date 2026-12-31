@@ -210,6 +210,8 @@ class RunContext:
     :ivar translation_score: score of a translation in percent (``translator.default_score``).
     :ivar video: subliminal video object.
     :ivar pool: provider pool of the media type and profile.
+    :ivar providers_available: the pool has at least one enabled and unthrottled provider. Without one, only the
+        attempts that need no provider run.
     :ivar previous_subtitles_to_delete: upgrade only: subtitle replaced by the new one.
     :ivar save_mods: mods the providers source applies while saving.
     :ivar language: wanted language being processed, set by the engine before each language.
@@ -241,6 +243,7 @@ class RunContext:
     translation_score: int = 0
     video: Any = None
     pool: Any = None
+    providers_available: bool = True
     previous_subtitles_to_delete: str | None = None
     save_mods: tuple[str, ...] = ()
     language: WantedLanguage | None = None

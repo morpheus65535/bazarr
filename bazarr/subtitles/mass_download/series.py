@@ -20,13 +20,26 @@ from app.event_handler import event_stream
 from app.config import settings
 
 from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers
 from ..download import generate_subtitles
 from ..language_utils import format_episode_part, has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
 from ..wanted_state import get_missing_languages, get_missing_languages_map, missing_subtitles_need_calculation
 
 
-def series_download_subtitles(no, job_id=None, job_sub_function=False):
+def series_download_subtitles(no: int, job_id: int | None = None, job_sub_function: bool = False) -> None:
+    """Search the missing subtitles of every episode of a series, as a job.
+
+    The search stops when no provider is enabled and unthrottled, unless steps that need no provider can run:
+    it then goes on with those steps only.
+
+    :param no: Sonarr series id.
+    :param job_id: id of the running job; without one, the call is queued as a job.
+    :param job_sub_function: the call runs inside another job.
+    :return: None
+    :raises OSError: if the series folder does not exist.
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_sub_function and not job_id:
         jobs_queue.add_job_from_function(f"""Downloading missing subtitles for {database.scalar(
             select(TableShows.title).where(TableShows.sonarrSeriesId == no)) or 'Unknown Series'}""", is_progress=True, is_cancellable=True)
@@ -65,6 +78,8 @@ def series_download_subtitles(no, job_id=None, job_sub_function=False):
         .where(reduce(operator.and_, conditions))) \
         .all()
     throttled = False
+    without_providers = can_run_without_providers("manual_series", 'series')
+    searched_without_providers = False
     if not episodes_details:
         logging.debug(f"BAZARR no episode for that sonarrSeriesId have been found in database or they have all been "
                       f"ignored because of monitored status, series type or series tags: {no}")
@@ -88,7 +103,11 @@ def series_download_subtitles(no, job_id=None, job_sub_function=False):
 
             providers_list = get_providers()
             fallback_allowed = settings.general.use_whisper_fallback and settings.general.use_whisper_fallback_series
-            if providers_list:
+            if not providers_list and without_providers and not searched_without_providers:
+                logging.info("BAZARR All providers are throttled: searching only with the steps that need no "
+                             "provider")
+                searched_without_providers = True
+            if providers_list or without_providers:
                 episode_download_subtitles(no=episode.sonarrEpisodeId, job_id=job_id, job_sub_function=True,
                                            providers_list=providers_list, fallback_allowed=fallback_allowed,
                                            missing_languages=missing_languages_by_episode[episode.sonarrEpisodeId])
@@ -98,14 +117,32 @@ def series_download_subtitles(no, job_id=None, job_sub_function=False):
                 throttled = True
                 break
 
-    outcome_msg = ("All providers throttled" if throttled
-                   else "Search completed")
+    if throttled:
+        outcome_msg = "All providers throttled"
+    elif searched_without_providers:
+        outcome_msg = "Search completed, providers throttled"
+    else:
+        outcome_msg = "Search completed"
     jobs_queue.update_job_progress(job_id=job_id, progress_message=outcome_msg)
     jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Downloaded missing subtitles for {series_row.title}")
 
 
 def episode_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False, providers_list: list[str] | None = None, fallback_allowed: bool = False,
                                missing_languages: list[str] | None = None) -> None:
+    """Search the missing subtitles of an episode, refreshing its index and missing languages if needed.
+
+    Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
+    allow one.
+
+    :param no: Sonarr episode id.
+    :param job_id: id of the running job; without one, the call is queued as a job.
+    :param job_sub_function: the call runs inside the job of its series.
+    :param providers_list: enabled and unthrottled providers; read when empty.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort.
+    :param missing_languages: missing languages already read by the caller.
+    :return: None
+    :raises OSError: if the episode file does not exist.
+    """
     if not job_sub_function and not job_id:
         jobs_queue.add_job_from_function(f"""Downloading missing subtitles for {database.scalar(
             select(TableShows.title).join(TableEpisodes).where(TableEpisodes.sonarrEpisodeId == no)) or 'Unknown Series'}""", is_progress=True)
@@ -168,7 +205,7 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
         providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list:
+    if providers_list or can_run_without_providers("manual_item", 'series'):
         audio_language_list = get_audio_profile_languages(episode.audio_language)
         audio_language = resolve_audio_language(audio_language_list)
 
@@ -208,8 +245,12 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
                     finally:
                         # Recorded above: run the synchronization job or the publication.
                         finalize.complete(result)
-        outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
-                       if downloaded_count else "No subtitles found")
+        if downloaded_count:
+            outcome_msg = f"{downloaded_count} subtitle(s) downloaded"
+        elif providers_list:
+            outcome_msg = "No subtitles found"
+        else:
+            outcome_msg = "No subtitles found, providers throttled"
     else:
         logging.info("BAZARR All providers are throttled")
         outcome_msg = "All providers throttled"

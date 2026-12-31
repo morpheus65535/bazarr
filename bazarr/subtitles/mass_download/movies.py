@@ -19,6 +19,7 @@ from app.jobs_queue import jobs_queue
 from app.event_handler import event_stream
 
 from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -27,6 +28,18 @@ from ..wanted_state import get_missing_languages, missing_subtitles_need_calcula
 
 def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False,
                                fallback_allowed: bool = False) -> None:
+    """Search the missing subtitles of a movie, refreshing its index and missing languages if needed.
+
+    Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
+    allow one.
+
+    :param no: Radarr movie id.
+    :param job_id: id of the running job; without one, the call is queued as a job.
+    :param job_sub_function: the call runs inside another job.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort.
+    :return: None
+    :raises OSError: if the movie file does not exist.
+    """
     if not job_sub_function and not job_id:
         jobs_queue.add_job_from_function(f"""Downloading missing subtitles for """
                                          f"""{database.scalar(select(TableMovies.title)
@@ -94,7 +107,7 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
     providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list:
+    if providers_list or can_run_without_providers("manual_item", 'movie'):
         for language in missing_languages:
             languages.append(missing_subtitle_to_language_tuple(language))
 
@@ -119,8 +132,12 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
                     finally:
                         # Recorded above: run the synchronization job or the publication.
                         finalize.complete(result)
-        outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
-                       if downloaded_count else "No subtitles found")
+        if downloaded_count:
+            outcome_msg = f"{downloaded_count} subtitle(s) downloaded"
+        elif providers_list:
+            outcome_msg = "No subtitles found"
+        else:
+            outcome_msg = "No subtitles found, providers throttled"
     else:
         logging.info("BAZARR All providers are throttled")
         outcome_msg = "All providers throttled"
