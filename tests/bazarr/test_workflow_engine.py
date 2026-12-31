@@ -9,6 +9,7 @@ import pytest
 from subzero.language import Language
 
 from app.config import settings
+from app.jobs_queue import JobCanceled
 from constants import HI_EXCLUDED
 from subtitles.workflows import engine
 from subtitles.workflows.model import (DEFAULT_WORKFLOW_ID, Artifact, RunContext, ScoreCondition, Transform,
@@ -221,6 +222,26 @@ def test_search_error_ends_the_whole_run(run, caplog):
     assert run.download.call_count == 1
     assert "BAZARR Error downloading Subtitles for this file /media/Movie.mkv: provider down" in caplog.text
     run.region.region.backend.sync.assert_not_called()
+
+
+@pytest.mark.parametrize("canceled_at", ["search", "translate", "embedded"])
+def test_cancellation_is_not_swallowed(run, caplog, canceled_at):
+    if canceled_at == "search":
+        run.download.side_effect = JobCanceled()
+    elif canceled_at == "translate":
+        run.download.side_effect = [{run.video: []}, {run.video: [_subtitle("eng")]}]
+        run.translate.side_effect = JobCanceled()
+    else:
+        run.download.side_effect = [{run.video: []}, {run.video: []}]
+        run.find_source.return_value = {"id": 5}
+        run.extract.side_effect = JobCanceled()
+
+    with caplog.at_level(logging.ERROR), pytest.raises(JobCanceled):
+        _run(alpha3=("fra", "deu"))
+
+    # The next language is not searched.
+    assert run.download.call_count == (1 if canceled_at == "search" else 2)
+    assert caplog.text == ""
 
 
 def test_blacklist_error_is_not_caught(run):

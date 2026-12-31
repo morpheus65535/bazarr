@@ -6,6 +6,7 @@ import logging
 from subzero.language import Language
 
 from app.config import settings
+from app.jobs_queue import JobCanceled
 from languages.custom_lang import CustomLanguage
 from languages.get_languages import alpha2_from_alpha3
 from subtitles.tools.translate.main import translate_subtitles_file
@@ -128,6 +129,7 @@ class TranslateStep:
         :param artifact: file to translate.
         :param transform: translate step settings.
         :return: ``ok`` with the translated artifact, else ``skipped`` or ``failed`` with the input one.
+        :raises JobCanceled: if the job is canceled during the translation.
         """
         source_language = translation_source_language(transform)
         to_language = ctx.language.code2
@@ -151,6 +153,8 @@ class TranslateStep:
                 sports_event_id=getattr(video, 'sportsEventId', None),
                 original_format=ctx.original_format,
                 job_id=ctx.job_id)
+        except JobCanceled:
+            raise
         except Exception as e:
             logging.exception('BAZARR failed translating fallback subtitle; keeping downloaded source subtitle')
             return StepOutcome("failed", artifact, str(e))

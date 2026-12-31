@@ -30,7 +30,7 @@ from subzero.language import Language
 from app.config import get_array_from, settings, sync_checker
 from app.database import (TableEpisodes, TableMovies, TableShows, TableSportsEvents, database, get_profiles_list,
                           select)
-from app.jobs_queue import jobs_queue
+from app.jobs_queue import jobs_queue, JobCanceled
 from constants import HI_EXCLUDED
 from languages.get_languages import alpha2_from_alpha3, language_from_alpha3
 from subtitles.pool import _get_pool
@@ -318,11 +318,13 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
     """Search the source of an attempt, then save what it found.
 
     Only the search is guarded, as before the workflows: a save, blacklist or upgrade removal error propagates.
+    A cancellation of the job is never treated as a search error.
 
     :param ctx: run state.
     :param attempt: attempt being run.
     :return: the saved or translated files, and whether a save succeeded.
     :raises _RunAborted: if the search raised an error, which is logged.
+    :raises JobCanceled: if the job is canceled while searching or translating.
     """
     try:
         if attempt.source == "embedded" and attempt.translate_transform is not None:
@@ -331,6 +333,8 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
             return SaveResult(artifacts, bool(artifacts))
         source = EmbeddedSource() if attempt.source == "embedded" else ProvidersSource()
         downloaded = source.search(ctx, attempt)
+    except JobCanceled:
+        raise
     except Exception as e:
         logging.exception(f'BAZARR Error downloading Subtitles for this file {ctx.path}: {str(e)}')
         raise _RunAborted() from e

@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from app.database import get_sports_subtitles, get_subtitles
-from app.jobs_queue import jobs_queue
+from app.jobs_queue import jobs_queue, JobCanceled
 from languages.get_languages import alpha3_from_alpha2
 from subtitles.pool import _get_embedded_pool
 from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext, Transform
@@ -146,7 +146,7 @@ class EmbeddedSource:
         return save_downloaded(ctx, attempt, self.search(ctx, attempt)).artifacts
 
     def _fetch_translated(self, ctx: RunContext, attempt: Attempt, transform: Transform) -> list[Artifact]:
-        """Extract the indexed track in the source language and translate it. Errors are logged, not raised.
+        """Extract the indexed track in the source language and translate it. Errors are logged, not raised, except a cancellation.
 
         The extractor saves, indexes and records the source file itself, so it is not returned as an artifact.
 
@@ -154,6 +154,7 @@ class EmbeddedSource:
         :param attempt: attempt being run.
         :param transform: translate step of the attempt.
         :return: the translated subtitle, or an empty list.
+        :raises JobCanceled: if the job is canceled during the translation.
         """
         source_language = translation_source_language(transform)
         video = ctx.video
@@ -183,6 +184,8 @@ class EmbeddedSource:
             if translated_path:
                 logging.info(f'BAZARR translating embedded fallback subtitle {source_language} to {to_language}')
                 return [translated_artifact(ctx, translated_path, attempt.source)]
+        except JobCanceled:
+            raise
         except Exception:
             logging.exception('BAZARR failed translating embedded fallback subtitle')
         return []

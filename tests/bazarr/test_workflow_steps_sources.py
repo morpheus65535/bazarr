@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from subzero.language import Language
 
+from app.jobs_queue import JobCanceled
 from subtitles.workflows.model import (Artifact, Attempt, RunContext, ScoreCondition, Transform, WantedLanguage,
                                        Workflow)
 from subtitles.workflows.steps.embedded import EmbeddedSource
@@ -219,6 +220,27 @@ def test_translate_step_failure_keeps_the_source(boundaries, caplog, result):
     assert (outcome.status, outcome.artifact) == ("failed", artifact)
     assert ("failed translating fallback subtitle" in caplog.text) == (result is not None)
     boundaries.index.assert_not_called()
+
+
+def test_translate_step_lets_a_cancellation_through(boundaries, caplog):
+    boundaries.translate.side_effect = JobCanceled()
+
+    with caplog.at_level(logging.ERROR), pytest.raises(JobCanceled):
+        TranslateStep().apply(_context(), _source_artifact(), TRANSLATION)
+
+    assert "failed translating" not in caplog.text
+    boundaries.index.assert_not_called()
+
+
+def test_embedded_translating_attempt_lets_a_cancellation_through(boundaries, mocker, caplog):
+    mocker.patch(f"{EMBEDDED}.get_subtitles", return_value=[{"id": 7, "code3": "eng", "embedded_track_id": 3}])
+    mocker.patch("subtitles.embedded.extract_embedded_subtitle", return_value="/media/Movie.en.extracted.srt")
+    boundaries.translate.side_effect = JobCanceled()
+
+    with caplog.at_level(logging.ERROR), pytest.raises(JobCanceled):
+        EmbeddedSource().fetch(_context(), Attempt(id="e", source="embedded", transforms=(TRANSLATION,)))
+
+    assert "failed translating" not in caplog.text
 
 
 def test_translate_step_skips_another_language(boundaries):
