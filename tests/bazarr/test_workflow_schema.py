@@ -193,3 +193,13 @@ def test_default_workflow_read_only_fields(monkeypatch: pytest.MonkeyPatch) -> N
     assert all("includeLocalSources" not in attempt for attempt in data["attempts"])
     assert data["attempts"][1]["transforms"][0]["keepSource"] is True
     json.dumps(data)
+
+
+@pytest.mark.parametrize("field,value", [("name", "a\ud800"), ("name", "a\x00b"), ("tag", "a\x00b"),
+                                         ("tag", "\udfff")])
+def test_text_the_database_cannot_store_is_refused(field: str, value: str) -> None:
+    with pytest.raises(WorkflowValidationError) as error:
+        parse_workflow({"version": 1, "name": "Workflow", "attempts": [{"id": "a1", "source": "providers"}],
+                        field: value})
+
+    assert [entry.code for entry in error.value.errors] == ["invalid_value"]

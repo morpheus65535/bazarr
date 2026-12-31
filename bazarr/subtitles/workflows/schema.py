@@ -455,7 +455,25 @@ def parse_workflow(definition: str | bytes | dict[str, Any], workflow_id: int = 
     workflow = parser.workflow(definition, workflow_id)
     if parser.errors:
         raise WorkflowValidationError(parser.errors)
+    if not _storable(workflow):
+        raise WorkflowValidationError([FieldError((), "invalid_value", "A text contains an invalid character.")])
     return workflow
+
+
+def _storable(workflow: Workflow) -> bool:
+    """Tell whether the texts of a workflow can be written to the database.
+
+    :param workflow: parsed workflow.
+    :return: ``False`` for a lone surrogate anywhere, or a null character in the name or tag.
+    """
+    # PostgreSQL refuses a null character in the name and tag columns; the definition column has it escaped.
+    if "\x00" in workflow.name or "\x00" in (workflow.tag or ""):
+        return False
+    try:
+        json.dumps(serialize_workflow(workflow), ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def serialize_workflow(workflow: Workflow) -> dict[str, Any]:
