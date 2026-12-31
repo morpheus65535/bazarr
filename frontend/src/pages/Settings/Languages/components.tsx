@@ -5,6 +5,8 @@ import {
   MultiSelectorProps,
   SelectorOption,
 } from "@/components";
+import { useWorkflowOptions } from "@/components/forms/workflowOptions";
+import { DefaultWorkflowId } from "@/constants";
 import { Selector, SelectorProps } from "@/pages/Settings/components";
 import {
   HookType,
@@ -66,6 +68,24 @@ export const ProfileSelector: FunctionComponent<
       clearable
       options={profileOptions}
       settingOptions={{ onSubmit: (v) => (v === null ? "" : v) }}
+    ></Selector>
+  );
+};
+
+// The value is always a workflow id, so the selector cannot be emptied.
+const workflowSettingOptions = { defaultValue: DefaultWorkflowId };
+
+export const WorkflowSelector: FunctionComponent<
+  Pick<SelectorProps<number>, "label" | "settingKey">
+> = ({ ...props }) => {
+  const { options } = useWorkflowOptions();
+
+  return (
+    <Selector
+      {...props}
+      allowDeselect={false}
+      options={options}
+      settingOptions={workflowSettingOptions}
     ></Selector>
   );
 };

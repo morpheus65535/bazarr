@@ -17,10 +17,14 @@ import Language from "@/components/bazarr/Language";
 import StateIcon from "@/components/StateIcon";
 import { AppColumnDef as ColumnDef } from "@/components/tables/features";
 import TextPopover from "@/components/TextPopover";
+import { useWorkflowColumns } from "@/pages/History/useWorkflowColumns";
 import HistoryView from "@/pages/views/HistoryView";
 
 const SeriesHistoryView: FunctionComponent = () => {
   const addToBlacklist = useEpisodeAddBlacklist();
+
+  const query = useEpisodeHistoryPagination();
+  const workflowColumns = useWorkflowColumns(query.data?.data);
 
   const columns = useMemo<ColumnDef<History.Episode>[]>(
     () => [
@@ -103,6 +107,7 @@ const SeriesHistoryView: FunctionComponent = () => {
           }
         },
       },
+      ...workflowColumns,
       {
         header: "Date",
         accessorKey: "timestamp",
@@ -194,10 +199,8 @@ const SeriesHistoryView: FunctionComponent = () => {
         },
       },
     ],
-    [addToBlacklist],
+    [addToBlacklist, workflowColumns],
   );
-
-  const query = useEpisodeHistoryPagination();
 
   return (
     <HistoryView name="Series" query={query} columns={columns}></HistoryView>

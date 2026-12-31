@@ -14,10 +14,14 @@ import Language from "@/components/bazarr/Language";
 import StateIcon from "@/components/StateIcon";
 import { AppColumnDef as ColumnDef } from "@/components/tables/features";
 import TextPopover from "@/components/TextPopover";
+import { useWorkflowColumns } from "@/pages/History/useWorkflowColumns";
 import HistoryView from "@/pages/views/HistoryView";
 
 const MoviesHistoryView: FunctionComponent = () => {
   const addToBlacklist = useMovieAddBlacklist();
+
+  const query = useMovieHistoryPagination();
+  const workflowColumns = useWorkflowColumns(query.data?.data);
 
   const columns = useMemo<ColumnDef<History.Movie>[]>(
     () => [
@@ -80,6 +84,7 @@ const MoviesHistoryView: FunctionComponent = () => {
           }
         },
       },
+      ...workflowColumns,
       {
         header: "Date",
         accessorKey: "timestamp",
@@ -170,10 +175,8 @@ const MoviesHistoryView: FunctionComponent = () => {
         },
       },
     ],
-    [addToBlacklist],
+    [addToBlacklist, workflowColumns],
   );
-
-  const query = useMovieHistoryPagination();
 
   return (
     <HistoryView name="Movies" query={query} columns={columns}></HistoryView>

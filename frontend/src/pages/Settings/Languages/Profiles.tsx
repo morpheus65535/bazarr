@@ -18,7 +18,11 @@ import {
 } from "@/pages/Settings/components";
 import { enabledLanguageKey, languageProfileKey } from "@/pages/Settings/keys";
 import { useStagedValues } from "@/pages/Settings/utilities/FormValues";
-import { LanguageSelector, ProfileSelector } from "./components";
+import {
+  LanguageSelector,
+  ProfileSelector,
+  WorkflowSelector,
+} from "./components";
 import { createEnhancedProfile } from "./profileModel";
 import ProfilesList from "./ProfilesList";
 import { useLatestEnabledLanguages } from "./useLatestLanguages";
@@ -160,8 +164,8 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
         )}
       </Section>
       <Section
-        header="Tag-Based Automatic Language Profile Selection"
-        summary="Assign profiles via Sonarr/Radarr/Sportarr tags"
+        header="Tag-Based Automatic Profile and Workflow Selection"
+        summary="Assign language profiles and subtitle workflows via Sonarr/Radarr/Sportarr tags"
       >
         <Message>
           If enabled, Bazarr will look at the names of all tags of a Series from
@@ -184,6 +188,13 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
           list, then Bazarr will remove the language profile for that video. If
           there is a conflict between profile selection and profile removal,
           then profile removal wins out and is performed.
+        </Message>
+        <Message>
+          The same switches also assign subtitle workflows by tag. A workflow
+          whose tag EXACTLY matches one of the tags replaces the current one,
+          including a workflow you chose by hand. If several workflows match,
+          the one created first is used. Without a match, the workflow is left
+          unchanged, and Remove Profile Tags does not affect workflows.
         </Message>
         <Check
           label="Series"
@@ -212,9 +223,13 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
         </Message>
       </Section>
       <Section
-        header="Default Language Profiles For Newly Added Shows"
-        summary="Apply a profile automatically to new content"
+        header="Default Profiles and Workflows For Newly Added Shows"
+        summary="Apply a language profile and a subtitle workflow automatically to new content"
       >
+        <Message>
+          New content always gets the workflow selected below, whether or not a
+          default profile is enabled. A matching workflow tag takes precedence.
+        </Message>
         <Check
           label="Series"
           settingKey="settings-general-serie_default_enabled"
@@ -230,6 +245,10 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
             settingKey="settings-general-serie_default_profile"
           ></ProfileSelector>
         </CollapseBox>
+        <WorkflowSelector
+          label="Series workflow"
+          settingKey="settings-general-serie_default_workflow"
+        ></WorkflowSelector>
 
         <Check
           label="Movies"
@@ -246,6 +265,10 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
             settingKey="settings-general-movie_default_profile"
           ></ProfileSelector>
         </CollapseBox>
+        <WorkflowSelector
+          label="Movies workflow"
+          settingKey="settings-general-movie_default_workflow"
+        ></WorkflowSelector>
 
         {settings?.general.use_sportarr && (
           <>
@@ -265,6 +288,10 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
                 settingKey="settings-general-league_default_profile"
               ></ProfileSelector>
             </CollapseBox>
+            <WorkflowSelector
+              label="Leagues workflow"
+              settingKey="settings-general-league_default_workflow"
+            ></WorkflowSelector>
           </>
         )}
       </Section>

@@ -17,10 +17,14 @@ import Language from "@/components/bazarr/Language";
 import StateIcon from "@/components/StateIcon";
 import { AppColumnDef as ColumnDef } from "@/components/tables/features";
 import TextPopover from "@/components/TextPopover";
+import { useWorkflowColumns } from "@/pages/History/useWorkflowColumns";
 import HistoryView from "@/pages/views/HistoryView";
 
 const SportsHistoryView: FunctionComponent = () => {
   const addToBlacklist = useSportsAddBlacklist();
+
+  const query = useSportsHistoryPagination();
+  const workflowColumns = useWorkflowColumns(query.data?.data);
 
   const columns = useMemo<ColumnDef<History.SportsEvent>[]>(
     () => [
@@ -104,6 +108,7 @@ const SportsHistoryView: FunctionComponent = () => {
           }
         },
       },
+      ...workflowColumns,
       {
         header: "Date",
         accessorKey: "timestamp",
@@ -195,10 +200,8 @@ const SportsHistoryView: FunctionComponent = () => {
         },
       },
     ],
-    [addToBlacklist],
+    [addToBlacklist, workflowColumns],
   );
-
-  const query = useSportsHistoryPagination();
 
   return (
     <HistoryView name="Sports" query={query} columns={columns}></HistoryView>
