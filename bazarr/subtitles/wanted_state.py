@@ -170,13 +170,61 @@ def record_failed_subtitle_attempts_map(media_type, languages_by_media_id, attem
                 )
 
 
-def refresh_wanted_search_state(media_type, media_id, missing_subtitles, failed_attempts=None,
-                                refresh_failed_attempts=True):
-    database.execute(
-        delete(TableMissingSubtitles)
-        .where(TableMissingSubtitles.media_type == media_type)
-        .where(TableMissingSubtitles.media_id == media_id)
+def _set_missing_since(rows: list[dict], known_missing_since: dict[str, float | None]) -> list[dict]:
+    """
+    Add to each missing language row the time since when that language has been missing.
+
+    :param rows: Rows built by :func:`get_missing_subtitle_rows`.
+    :type rows: list[dict]
+    :param known_missing_since: Stored timestamp of each language which is already missing.
+    :type known_missing_since: dict[str, float | None]
+    :return: Copies of the rows. A language which stays missing keeps its timestamp. A newly missing language, or one
+        stored without a timestamp, gets the current time.
+    :rtype: list[dict]
+    """
+    now = datetime.timestamp(datetime.now())
+    timestamped_rows = []
+    for row in rows:
+        missing_since = known_missing_since.get(row['language'])
+        timestamped_rows.append({**row, "missingSince": now if missing_since is None else missing_since})
+
+    return timestamped_rows
+
+
+def refresh_wanted_search_state(
+    media_type: str,
+    media_id: int,
+    missing_subtitles: str | list[str] | None,
+    failed_attempts: str | list | None = None,
+    refresh_failed_attempts: bool = True,
+) -> None:
+    """
+    Replace the missing languages of a media, and by default its failed search attempts.
+
+    :param media_type: One of ``movie``, ``series`` or ``sports``.
+    :type media_type: str
+    :param media_id: Id of the movie, episode or sports event row.
+    :type media_id: int
+    :param missing_subtitles: Languages which are now missing.
+    :type missing_subtitles: str | list[str] | None
+    :param failed_attempts: Failed search attempts to store.
+    :type failed_attempts: str | list | None
+    :param refresh_failed_attempts: Whether to replace the stored failed search attempts.
+    :type refresh_failed_attempts: bool
+    :return: None
+    :rtype: None
+    """
+    missing_filter = (
+        (TableMissingSubtitles.media_type == media_type) &
+        (TableMissingSubtitles.media_id == media_id)
     )
+    known_missing_since = {
+        row.language: row.missingSince
+        for row in database.execute(
+            select(TableMissingSubtitles.language, TableMissingSubtitles.missingSince).where(missing_filter)
+        )
+    }
+    database.execute(delete(TableMissingSubtitles).where(missing_filter))
 
     rows = get_missing_subtitle_rows(
         media_type,
@@ -184,7 +232,7 @@ def refresh_wanted_search_state(media_type, media_id, missing_subtitles, failed_
         missing_subtitles,
     )
     if rows:
-        database.execute(insert(TableMissingSubtitles), rows)
+        database.execute(insert(TableMissingSubtitles), _set_missing_since(rows, known_missing_since))
     if refresh_failed_attempts:
         refresh_failed_subtitle_attempts(media_type, media_id, failed_attempts)
 
@@ -232,13 +280,22 @@ def store_missing_subtitles(
             (TableMissingSubtitles.media_type == media_type) &
             (TableMissingSubtitles.media_id == media_id)
         )
-        current_languages = connection.execute(
-            select(TableMissingSubtitles.language).where(missing_filter).order_by(TableMissingSubtitles.id)
-        ).scalars().all()
-        if current_languages != [row['language'] for row in rows]:
+        current_rows = connection.execute(
+            select(TableMissingSubtitles.language, TableMissingSubtitles.missingSince)
+            .where(missing_filter)
+            .order_by(TableMissingSubtitles.id)
+        ).all()
+        known_missing_since = {row.language: row.missingSince for row in current_rows}
+        if [row.language for row in current_rows] != [row['language'] for row in rows]:
             connection.execute(delete(TableMissingSubtitles).where(missing_filter))
             if rows:
-                connection.execute(insert(TableMissingSubtitles), rows)
+                connection.execute(insert(TableMissingSubtitles), _set_missing_since(rows, known_missing_since))
+        elif None in known_missing_since.values():
+            connection.execute(
+                TableMissingSubtitles.__table__.update()
+                .where(missing_filter & TableMissingSubtitles.missingSince.is_(None))
+                .values(missingSince=datetime.timestamp(datetime.now()))
+            )
 
 
 def get_missing_languages(media_type, media_id):

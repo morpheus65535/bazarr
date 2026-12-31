@@ -173,6 +173,7 @@ _missing_subtitle_rows = Table(
     Column("media_type", String, nullable=False),
     Column("media_id", Integer, nullable=False),
     Column("language", String, nullable=False),
+    Column("missingSince", Float, nullable=True),
 )
 _failed_subtitle_attempt_rows = Table(
     "table_failed_subtitle_attempts",
