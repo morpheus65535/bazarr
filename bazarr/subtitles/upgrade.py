@@ -6,7 +6,7 @@ import operator
 
 from datetime import datetime, timedelta
 from functools import reduce
-from sqlalchemy import and_, or_
+from sqlalchemy import ColumnElement, and_, or_
 
 from app.config import settings
 from constants import HI_EXCLUDED
@@ -423,6 +423,19 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade sports events subtitles')
 
 
+def _upgradable_actions_condition(table: type, query_actions: list[int]) -> ColumnElement[bool]:
+    """Select the history rows whose action allows an upgrade.
+
+    A translation made by a subtitle workflow (action 6 with a ``workflowId``) stays upgradable even when manual
+    actions are not upgraded. A manual translation has no ``workflowId`` and follows ``query_actions``.
+
+    :param table: history table model.
+    :param query_actions: actions allowed by the settings, from ``get_queries_condition_parameters``.
+    :return: the SQL condition.
+    """
+    return or_(table.action.in_(query_actions), and_(table.action == 6, table.workflowId.is_not(None)))
+
+
 def get_queries_condition_parameters():
     days_to_upgrade_subs = settings.general.days_to_upgrade_subs
     minimum_timestamp = (datetime.now() - timedelta(days=int(days_to_upgrade_subs)))
@@ -466,7 +479,8 @@ def _upgrade_minimum_score(score, minimum_score, score_out_of):
         return None
 
 
-def get_upgradable_episode_subtitles(history_id_list=None):
+def get_upgradable_episode_subtitles(history_id_list: list[int] | None = None) -> dict[int, int | None]:
+    """Map each upgradable episode history id to the history id it was first upgraded from, or None."""
     if not settings.general.upgrade_subs:
         # return an empty set of rows
         logging.debug("Subtitles upgrade is disabled so we wont go further.")
@@ -493,13 +507,13 @@ def get_upgradable_episode_subtitles(history_id_list=None):
             TableHistory.video_path == last_since_delete_subquery.c.video_path,
             TableHistory.language == last_since_delete_subquery.c.language)) \
         .group_by(TableHistory.video_path, TableHistory.language) \
-        .where(and_(TableHistory.action.in_(query_actions),
+        .where(and_(_upgradable_actions_condition(TableHistory, query_actions),
                     or_(last_since_delete_subquery.c.last_delete_id.is_(None),
                         TableHistory.id > last_since_delete_subquery.c.last_delete_id))) \
         .distinct() \
         .subquery()
 
-    upgradable_episodes_conditions = [(TableHistory.action.in_(query_actions)),
+    upgradable_episodes_conditions = [_upgradable_actions_condition(TableHistory, query_actions),
                                       (TableHistory.timestamp > minimum_timestamp),
                                       or_(and_(TableHistory.score.is_(None), TableHistory.action == 6),
                                       (TableHistory.score < TableHistory.score_out_of - 3))]
@@ -548,7 +562,8 @@ def get_upgradable_episode_subtitles(history_id_list=None):
     return upgradable_episode_subtitles
 
 
-def get_upgradable_movies_subtitles(history_id_list=None):
+def get_upgradable_movies_subtitles(history_id_list: list[int] | None = None) -> dict[int, int | None]:
+    """Map each upgradable movie history id to the history id it was first upgraded from, or None."""
     if not settings.general.upgrade_subs:
         # return an empty set of rows
         logging.debug("Subtitles upgrade is disabled so we won't go further.")
@@ -575,13 +590,13 @@ def get_upgradable_movies_subtitles(history_id_list=None):
             TableHistoryMovie.video_path == last_since_delete_subquery.c.video_path,
             TableHistoryMovie.language == last_since_delete_subquery.c.language)) \
         .group_by(TableHistoryMovie.video_path, TableHistoryMovie.language) \
-        .where(and_(TableHistoryMovie.action.in_(query_actions),
+        .where(and_(_upgradable_actions_condition(TableHistoryMovie, query_actions),
                     or_(last_since_delete_subquery.c.last_delete_id.is_(None),
                         TableHistoryMovie.id > last_since_delete_subquery.c.last_delete_id))) \
         .distinct() \
         .subquery()
 
-    upgradable_movies_conditions = [(TableHistoryMovie.action.in_(query_actions)),
+    upgradable_movies_conditions = [_upgradable_actions_condition(TableHistoryMovie, query_actions),
                                     (TableHistoryMovie.timestamp > minimum_timestamp),
                                     or_(and_(TableHistoryMovie.score.is_(None), TableHistoryMovie.action == 6),
                                     (TableHistoryMovie.score < TableHistoryMovie.score_out_of - 3))]
@@ -658,13 +673,13 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
             TableHistorySports.video_path == last_since_delete_subquery.c.video_path,
             TableHistorySports.language == last_since_delete_subquery.c.language)) \
         .group_by(TableHistorySports.video_path, TableHistorySports.language) \
-        .where(and_(TableHistorySports.action.in_(query_actions),
+        .where(and_(_upgradable_actions_condition(TableHistorySports, query_actions),
                     or_(last_since_delete_subquery.c.last_delete_id.is_(None),
                         TableHistorySports.id > last_since_delete_subquery.c.last_delete_id))) \
         .distinct() \
         .subquery()
 
-    upgradable_sports_conditions = [(TableHistorySports.action.in_(query_actions)),
+    upgradable_sports_conditions = [_upgradable_actions_condition(TableHistorySports, query_actions),
                                     (TableHistorySports.timestamp > minimum_timestamp),
                                     or_(and_(TableHistorySports.score.is_(None), TableHistorySports.action == 6),
                                     (TableHistorySports.score < TableHistorySports.score_out_of - 3))]

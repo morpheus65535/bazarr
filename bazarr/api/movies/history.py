@@ -66,10 +66,12 @@ class MoviesHistory(Resource):
                                        TableBlacklistMovie.subs_id) \
             .subquery()
 
-        external_subtitles_sq = select(
-            TableMoviesSubtitles.radarrId,
-            func.min(TableMoviesSubtitles.path).label('path')
-        ).group_by(TableMoviesSubtitles.radarrId).subquery()
+        # The subtitles of the row must still be indexed, as the upgrade job checks. A media can hold several
+        # subtitles files (one per language, a translation and its source), so the check looks for this file.
+        subtitles_on_disk = select(TableMoviesSubtitles.radarrId) \
+            .where(TableMoviesSubtitles.radarrId == TableHistoryMovie.radarrId) \
+            .where(TableMoviesSubtitles.path == TableHistoryMovie.subtitles_path) \
+            .exists()
 
         query_conditions = [(TableMovies.title.is_not(None))]
         if radarrid:
@@ -94,12 +96,10 @@ class MoviesHistory(Resource):
                       TableHistoryMovie.matched,
                       TableHistoryMovie.not_matched,
                       TableMovies.profileId,
-                      external_subtitles_sq.c.path.label('external_subtitles'),
+                      subtitles_on_disk.label('subtitles_on_disk'),
                       blacklisted_subtitles.c.subs_id.label('blacklisted')) \
             .select_from(TableHistoryMovie) \
             .join(TableMovies) \
-            .join(external_subtitles_sq,
-                  onclause=TableHistoryMovie.radarrId == external_subtitles_sq.c.radarrId, isouter=True) \
             .join(blacklisted_subtitles, onclause=TableHistoryMovie.subs_id == blacklisted_subtitles.c.subs_id,
                   isouter=True) \
             .where(reduce(operator.and_, query_conditions)) \
@@ -126,7 +126,7 @@ class MoviesHistory(Resource):
             'video_path': x.video_path,
             'matches': x.matched,
             'dont_matches': x.not_matched,
-            'external_subtitles': x.external_subtitles,
+            'subtitles_on_disk': bool(x.subtitles_on_disk),
             'blacklisted': bool(x.blacklisted),
         } for x in database.execute(stmt).all()]
 
@@ -145,13 +145,12 @@ class MoviesHistory(Resource):
 
             # Mark not upgradable if video/subtitles file doesn't exist anymore or if language isn't desired anymore
             if item['upgradable']:
-                if (item['subtitles_path'] != item['external_subtitles'] or item['video_path'] != item['path'] or
-                        not still_desired):
+                if not item['subtitles_on_disk'] or item['video_path'] != item['path'] or not still_desired:
                     item.update({"upgradable": False})
 
             del item['path']
             del item['video_path']
-            del item['external_subtitles']
+            del item['subtitles_on_disk']
             del item['profileId']
 
             if item['score']:
