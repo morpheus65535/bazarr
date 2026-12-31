@@ -30,6 +30,8 @@ def health_settings(monkeypatch):
         allowed_hosts=["localhost"], ip="*",
     ), auth=_Section(type=None))
     monkeypatch.setattr(health, "settings", fake)
+    # Custom workflows are covered by test_workflow_health.py; keep the configured database out of these tests.
+    monkeypatch.setattr(health, "list_workflows", lambda: [])
     monkeypatch.setattr(health, "path_mappings", mock.MagicMock(
         path_replace=lambda p: p, path_replace_movie=lambda p: p))
     return fake
