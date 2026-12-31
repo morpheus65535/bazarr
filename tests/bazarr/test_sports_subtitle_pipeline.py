@@ -127,6 +127,9 @@ def test_sports_download_refreshes_media_servers_without_a_sportarr_scan(monkeyp
                                          path="/sports/event.mkv", max_score=360)
 
     assert result.path == "/sports/event.mkv"
+    # Record, then publish: the refresh waits for the caller to record the result.
+    assert refreshed == []
+    finalize.complete(result)
     assert refreshed == ["/sports/event.mkv"]
 
 
@@ -184,6 +187,8 @@ def test_sports_upload_queues_the_sync_and_notifies(monkeypatch):
     monkeypatch.setattr(upload.settings.general, 'utf8_encode', False)
     monkeypatch.setattr(upload.settings.general, 'subzero_mods', [])
     monkeypatch.setattr(upload.settings.general, 'dont_notify_manual_actions', False)
+    # The sync job is only queued when synchronization is enabled.
+    monkeypatch.setattr(upload.settings.subsync, 'use_subsync', True)
 
     upload.manual_upload_subtitle(
         path='/sports/event.mkv', language='en', forced=False, hi=False,

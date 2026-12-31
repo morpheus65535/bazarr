@@ -109,6 +109,18 @@ def sync_or_continue(subtitle: Subtitle | None,
     return True
 
 
+def will_hand_off(artifact: Artifact) -> bool:
+    """Tell whether :func:`hand_off` would queue a synchronization job for an artifact.
+
+    The engine asks before the result is recorded, so the steps that follow a synchronization run before the
+    recording when no job will be queued. The score threshold is still only checked inside the job.
+
+    :param artifact: file to synchronize.
+    :return: ``True`` if a synchronization job is to be queued.
+    """
+    return should_sync(artifact.subtitle)
+
+
 def hand_off(ctx: RunContext, artifact: Artifact, callback: Callable[[], None]) -> bool:
     """Synchronize an artifact in its own job, or go on directly if it is not to be synchronized.
 

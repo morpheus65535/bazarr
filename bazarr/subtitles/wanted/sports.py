@@ -26,6 +26,7 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from app.config import settings
 
 from ..adaptive_searching import AdaptiveSearchPolicy, get_adaptive_search_policy
+from subtitles.workflows import finalize
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from subtitles.wanted_state import (
@@ -134,12 +135,16 @@ def _wanted_event(event, providers_list, due_languages=None, job_id=None, adapti
                                      attempted_languages=attempted_languages, media_id=event.id):
         if result:
             found_any = True
-            store_subtitles_sports(event.id)
-            history_log_sports(1, event.sportarrLeagueId, event.id, result)
-            if hasattr(result, 'message'):
-                send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
-            event_stream(type='sports-league', action='update', payload=event.sportarrLeagueId)
-            event_stream(type='sports-event-wanted', action='delete', payload=event.id)
+            try:
+                store_subtitles_sports(event.id)
+                history_log_sports(1, event.sportarrLeagueId, event.id, result)
+                if hasattr(result, 'message'):
+                    send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
+                event_stream(type='sports-league', action='update', payload=event.sportarrLeagueId)
+                event_stream(type='sports-event-wanted', action='delete', payload=event.id)
+            finally:
+                # Recorded above: run the synchronization job or the publication.
+                finalize.complete(result)
 
     attempted_due_languages = due_missing_languages
     if attempted_languages is not None:

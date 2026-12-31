@@ -18,6 +18,7 @@ from app.database import (get_exclusion_clause, get_audio_profile_languages, Tab
 from app.jobs_queue import jobs_queue
 from app.event_handler import event_stream
 
+from subtitles.workflows import finalize
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -109,11 +110,15 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
                                              job_id=job_id,
                                              fallback_allowed=fallback_allowed, media_id=movie.radarrId):
                 if result:
-                    store_subtitles_movie(no)
-                    history_log_movie(1, no, result)
-                    if hasattr(result, 'message'):
-                        send_notifications_movie(no, result.message)
-                    downloaded_count += 1
+                    try:
+                        store_subtitles_movie(no)
+                        history_log_movie(1, no, result)
+                        if hasattr(result, 'message'):
+                            send_notifications_movie(no, result.message)
+                        downloaded_count += 1
+                    finally:
+                        # Recorded above: run the synchronization job or the publication.
+                        finalize.complete(result)
         outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
                        if downloaded_count else "No subtitles found")
     else:
@@ -162,15 +167,19 @@ def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=No
     audio_language = resolve_audio_language(get_audio_profile_languages(movieInfo.audio_language), fallback=None)
 
     try:
-        result = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
-                                         sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
-                                         job_id=job_id, media_id=radarr_id))
-        if isinstance(result, list) and len(result):
-            result = result[0]
-            store_subtitles_movie(radarr_id)
-            history_log_movie(1, radarr_id, result)
-            if hasattr(result, 'message'):
-                send_notifications_movie(radarr_id, result.message)
+        results = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
+                                          sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
+                                          job_id=job_id, media_id=radarr_id))
+        if isinstance(results, list) and len(results):
+            result = results[0]
+            try:
+                store_subtitles_movie(radarr_id)
+                history_log_movie(1, radarr_id, result)
+                if hasattr(result, 'message'):
+                    send_notifications_movie(radarr_id, result.message)
+            finally:
+                # Only the first result is recorded; every result is published once.
+                finalize.complete(*results)
         else:
             event_stream(type='movie', payload=radarr_id)
             return '', 204

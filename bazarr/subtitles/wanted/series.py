@@ -26,6 +26,7 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from app.config import settings
 
 from ..adaptive_searching import AdaptiveSearchPolicy, get_adaptive_search_policy
+from subtitles.workflows import finalize
 from ..download import generate_subtitles
 from ..language_utils import format_episode_part, has_unindexed_external_subtitle, resolve_audio_language
 from subtitles.wanted_state import (
@@ -136,12 +137,16 @@ def _wanted_episode(episode, providers_list, due_languages=None, job_id=None, ad
                                      attempted_languages=attempted_languages, media_id=episode.sonarrEpisodeId):
         if result:
             found_any = True
-            store_subtitles(episode.sonarrEpisodeId)
-            history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
-            if hasattr(result, 'message'):
-                send_notifications(episode.sonarrSeriesId, episode.sonarrEpisodeId, result.message)
-            event_stream(type='series', action='update', payload=episode.sonarrSeriesId)
-            event_stream(type='episode-wanted', action='delete', payload=episode.sonarrEpisodeId)
+            try:
+                store_subtitles(episode.sonarrEpisodeId)
+                history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
+                if hasattr(result, 'message'):
+                    send_notifications(episode.sonarrSeriesId, episode.sonarrEpisodeId, result.message)
+                event_stream(type='series', action='update', payload=episode.sonarrSeriesId)
+                event_stream(type='episode-wanted', action='delete', payload=episode.sonarrEpisodeId)
+            finally:
+                # Recorded above: run the synchronization job or the publication.
+                finalize.complete(result)
 
     attempted_due_languages = due_missing_languages
     if attempted_languages is not None:

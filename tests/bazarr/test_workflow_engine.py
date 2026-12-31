@@ -11,7 +11,7 @@ from subzero.language import Language
 from app.config import settings
 from app.jobs_queue import JobCanceled
 from constants import HI_EXCLUDED
-from subtitles.workflows import engine
+from subtitles.workflows import engine, finalize
 from subtitles.workflows.model import (DEFAULT_WORKFLOW_ID, Artifact, RunContext, ScoreCondition, Transform,
                                        Workflow)
 from subtitles.workflows.steps import sync as sync_step
@@ -411,6 +411,63 @@ def test_generator_yields_before_searching_the_next_language(run):
     assert run.download.call_count == 2
 
 
+def _pending_result(name: str, published: list) -> SimpleNamespace:
+    """Build a processed result whose pending publication appends its name."""
+    return SimpleNamespace(name=name,
+                           pending_publication=finalize.PendingPublication(lambda: published.append(name)))
+
+
+def test_generator_closed_early_completes_what_it_yielded(run):
+    published: list = []
+    run.process.side_effect = lambda subtitle, **kwargs: _pending_result(subtitle.language.alpha3, published)
+    run.download.side_effect = lambda **kwargs: {run.video: [_subtitle(next(iter(kwargs["languages"])).alpha3)]}
+
+    generator = engine.run_download("/media/Movie.mkv", [("x", "False", "False")], "English", "scene", "Movie",
+                                    "movie", 1, origin="scheduled", language_parser=_languages("fra", "deu"),
+                                    job_id=7)
+    first = next(generator)
+    assert published == []
+    generator.close()
+
+    assert first.name == "fra"
+    assert published == ["fra"]
+    assert run.download.call_count == 1
+
+
+def test_run_ending_with_an_error_completes_what_it_yielded(run):
+    published: list = []
+
+    def process(subtitle, **kwargs):
+        if subtitle.language.alpha3 == "deu":
+            raise OSError("disk full")
+        return _pending_result(subtitle.language.alpha3, published)
+
+    run.process.side_effect = process
+    run.download.side_effect = lambda **kwargs: {run.video: [_subtitle(next(iter(kwargs["languages"])).alpha3)]}
+
+    with pytest.raises(OSError, match="disk full"):
+        _run(("fra", "deu"))
+
+    # list() lost the first result, so the generator published it.
+    assert published == ["fra"]
+
+
+def test_completed_result_is_not_published_again_by_the_generator(run):
+    published: list = []
+    run.process.side_effect = lambda subtitle, **kwargs: _pending_result(subtitle.language.alpha3, published)
+    run.download.side_effect = lambda **kwargs: {run.video: [_subtitle(next(iter(kwargs["languages"])).alpha3)]}
+
+    generator = engine.run_download("/media/Movie.mkv", [("x", "False", "False")], "English", "scene", "Movie",
+                                    "movie", 1, origin="scheduled", language_parser=_languages("fra", "deu"),
+                                    job_id=7)
+    for result in generator:
+        finalize.complete(result)
+        break
+    generator.close()
+
+    assert published == ["fra"]
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Final steps
 # ---------------------------------------------------------------------------------------------------------------
@@ -451,15 +508,19 @@ def steps(mocker):
         return True
 
     mocker.patch.object(sync_step, "hand_off", side_effect=hand_off)
-    return SimpleNamespace(calls=calls, handed_off=handed_off)
+    will_hand_off = mocker.patch.object(sync_step, "will_hand_off", return_value=True)
+    return SimpleNamespace(calls=calls, handed_off=handed_off, will_hand_off=will_hand_off)
 
 
-def test_sync_is_handed_off_with_the_remaining_steps_and_publish(steps):
+def test_sync_is_handed_off_after_the_recording_with_the_remaining_steps_and_publish(steps):
     published: list = []
 
-    engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(),
-                           lambda artifact: published.append(artifact.path))
+    pending = engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(),
+                                     lambda artifact: published.append(artifact.path))
 
+    # Before the recording: only the steps that precede the synchronization.
+    assert steps.calls == ["mods"]
+    pending.run()
     assert steps.calls == ["mods", "hand_off"]
     assert published == []
     steps.handed_off[0]()
@@ -467,12 +528,72 @@ def test_sync_is_handed_off_with_the_remaining_steps_and_publish(steps):
     assert published == ["/media/Movie.fr.srt"]
 
 
+def test_pending_publication_runs_once(steps):
+    published: list = []
+
+    pending = engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(), published.append)
+    pending.run()
+    pending.run()
+    steps.handed_off[0]()
+    steps.handed_off[0]()
+
+    assert steps.calls == ["mods", "hand_off", "command"]
+    assert len(published) == 1
+
+
+def test_sync_that_will_not_be_queued_lets_the_following_steps_run_before_the_recording(steps):
+    steps.will_hand_off.return_value = False
+    published: list = []
+
+    pending = engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(), published.append)
+
+    assert steps.calls == ["mods", "command"]
+    assert published == []
+    pending.run()
+    assert steps.calls == ["mods", "command"]
+    assert len(published) == 1
+
+
+def test_hand_off_override_queues_the_synchronization(steps):
+    queued: list = []
+
+    def queue(ctx, artifact, callback):
+        queued.append(artifact.path)
+        callback()
+        return True
+
+    published: list = []
+    pending = engine.run_final_steps(_final_context("sync", "command"), _artifact(), published.append,
+                                     hand_off=queue)
+    pending.run()
+
+    assert queued == ["/media/Movie.fr.srt"]
+    assert "hand_off" not in steps.calls
+    assert steps.calls == ["command"]
+    assert len(published) == 1
+
+
+def test_failing_hand_off_still_runs_the_remaining_steps_and_publishes(steps, caplog):
+    def queue(ctx, artifact, callback):
+        raise RuntimeError("queue down")
+
+    published: list = []
+    pending = engine.run_final_steps(_final_context("sync", "command"), _artifact(), published.append,
+                                     hand_off=queue)
+    with caplog.at_level(logging.ERROR):
+        pending.run()
+
+    assert steps.calls == ["command"]
+    assert len(published) == 1
+    assert "Unable to queue the synchronization" in caplog.text
+
+
 def test_default_sync_is_handed_off_whatever_the_score(steps):
     ctx = _final_context("sync")
     ctx.workflow = Workflow(id=DEFAULT_WORKFLOW_ID, name="w", final_steps=(
         Transform(id="sync", type="sync", max_score=ScoreCondition(episode=10, movie=10)),))
 
-    engine.run_final_steps(ctx, _artifact(score=120), lambda artifact: None)
+    engine.run_final_steps(ctx, _artifact(score=120), lambda artifact: None).run()
 
     assert steps.calls == ["hand_off"]
 
@@ -491,10 +612,12 @@ def test_without_sync_publish_follows_the_steps_even_if_one_raises(steps, mocker
 def test_override_replaces_a_step(steps):
     calls: list[str] = []
 
-    engine.run_final_steps(_final_context("command"), _artifact(), lambda artifact: calls.append("publish"),
-                           overrides={"command": lambda ctx, artifact, transform: (
-                               calls.append("upload command") or engine.StepOutcome("ok", artifact))})
+    pending = engine.run_final_steps(_final_context("command"), _artifact(), lambda artifact: calls.append("publish"),
+                                     overrides={"command": lambda ctx, artifact, transform: (
+                                         calls.append("upload command") or engine.StepOutcome("ok", artifact))})
 
+    assert calls == ["upload command"]
+    pending.run()
     assert calls == ["upload command", "publish"]
     assert steps.calls == []
 
@@ -505,13 +628,15 @@ def test_custom_required_sync_runs_inline_and_restores_the_job(steps, mocker):
     jobs.get_job.return_value = job
     published: list = []
 
-    assert engine.run_final_steps(_final_context("sync", "command", workflow_id=1, required=("sync",)),
-                                  _artifact(), published.append) is True
+    pending = engine.run_final_steps(_final_context("sync", "command", workflow_id=1, required=("sync",)),
+                                     _artifact(), published.append)
 
     assert steps.calls == ["sync", "command"]
     jobs.update_job_name.assert_called_once_with(job_id=7, new_job_name="Searching")
     jobs.update_job_progress.assert_called_once_with(job_id=7, progress_value=3, progress_max=9,
                                                      progress_message="Movie")
+    assert published == []
+    pending.run()
     assert len(published) == 1
 
 
@@ -522,7 +647,7 @@ def test_custom_required_failure_publishes_nothing(steps, mocker):
     published: list = []
 
     assert engine.run_final_steps(_final_context("command", workflow_id=1, required=("command",)), _artifact(),
-                                  published.append) is False
+                                  published.append) is None
     assert published == []
 
 
@@ -569,17 +694,22 @@ def _process(origin: str = "scheduled"):
     return ctx, engine.process_artifact(ctx, engine.subtitle_artifact(subtitle, 120))
 
 
-def test_process_publishes_announces_then_returns_the_result(process):
+def test_process_announces_returns_the_result_and_publishes_once_it_is_completed(process):
     ctx, result = _process()
 
     assert ctx.radarr_id == 42
-    assert [event[0] for event in process.events] == ["publish", "announce", "track"]
-    publish_args, publish_kwargs = process.events[0][1], process.events[0][2]
+    assert [event[0] for event in process.events] == ["announce", "track"]
+    assert process.events[0][1] == ("movie", 42)
+    assert process.events[1][1] == {"provider": "prov", "action": "downloaded", "language": "French"}
+
+    finalize.complete(result)
+    finalize.complete(result)
+
+    assert [event[0] for event in process.events] == ["announce", "track", "publish"]
+    publish_args, publish_kwargs = process.events[2][1], process.events[2][2]
     assert publish_args[:2] == ("movie", "/media/Movie.mkv")
     assert publish_args[2].radarrId == 42
     assert publish_kwargs == {"subtitle_path": "/media/Movie.fr.srt", "language": "French"}
-    assert process.events[1][1] == ("movie", 42)
-    assert process.events[2][1] == {"provider": "prov", "action": "downloaded", "language": "French"}
     assert result.message == "French subtitles downloaded from prov with a score of 75.0%."
     assert (result.path, result.subs_path, result.language_code, result.score) == \
         ("r/media/Movie.mkv", "r/media/Movie.fr.srt", "fr", 90)
@@ -592,6 +722,15 @@ def test_process_action_wording(process, origin, action):
     _, result = _process(origin)
 
     assert result.message == f"French subtitles {action} from prov with a score of 75.0%."
+
+
+def test_process_publishes_if_building_the_result_raises(process, mocker):
+    mocker.patch(f"{ENGINE}.event_tracker").track_subtitles.side_effect = RuntimeError("tracker down")
+
+    with pytest.raises(RuntimeError, match="tracker down"):
+        _process()
+
+    assert [event[0] for event in process.events] == ["announce", "publish"]
 
 
 def test_process_without_media_row_does_nothing(process):

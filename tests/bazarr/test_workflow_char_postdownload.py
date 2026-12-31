@@ -595,10 +595,11 @@ CALLERS = ["manual_item", "scheduled"]
 
 @pytest.mark.parametrize("caller", CALLERS)
 @pytest.mark.parametrize("media_type", MEDIA_TYPES)
-def test_without_sync_the_command_and_refresh_run_before_indexing_history_and_apprise(
+def test_without_sync_the_command_runs_then_indexing_history_and_apprise_then_the_refresh(
         harness: Harness, media_type: str, caller: str) -> None:
-    # With sync disabled, process_subtitle runs the command and the arr / media server / webhook refresh inline,
-    # before the caller indexes the file, writes history and sends the Apprise notification.
+    # With sync disabled, process_subtitle runs the command inline, before the caller indexes the file, writes
+    # history and sends the Apprise notification. The arr / media server / webhook refresh follows the recording
+    # (record, then publish: gap fix G7).
     score = MAX_SCORE[media_type] * 90 // 100
     harness.offer("eng", score)
 
@@ -607,8 +608,8 @@ def test_without_sync_the_command_and_refresh_run_before_indexing_history_and_ap
     subtitle = _subtitle_name(harness, media_type, "en")
     assert harness.events == (
         [("provider", "eng"), ("save", subtitle), ("command", subtitle, "90.0")]
-        + _refresh_calls(harness, media_type)
         + _recorded_calls(harness, media_type, score)
+        + _refresh_calls(harness, media_type)
     )
     assert harness.pending_jobs() == []
     assert Counter(harness.ui_events) == _download_ui_events(caller, media_type)

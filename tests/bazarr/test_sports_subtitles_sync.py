@@ -120,6 +120,8 @@ def test_sports_upload_syncs_with_the_event_ids(monkeypatch):
     monkeypatch.setattr(upload.settings.general, 'chmod_enabled', False)
     monkeypatch.setattr(upload.settings.general, 'utf8_encode', False)
     monkeypatch.setattr(upload.settings.general, 'subzero_mods', [])
+    # The sync job is only queued when synchronization is enabled.
+    monkeypatch.setattr(upload.settings.subsync, 'use_subsync', True)
 
     upload.manual_upload_subtitle(
         path='/sports/event.mkv', language='en', forced=False, hi=False,

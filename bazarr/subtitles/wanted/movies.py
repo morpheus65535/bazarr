@@ -25,6 +25,7 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from app.config import settings
 
 from ..adaptive_searching import AdaptiveSearchPolicy, get_adaptive_search_policy
+from subtitles.workflows import finalize
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from subtitles.wanted_state import (
@@ -152,11 +153,15 @@ def _wanted_movie(movie, providers_list, due_languages=None, job_id=None, adapti
 
         if result:
             found_any = True
-            store_subtitles_movie(movie.radarrId)
-            history_log_movie(1, movie.radarrId, result)
-            if hasattr(result, 'message'):
-                send_notifications_movie(movie.radarrId, result.message)
-            event_stream(type='movie-wanted', action='delete', payload=movie.radarrId)
+            try:
+                store_subtitles_movie(movie.radarrId)
+                history_log_movie(1, movie.radarrId, result)
+                if hasattr(result, 'message'):
+                    send_notifications_movie(movie.radarrId, result.message)
+                event_stream(type='movie-wanted', action='delete', payload=movie.radarrId)
+            finally:
+                # Recorded above: run the synchronization job or the publication.
+                finalize.complete(result)
 
     attempted_due_languages = due_missing_languages
     if attempted_languages is not None:

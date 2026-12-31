@@ -4,7 +4,7 @@
 import os
 import sys
 import logging
-from dataclasses import replace
+from collections.abc import Callable
 from io import BytesIO
 from typing import Any
 
@@ -57,13 +57,14 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
                            sonarrSeriesId: int | None = None, sonarrEpisodeId: int | None = None,
                            radarrId: int | None = None, sportarrLeagueId: int | None = None,
                            sportsEventId: int | None = None) -> Any:
-    """Save a subtitle file uploaded by the user, run the final steps of the workflow, then record it.
+    """Save a subtitle file uploaded by the user, run the final steps of the workflow, record it, then publish it.
 
     Without a job id, the call is queued as a job and returns. The modifications of the settings are applied while
     saving. The final steps run through the workflow engine with upload's own command values and no score
-    condition. The synchronization keeps its own call: it is queued with a score of 100 and notifies Sonarr or
-    Radarr (or refreshes the sports media servers) once done. Indexing, history, notification and the Plex and
-    Jellyfin refresh do not wait for it. The external webhook is not called.
+    condition. The command runs before the recording. The synchronization is queued after the recording, with a
+    score of 100 and the language code with its hi or forced modifier; its job then notifies Sonarr or Radarr and
+    refreshes Plex and Jellyfin (or refreshes the sports media servers). Without a synchronization job, this
+    publication follows the recording directly. The external webhook is not called.
 
     :param path: local path of the video file.
     :param language: two letter code of the subtitle language.
@@ -211,10 +212,6 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     uploaded_language_code2 = alpha2_from_alpha3(language) + modifier_code
 
     ctx = engine.final_steps_context("upload", media_type, path, audio_language['name'] or None, job_id)
-    # The synchronization keeps upload's own call, made as the publication below: the hand-off of the engine
-    # would give it the language without its hi or forced modifier.
-    ctx.workflow = replace(ctx.workflow,
-                           final_steps=tuple(step for step in ctx.workflow.final_steps if step.type != "sync"))
     ctx.save_mods = tuple(sub.mods) if sub.mods else ()
     if media_type == 'series':
         metadata = episode_metadata
@@ -270,48 +267,69 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
                                           apply_global_threshold=False)
         return StepOutcome(status, step_artifact)
 
-    def _sync_then_notify_arr(final: Artifact) -> None:
-        """Queue the synchronization, which then notifies Sonarr or Radarr or refreshes the sports media servers.
+    def _queue_upload_sync(step_ctx: RunContext, final: Artifact, callback: Callable[[], None]) -> bool:
+        """Queue the synchronization of the uploaded file with a score of 100; its job then runs ``callback``.
+
+        The language code keeps its hi or forced modifier, as upload always passed it.
+
+        :param step_ctx: run state.
+        :param final: uploaded file after the steps that precede the synchronization.
+        :param callback: the steps after the synchronization, then the publication.
+        :return: ``True``: a job was requested.
+        """
+        sync_subtitles(video_path=path, srt_path=final.path, srt_lang=uploaded_language_code2, percent_score=100,
+                       forced=forced, hi=hi, callback=callback, **sync_ids)
+        return True
+
+    def _publish_upload(final: Artifact) -> None:
+        """Notify Sonarr or Radarr and refresh Plex and Jellyfin, or refresh the sports media servers.
 
         :param final: uploaded file after the final steps.
         :return: None
         """
-        sync_subtitles(video_path=path, srt_path=final.path, srt_lang=uploaded_language_code2, percent_score=100,
-                       forced=forced, hi=hi,
-                       callback=lambda: finalize.publish(media_type, path, metadata, arr=True, media_servers=False,
-                                                         external_webhook=False),
-                       **sync_ids)
+        # The external webhook is not called for an upload.
+        finalize.publish(media_type, path, metadata, arr=True, media_servers=True, external_webhook=False,
+                         movie_refresh_first=True)
 
     overrides = {"command": _run_upload_command}
     if sub.mods is None:
         # An invalid file is saved without modifications and none are applied afterwards.
         overrides["mods"] = _skip_step
-    engine.run_final_steps(ctx, artifact, _sync_then_notify_arr, overrides=overrides)
+    pending = engine.run_final_steps(ctx, artifact, _publish_upload, overrides=overrides, hand_off=_queue_upload_sync)
 
-    if media_type == 'series':
-        reversed_path = path_mappings.path_replace_reverse(path)
-        reversed_subtitles_path = path_mappings.path_replace_reverse(subtitle_path)
-        finalize.announce('series', episode_metadata.sonarrEpisodeId, episode_metadata.sonarrSeriesId, upload=True)
-    elif media_type == 'sports':
-        reversed_path = path_mappings.path_replace_reverse_sports(path)
-        reversed_subtitles_path = path_mappings.path_replace_reverse_sports(subtitle_path)
-        finalize.announce('sports', sports_metadata.id, sports_metadata.sportarrLeagueId, upload=True)
-    else:
-        reversed_path = path_mappings.path_replace_reverse_movie(path)
-        reversed_subtitles_path = path_mappings.path_replace_reverse_movie(subtitle_path)
-        finalize.announce('movie', movie_metadata.radarrId, upload=True)
+    try:
+        if media_type == 'series':
+            reversed_path = path_mappings.path_replace_reverse(path)
+            reversed_subtitles_path = path_mappings.path_replace_reverse(subtitle_path)
+            finalize.announce('series', episode_metadata.sonarrEpisodeId, episode_metadata.sonarrSeriesId,
+                              upload=True)
+        elif media_type == 'sports':
+            reversed_path = path_mappings.path_replace_reverse_sports(path)
+            reversed_subtitles_path = path_mappings.path_replace_reverse_sports(subtitle_path)
+            finalize.announce('sports', sports_metadata.id, sports_metadata.sportarrLeagueId, upload=True)
+        else:
+            reversed_path = path_mappings.path_replace_reverse_movie(path)
+            reversed_subtitles_path = path_mappings.path_replace_reverse_movie(subtitle_path)
+            finalize.announce('movie', movie_metadata.radarrId, upload=True)
 
-    result = ProcessSubtitlesResult(message=f"{language_from_alpha3(language)}{modifier_string} Subtitles manually "
-                                            "uploaded.",
-                                    reversed_path=reversed_path,
-                                    downloaded_language_code2=uploaded_language_code2,
-                                    downloaded_provider=None,
-                                    score=None,
-                                    forced=None,
-                                    subtitle_id=None,
-                                    reversed_subtitles_path=reversed_subtitles_path,
-                                    hearing_impaired=None)
+        result = ProcessSubtitlesResult(message=f"{language_from_alpha3(language)}{modifier_string} Subtitles "
+                                                "manually uploaded.",
+                                        reversed_path=reversed_path,
+                                        downloaded_language_code2=uploaded_language_code2,
+                                        downloaded_provider=None,
+                                        score=None,
+                                        forced=None,
+                                        subtitle_id=None,
+                                        reversed_subtitles_path=reversed_subtitles_path,
+                                        hearing_impaired=None)
+    except BaseException:
+        # Nothing will record the upload: publish it anyway.
+        if pending is not None:
+            pending.run()
+        raise
+    result.pending_publication = pending
 
+    # Recording runs the pending publication: the synchronization job, or the publication right away.
     if media_type == 'series':
         finalize.record('series', result, 4, sonarrEpisodeId, sonarrSeriesId, fake_provider="manual",
                         fake_score=max_score)
@@ -320,9 +338,6 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
                         fake_score=max_score)
     else:
         finalize.record('movie', result, 4, radarrId, fake_provider="manual", fake_score=max_score)
-    # Sonarr and Radarr are notified by the synchronization callback; the external webhook is not called.
-    finalize.publish(media_type, path, metadata, arr=False, media_servers=True, external_webhook=False,
-                     movie_refresh_first=True)
 
     return '', 204
 

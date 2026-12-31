@@ -43,7 +43,8 @@ def upgrade_episodes_subtitles(job_id: int | None = None, wait_for_completion: b
     """Search again for episode subtitles that the history marks as upgradable, and record each upgrade.
 
     Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
-    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified.
+    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified, then
+    published.
 
     :param job_id: id of the running job.
     :param wait_for_completion: when queuing, wait for the job to end.
@@ -165,12 +166,14 @@ def upgrade_episodes_subtitles(job_id: int | None = None, wait_for_completion: b
                                              episode['subtitles_path']),
                                          job_id=job_id))
 
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
-            # we use or to handle None values on initial upgrade
-            finalize.record('series', result, 3, episode['sonarrEpisodeId'], episode['sonarrSeriesId'],
-                            upgraded_from_id=episode['original_id'] or episode['id'], follow_up="upgrade")
+        try:
+            if result:
+                # we use or to handle None values on initial upgrade
+                finalize.record('series', result[0], 3, episode['sonarrEpisodeId'], episode['sonarrSeriesId'],
+                                upgraded_from_id=episode['original_id'] or episode['id'], follow_up="upgrade")
+        finally:
+            # Only the first result is recorded; every result is published once.
+            finalize.complete(*result)
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade episodes subtitles')
 
 
@@ -178,7 +181,8 @@ def upgrade_movies_subtitles(job_id: int | None = None, wait_for_completion: boo
     """Search again for movie subtitles that the history marks as upgradable, and record each upgrade.
 
     Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
-    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified.
+    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified, then
+    published.
 
     :param job_id: id of the running job.
     :param wait_for_completion: when queuing, wait for the job to end.
@@ -286,12 +290,14 @@ def upgrade_movies_subtitles(job_id: int | None = None, wait_for_completion: boo
                                          previous_subtitles_to_delete=path_mappings.path_replace_movie(
                                              movie['subtitles_path']),
                                          job_id=job_id))
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
-            # we use or to handle None values on initial upgrade
-            finalize.record('movie', result, 3, movie['radarrId'],
-                            upgraded_from_id=movie['original_id'] or movie['id'], follow_up="upgrade")
+        try:
+            if result:
+                # we use or to handle None values on initial upgrade
+                finalize.record('movie', result[0], 3, movie['radarrId'],
+                                upgraded_from_id=movie['original_id'] or movie['id'], follow_up="upgrade")
+        finally:
+            # Only the first result is recorded; every result is published once.
+            finalize.complete(*result)
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade movies subtitles')
 
 
@@ -299,7 +305,8 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
     """Search again for sports subtitles that the history marks as upgradable, as the episode job does.
 
     Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
-    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified.
+    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified, then
+    published.
 
     :param job_id: id of the running job.
     :param wait_for_completion: when queuing, wait for the job to end.
@@ -409,12 +416,14 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
                                              event['subtitles_path']),
                                          job_id=job_id))
 
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
-            # history_log_sports refreshes the sports history page, so no other UI event is sent.
-            finalize.record('sports', result, 3, event['sportsEventId'], event['sportarrLeagueId'],
-                            upgraded_from_id=event['original_id'] or event['id'], follow_up="upgrade")
+        try:
+            if result:
+                # history_log_sports refreshes the sports history page, so no other UI event is sent.
+                finalize.record('sports', result[0], 3, event['sportsEventId'], event['sportarrLeagueId'],
+                                upgraded_from_id=event['original_id'] or event['id'], follow_up="upgrade")
+        finally:
+            # Only the first result is recorded; every result is published once.
+            finalize.complete(*result)
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade sports events subtitles')
 
 

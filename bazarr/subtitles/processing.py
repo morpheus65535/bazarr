@@ -2,10 +2,17 @@
 # fmt: off
 """Result of a processed subtitle, and the final steps of a provider subtitle run through the workflow engine."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from subtitles.workflows.finalize import PendingPublication
 
 
 class ProcessSubtitlesResult:
+    #: What the workflow does once the result is recorded (synchronization job, later steps, publication). Set by
+    #: the workflow engine; run by ``finalize.record`` or ``finalize.complete``.
+    pending_publication: "PendingPublication | None" = None
+
     def __init__(self, message, reversed_path, downloaded_language_code2, downloaded_provider, score, forced,
                  subtitle_id, reversed_subtitles_path, hearing_impaired, matched=None, not_matched=None):
         self.message = message
@@ -28,9 +35,11 @@ class ProcessSubtitlesResult:
 def process_subtitle(subtitle: Any, media_type: str, audio_language: str | None, path: str, max_score: int,
                      is_upgrade: bool = False, is_manual: bool = False,
                      job_id: int | None = None) -> ProcessSubtitlesResult | None:
-    """Run the final steps of the default workflow on a saved provider subtitle and build its result.
+    """Run the final steps of the default workflow that precede the recording, and build the result.
 
-    Indexing, history and notifications are left to the caller.
+    Indexing, history and notifications are left to the caller, which must record the result with
+    ``finalize.record`` (or call ``finalize.complete`` after recording it): that runs the pending synchronization,
+    the steps after it and the publication.
 
     :param subtitle: saved provider subtitle, with its ``storage_path`` and ``score``.
     :param media_type: series, movie or sports.

@@ -19,6 +19,7 @@ from app.database import get_profile_id
 from app.event_handler import event_stream
 from app.notifier import send_notifications_sports
 
+from subtitles.workflows import finalize
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -201,11 +202,15 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
                                              job_id=job_id,
                                              fallback_allowed=fallback_allowed, media_id=event.id):
                 if result:
-                    store_subtitles_sports(event.id)
-                    history_log_sports(1, event.sportarrLeagueId, event.id, result)
-                    if hasattr(result, 'message'):
-                        send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
-                    downloaded_count += 1
+                    try:
+                        store_subtitles_sports(event.id)
+                        history_log_sports(1, event.sportarrLeagueId, event.id, result)
+                        if hasattr(result, 'message'):
+                            send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
+                        downloaded_count += 1
+                    finally:
+                        # Recorded above: run the synchronization job or the publication.
+                        finalize.complete(result)
         outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
                        if downloaded_count else "No subtitles found")
     else:
@@ -265,16 +270,20 @@ def sports_event_download_specific_subtitles(sportarr_league_id, sports_event_id
         audio_language = None
 
     try:
-        result = list(generate_subtitles(eventPath, [(language, hi, forced)], audio_language, sceneName,
-                                         title, 'sports',
-                                         profile_id=get_profile_id(sports_event_id=sports_event_id),
-                                         job_id=job_id, media_id=sports_event_id))
-        if isinstance(result, list) and len(result):
-            result = result[0]
-            store_subtitles_sports(sports_event_id)
-            history_log_sports(1, sportarr_league_id, sports_event_id, result)
-            if hasattr(result, 'message'):
-                send_notifications_sports(sportarr_league_id, sports_event_id, result.message)
+        results = list(generate_subtitles(eventPath, [(language, hi, forced)], audio_language, sceneName,
+                                          title, 'sports',
+                                          profile_id=get_profile_id(sports_event_id=sports_event_id),
+                                          job_id=job_id, media_id=sports_event_id))
+        if isinstance(results, list) and len(results):
+            result = results[0]
+            try:
+                store_subtitles_sports(sports_event_id)
+                history_log_sports(1, sportarr_league_id, sports_event_id, result)
+                if hasattr(result, 'message'):
+                    send_notifications_sports(sportarr_league_id, sports_event_id, result.message)
+            finally:
+                # Only the first result is recorded; every result is published once.
+                finalize.complete(*results)
         else:
             event_stream(type='sports-event', payload=sports_event_id)
             return '', 204

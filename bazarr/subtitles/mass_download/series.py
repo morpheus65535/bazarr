@@ -19,6 +19,7 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from app.event_handler import event_stream
 from app.config import settings
 
+from subtitles.workflows import finalize
 from ..download import generate_subtitles
 from ..language_utils import format_episode_part, has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -198,11 +199,15 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
                                              job_id=job_id,
                                              fallback_allowed=fallback_allowed, media_id=episode.sonarrEpisodeId):
                 if result:
-                    store_subtitles(episode.sonarrEpisodeId)
-                    history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
-                    if hasattr(result, 'message'):
-                        send_notifications(episode.sonarrSeriesId, episode.sonarrEpisodeId, result.message)
-                    downloaded_count += 1
+                    try:
+                        store_subtitles(episode.sonarrEpisodeId)
+                        history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
+                        if hasattr(result, 'message'):
+                            send_notifications(episode.sonarrSeriesId, episode.sonarrEpisodeId, result.message)
+                        downloaded_count += 1
+                    finally:
+                        # Recorded above: run the synchronization job or the publication.
+                        finalize.complete(result)
         outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
                        if downloaded_count else "No subtitles found")
     else:
@@ -261,15 +266,19 @@ def episode_download_specific_subtitles(sonarr_series_id, sonarr_episode_id, lan
     audio_language = resolve_audio_language(get_audio_profile_languages(episodeInfo.audio_language), fallback=None)
 
     try:
-        result = list(generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
-                                         title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
-                                         job_id=job_id, media_id=sonarr_episode_id))
-        if isinstance(result, list) and len(result):
-            result = result[0]
-            store_subtitles(sonarr_episode_id)
-            history_log(1, sonarr_series_id, sonarr_episode_id, result)
-            if hasattr(result, 'message'):
-                send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
+        results = list(generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
+                                          title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
+                                          job_id=job_id, media_id=sonarr_episode_id))
+        if isinstance(results, list) and len(results):
+            result = results[0]
+            try:
+                store_subtitles(sonarr_episode_id)
+                history_log(1, sonarr_series_id, sonarr_episode_id, result)
+                if hasattr(result, 'message'):
+                    send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
+            finally:
+                # Only the first result is recorded; every result is published once.
+                finalize.complete(*results)
         else:
             event_stream(type='episode', payload=sonarr_episode_id)
             return '', 204

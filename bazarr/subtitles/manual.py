@@ -267,7 +267,8 @@ def episode_manually_download_specific_subtitle(sonarr_series_id: int, sonarr_ep
     """Download the subtitle the user picked for an episode, then record it.
 
     Without a job id, the call is queued as a job and returns. The final steps run through the workflow engine in
-    ``process_subtitle``; the result is then indexed, logged as a manual download and notified.
+    ``process_subtitle``; the result is then indexed, logged as a manual download and notified, then published
+    (``finalize.record`` runs the synchronization job or the publication).
 
     :param sonarr_series_id: Sonarr series id.
     :param sonarr_episode_id: Sonarr episode id.
@@ -337,7 +338,8 @@ def movie_manually_download_specific_subtitle(radarr_id: int, hi: str, forced: s
     """Download the subtitle the user picked for a movie, then record it.
 
     Without a job id, the call is queued as a job and returns. The final steps run through the workflow engine in
-    ``process_subtitle``; the result is then indexed, logged as a manual download and notified.
+    ``process_subtitle``; the result is then indexed, logged as a manual download and notified, then published
+    (``finalize.record`` runs the synchronization job or the publication).
 
     :param radarr_id: Radarr movie id.
     :param hi: ``"True"`` to save the subtitle as hearing impaired.

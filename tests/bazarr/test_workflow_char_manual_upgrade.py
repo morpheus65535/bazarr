@@ -411,6 +411,8 @@ def test_manual_pick_saves_records_then_syncs_runs_command_and_notifies_the_arr(
     assert world.kinds("job_queued") == [("job_queued", "sync_subtitles")]
     assert world.kinds("command") == [] and world.kinds("arr") == [] and world.kinds("webhook") == []
     assert world.kinds("translate") == []
+    # The sync job is queued once the pick is recorded (gap fix G7).
+    assert world.index_of("index") < world.index_of("notify") < world.index_of("job_queued")
 
     world.run_queued_jobs()
 
@@ -461,6 +463,8 @@ def test_manual_pick_without_sync_runs_command_and_notifies_inline(world: _World
     assert len(world.kinds("command")) == 1
     assert len(world.kinds("arr")) == 1
     assert world.index_of("command") < world.index_of("arr") < world.index_of("webhook")
+    # Record, then publish (gap fix G7): the command precedes the indexing, the arr notification follows it.
+    assert world.index_of("command") < world.index_of("index") < world.index_of("arr")
     # dont_notify_manual_actions only silences the notification, not the history row.
     assert world.kinds("notify") == []
     assert [row.action for row in world.history(media_type)] == [2]
@@ -546,6 +550,8 @@ def test_upload_runs_command_before_the_sync_job_and_ignores_the_command_thresho
     assert len(world.kinds("notify")) == 1 and world.kinds("notify")[0][-1] == "English Subtitles manually uploaded."
     assert len(world.kinds("index")) == 1
     assert _published(world, media_type) == []
+    # The sync job is queued once the upload is recorded (gap fix G7).
+    assert world.index_of("index") < world.index_of("notify") < world.index_of("job_queued")
 
     world.run_queued_jobs()
 
@@ -577,6 +583,22 @@ def test_upload_syncs_with_a_score_of_100_so_an_enabled_sync_threshold_skips_it(
 
 
 @pytest.mark.parametrize("media_type", ["series", "movie", "sports"])
+def test_upload_sync_job_gets_the_language_with_its_modifier(world: _World, media_type: str) -> None:
+    _seed_media(world, ["en"])
+    settings.subsync.use_subsync = True
+
+    response = upload.manual_upload_subtitle(
+        path=str(world.video_path(media_type)), language="en", forced=False, hi=True, media_type=media_type,
+        subtitle=BytesIO(SUBTITLE_TEXT), filename="my upload.srt", audio_language="['English']", job_id=1,
+        **UPLOAD_IDS[media_type])
+
+    assert response == ("", 204)
+    [job] = world.jobs
+    assert (job["kwargs"]["srt_lang"], job["kwargs"]["hi"], job["kwargs"]["forced"]) == ("en:hi", True, False)
+    assert world.index_of("index") < world.index_of("job_queued")
+
+
+@pytest.mark.parametrize("media_type", ["series", "movie", "sports"])
 def test_upload_with_a_threshold_of_100_still_syncs(world: _World, media_type: str) -> None:
     _seed_media(world, ["en"])
     settings.subsync.use_subsync = True
@@ -602,10 +624,14 @@ def test_upload_without_sync_publishes_inline_and_without_command_runs_nothing(w
     assert world.kinds("sync") == []
     assert world.kinds("command") == []
     assert _published(world, media_type) == _expected_published(world, media_type)
+    # Record, then publish (gap fix G7).
+    assert world.index_of("index") < world.events.index(_published(world, media_type)[0])
 
 
 @pytest.mark.parametrize("media_type", ["series", "movie"])
-def test_upload_refreshes_plex_and_jellyfin_without_waiting_for_the_sync_job(world: _World, media_type: str) -> None:
+def test_upload_refreshes_plex_and_jellyfin_after_the_sync_job(world: _World, media_type: str) -> None:
+    # Record, then sync, then publish (gap fix G7): the Plex and Jellyfin refresh waits for the sync job, with the
+    # arr notification.
     _seed_media(world, ["en"])
     settings.subsync.use_subsync = True
     settings.general.use_plex = True
@@ -617,14 +643,16 @@ def test_upload_refreshes_plex_and_jellyfin_without_waiting_for_the_sync_job(wor
 
     _upload(world, media_type)
 
-    assert len(world.kinds("plex_refresh")) == 1
-    assert len(world.kinds("jellyfin_refresh")) == 1
-    assert world.index_of("job_queued") < world.index_of("plex_refresh")
+    assert world.kinds("plex_refresh") == []
+    assert world.kinds("jellyfin_refresh") == []
     assert _published(world, media_type) == []
 
     world.run_queued_jobs()
 
     assert len(world.kinds("plex_refresh")) == 1
+    assert len(world.kinds("jellyfin_refresh")) == 1
+    assert world.index_of("job_queued") < world.index_of("sync") < world.index_of("plex_refresh")
+    assert world.index_of("sync") < world.index_of("jellyfin_refresh")
     assert _published(world, media_type) == _expected_published(world, media_type)
 
 
@@ -727,6 +755,10 @@ def test_upgrade_replaces_the_old_file_and_logs_an_upgrade(world: _World, media_
     else:
         assert world.kinds("arr") == [UPLOAD_ARR[media_type]]
     assert world.kinds("webhook") == [("webhook", str(new))]
+    # Record, then publish (gap fix G7).
+    published = "sports_refresh" if media_type == "sports" else "arr"
+    assert world.index_of("command") < world.index_of("index") < world.index_of("notify") \
+        < world.index_of(published) < world.index_of("webhook")
     assert world.kinds("translate") == [] and world.kinds("extract") == []
 
 

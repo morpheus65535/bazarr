@@ -4,8 +4,16 @@
 :func:`announce` sends the UI events that accompany a new result. :func:`record` indexes the file, writes history
 and sends the Apprise notification. :func:`publish` informs Sonarr or Radarr, the media servers and the external
 webhook. None of them calls another one, so the caller chooses their order.
+
+A result is always recorded before it is published. What the workflow still has to do once the result is recorded
+(the synchronization job, the steps after it and the publication) travels with the result as a
+:class:`PendingPublication`. :func:`record` runs it once the recording is done, even if the recording raised; a
+caller that records a result itself, or drops one without recording it, calls :func:`complete`.
 """
 
+import logging
+import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from app.config import settings
@@ -34,6 +42,64 @@ FollowUp = Literal["none", "wanted", "upgrade"]
 
 #: History actions started by the user (manual download and upload), subject to ``dont_notify_manual_actions``.
 _MANUAL_ACTIONS = (2, 4)
+
+
+class PendingPublication:
+    """What follows the recording of a result: the synchronization hand-off, the steps after it and the publication.
+
+    It runs at most once, whichever caller or thread asks first.
+    """
+
+    def __init__(self, action: Callable[[], None]) -> None:
+        """Wrap the action to run once the result is recorded.
+
+        :param action: the rest of the workflow, ending with the publication.
+        :return: None
+        """
+        self._action: Callable[[], None] | None = action
+        self._lock = threading.Lock()
+
+    @property
+    def done(self) -> bool:
+        """Tell whether the action already ran (or is running).
+
+        :return: ``True`` once :meth:`run` was called.
+        """
+        return self._action is None
+
+    def run(self) -> None:
+        """Run the action, unless it already ran. An exception of the action propagates; it is not run again.
+
+        :return: None
+        """
+        with self._lock:
+            action, self._action = self._action, None
+        if action is not None:
+            action()
+
+
+def complete(*results: Any) -> None:
+    """Run the pending publication of each result, once.
+
+    Every result is completed even if one of them raises; the first error is raised at the end.
+
+    :param results: processed results; one without a pending publication (or ``None``) is ignored.
+    :return: None
+    """
+    error: BaseException | None = None
+    for result in results:
+        pending = getattr(result, 'pending_publication', None)
+        if pending is None:
+            continue
+        try:
+            pending.run()
+        except Exception as e:
+            if error is None:
+                error = e
+            else:
+                logging.exception(f'BAZARR Error publishing a subtitle: {e}')
+    if error is not None:
+        raise error
 
 
 def announce(media_type: MediaType, media_id: int, parent_id: int | None = None, upload: bool = False) -> None:
@@ -67,7 +133,9 @@ def announce(media_type: MediaType, media_id: int, parent_id: int | None = None,
 def record(media_type: MediaType, result: "ProcessSubtitlesResult", action: int, media_id: int,
            parent_id: int | None = None, upgraded_from_id: int | None = None, fake_provider: str | None = None,
            fake_score: int | None = None, follow_up: FollowUp = "none") -> None:
-    """Index the media, write the history row and send the Apprise notification.
+    """Index the media, write the history row and send the Apprise notification, then complete the result.
+
+    The pending publication of the result (see :func:`complete`) runs afterwards, also when recording raised.
 
     :param media_type: series, movie or sports.
     :param result: result of the download, pick, upgrade or upload.
@@ -79,6 +147,29 @@ def record(media_type: MediaType, result: "ProcessSubtitlesResult", action: int,
     :param fake_score: score stored instead of the one of the result (upload).
     :param follow_up: extra UI events of the caller: ``wanted`` for the wanted search, ``upgrade`` for the
         upgrade job, ``none`` for every other caller.
+    :return: None
+    """
+    try:
+        _record(media_type, result, action, media_id, parent_id, upgraded_from_id, fake_provider, fake_score,
+                follow_up)
+    finally:
+        complete(result)
+
+
+def _record(media_type: MediaType, result: "ProcessSubtitlesResult", action: int, media_id: int,
+            parent_id: int | None, upgraded_from_id: int | None, fake_provider: str | None,
+            fake_score: int | None, follow_up: FollowUp) -> None:
+    """Index the media, write the history row and send the Apprise notification.
+
+    :param media_type: series, movie or sports.
+    :param result: result of the download, pick, upgrade or upload.
+    :param action: history action.
+    :param media_id: Sonarr episode id, Radarr movie id or sports event id.
+    :param parent_id: Sonarr series id or Sportarr league id; ``None`` for a movie.
+    :param upgraded_from_id: history id of the subtitle an upgrade replaced.
+    :param fake_provider: provider name stored instead of the one of the result.
+    :param fake_score: score stored instead of the one of the result.
+    :param follow_up: extra UI events of the caller.
     :return: None
     """
     history_options: dict[str, Any] = {

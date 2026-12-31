@@ -9,8 +9,10 @@ Only the default workflow runs here for now, with the behaviour Bazarr had befor
   saving, blacklisting or removing an upgraded subtitle are not caught;
 - a downloaded subtitle in the translation source language is translated instead of processed, also during an
   upgrade. A translated result gets no final step and is not yielded;
-- final steps run before the result is yielded, and the publication happens before the caller records the result;
-  a synchronization is handed off to its own job, which runs the following steps and the publication.
+- a result is recorded, then published. The final steps that precede the recording run before the result is
+  yielded: all of them when no synchronization job is queued. The rest (the synchronization hand-off, the steps
+  after it and the publication) travels with the result and runs once the caller recorded it
+  (``finalize.record`` or ``finalize.complete``), so the synchronization job is only queued after the recording.
 
 :func:`run_download` is the body of ``generate_subtitles``. :func:`process_artifact` is the body of
 ``process_subtitle``. :func:`run_final_steps` runs the final steps of any caller.
@@ -60,6 +62,8 @@ if TYPE_CHECKING:
 StepRunner = Callable[[RunContext, Artifact, Transform], StepOutcome]
 #: Publishes a processed artifact once its final steps are done.
 Publisher = Callable[[Artifact], None]
+#: Hands a synchronization off to its own job, which then runs the callback; returns whether a job was requested.
+HandOff = Callable[[RunContext, Artifact, Callable[[], None]], bool]
 #: Parses the ``(code2, hi, forced)`` tuples of a search, filling the optional mapping from language to tuple.
 LanguageParser = Callable[..., list[Language]]
 #: Returns the languages still missing for a video path, to check the cutoff between two languages.
@@ -103,9 +107,52 @@ def run_download(path: str, languages: Any, audio_language: str | None, scene_na
                  media_id: int | None = None) -> Iterator["ProcessSubtitlesResult"]:
     """Search, save and process subtitles for a video, one wanted language at a time.
 
-    The caller keeps the ``update_pools`` decorator. Each processed subtitle is yielded once it is on disk and its
-    final steps are done or handed off; the caller records it before the generator resumes, so the cutoff check of
-    the next language sees it.
+    The caller keeps the ``update_pools`` decorator. Each processed subtitle is yielded once it is on disk and the
+    final steps that precede its recording are done. The caller records it, which also runs its pending
+    publication (``finalize.record``, or ``finalize.complete`` after recording it), before the generator resumes,
+    so the cutoff check of the next language sees it. A caller that keeps only some results completes the others.
+
+    If the run ends with an exception, or the caller closes the generator, the results already yielded are
+    completed here, so their publication is never lost; completing is idempotent.
+
+    The parameters are those of :func:`_run_download`.
+
+    :return: generator of the processed subtitles.
+    """
+    yielded: list["ProcessSubtitlesResult"] = []
+    try:
+        for result in _run_download(path, languages, audio_language, scene_name, title, media_type, profile_id,
+                                    origin, language_parser, missing_languages=missing_languages,
+                                    forced_minimum_score=forced_minimum_score,
+                                    previous_subtitles_to_delete=previous_subtitles_to_delete, job_id=job_id,
+                                    fallback_allowed=fallback_allowed, attempted_languages=attempted_languages,
+                                    media_id=media_id):
+            yielded.append(result)
+            yield result
+    except BaseException:
+        _complete_quietly(yielded)
+        raise
+
+
+def _complete_quietly(results: list["ProcessSubtitlesResult"]) -> None:
+    """Complete results while another exception is propagating, logging an error of the publication instead.
+
+    :param results: results to complete.
+    :return: None
+    """
+    try:
+        finalize.complete(*results)
+    except Exception as e:
+        logging.exception(f'BAZARR Error publishing a subtitle: {e}')
+
+
+def _run_download(path: str, languages: Any, audio_language: str | None, scene_name: str | None,
+                  title: str | None, media_type: MediaType, profile_id: int | None, origin: Origin,
+                  language_parser: LanguageParser, missing_languages: MissingLanguagesLoader | None = None,
+                  forced_minimum_score: Any = None, previous_subtitles_to_delete: str | None = None,
+                  job_id: int | None = None, fallback_allowed: bool = False, attempted_languages: set | None = None,
+                  media_id: int | None = None) -> Iterator["ProcessSubtitlesResult"]:
+    """Search, save and process subtitles for a video, one wanted language at a time (body of :func:`run_download`).
 
     :param path: local path of the video file.
     :param languages: ``(code2, hi, forced)`` tuples, in priority order.
@@ -429,11 +476,12 @@ def subtitle_artifact(subtitle: Subtitle, max_score: int, source: str = "provide
 
 
 def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesResult | None":
-    """Run the final steps of a saved provider subtitle, announce it and build its result.
+    """Run the final steps that precede the recording of a saved provider subtitle, announce it and build its result.
 
-    The media ids are read from the database by the video path. The publication (Sonarr or Radarr, media servers,
-    external webhook) happens after the final steps, in the synchronization job when one is queued. Indexing,
-    history and notifications are left to the caller.
+    The media ids are read from the database by the video path. Indexing, history and notifications are left to the
+    caller. The rest of the workflow is attached to the result as ``pending_publication``: the synchronization job
+    when one is queued, the steps after it, then the publication (Sonarr or Radarr, media servers, external
+    webhook). It runs when the caller records the result.
 
     :param ctx: run state; its media ids are filled here.
     :param artifact: saved subtitle; ``artifact.subtitle`` is required.
@@ -484,34 +532,42 @@ def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesRe
         """
         finalize.publish(ctx.media_type, ctx.path, metadata, subtitle_path=final.path, language=downloaded_language)
 
-    run_final_steps(ctx, artifact, _publish)
+    pending = run_final_steps(ctx, artifact, _publish)
 
-    if ctx.media_type == 'series':
-        reversed_path = path_mappings.path_replace_reverse(ctx.path)
-        reversed_subtitles_path = path_mappings.path_replace_reverse(downloaded_path)
-        finalize.announce('series', ctx.sonarr_episode_id, ctx.sonarr_series_id)
-    elif ctx.media_type == 'sports':
-        reversed_path = path_mappings.path_replace_reverse_sports(ctx.path)
-        reversed_subtitles_path = path_mappings.path_replace_reverse_sports(downloaded_path)
-        finalize.announce('sports', ctx.sports_event_id, ctx.sportarr_league_id)
-    else:
-        reversed_path = path_mappings.path_replace_reverse_movie(ctx.path)
-        reversed_subtitles_path = path_mappings.path_replace_reverse_movie(downloaded_path)
-        finalize.announce('movie', ctx.radarr_id)
+    try:
+        if ctx.media_type == 'series':
+            reversed_path = path_mappings.path_replace_reverse(ctx.path)
+            reversed_subtitles_path = path_mappings.path_replace_reverse(downloaded_path)
+            finalize.announce('series', ctx.sonarr_episode_id, ctx.sonarr_series_id)
+        elif ctx.media_type == 'sports':
+            reversed_path = path_mappings.path_replace_reverse_sports(ctx.path)
+            reversed_subtitles_path = path_mappings.path_replace_reverse_sports(downloaded_path)
+            finalize.announce('sports', ctx.sports_event_id, ctx.sportarr_league_id)
+        else:
+            reversed_path = path_mappings.path_replace_reverse_movie(ctx.path)
+            reversed_subtitles_path = path_mappings.path_replace_reverse_movie(downloaded_path)
+            finalize.announce('movie', ctx.radarr_id)
 
-    event_tracker.track_subtitles(provider=downloaded_provider, action=action, language=downloaded_language)
+        event_tracker.track_subtitles(provider=downloaded_provider, action=action, language=downloaded_language)
 
-    return ProcessSubtitlesResult(message=message,
-                                  reversed_path=reversed_path,
-                                  downloaded_language_code2=downloaded_language_code2,
-                                  downloaded_provider=downloaded_provider,
-                                  score=subtitle.score,
-                                  forced=language_forced,
-                                  subtitle_id=subtitle.id,
-                                  reversed_subtitles_path=reversed_subtitles_path,
-                                  hearing_impaired=language_hi,
-                                  matched=list(subtitle.matches or []),
-                                  not_matched=_not_matched(subtitle, ctx.media_type))
+        result = ProcessSubtitlesResult(message=message,
+                                        reversed_path=reversed_path,
+                                        downloaded_language_code2=downloaded_language_code2,
+                                        downloaded_provider=downloaded_provider,
+                                        score=subtitle.score,
+                                        forced=language_forced,
+                                        subtitle_id=subtitle.id,
+                                        reversed_subtitles_path=reversed_subtitles_path,
+                                        hearing_impaired=language_hi,
+                                        matched=list(subtitle.matches or []),
+                                        not_matched=_not_matched(subtitle, ctx.media_type))
+    except BaseException:
+        # No result reaches the caller, so nothing will record it: publish what was saved anyway.
+        if pending is not None:
+            pending.run()
+        raise
+    result.pending_publication = pending
+    return result
 
 
 def _media_metadata(ctx: RunContext) -> Any:
@@ -565,12 +621,18 @@ def _not_matched(subtitle: Subtitle, media_type: MediaType) -> list[str]:
 
 
 def run_final_steps(ctx: RunContext, artifact: Artifact, publish: Publisher,
-                    overrides: Mapping[str, StepRunner] | None = None) -> bool:
-    """Run the final steps of the workflow on a subtitle, then publish it.
+                    overrides: Mapping[str, StepRunner] | None = None,
+                    hand_off: HandOff | None = None) -> finalize.PendingPublication | None:
+    """Run the final steps of the workflow that precede the recording, and return what follows it.
 
-    Steps up to the last ``required`` one run inline, a synchronization included. In the remaining steps, the first
-    synchronization is handed off to its own job, which runs the steps after it and then ``publish``; without one,
-    the remaining steps and ``publish`` run inline. ``publish`` runs even if one of these steps raises.
+    A result is recorded, then published. Steps up to the last ``required`` one run inline, a synchronization
+    included. In the remaining steps, the first synchronization that will be queued as its own job splits them:
+    the steps before it run now; the hand-off, the steps after it and ``publish`` are returned, to run once the
+    caller recorded the result. Without such a synchronization, every remaining step runs now and only ``publish``
+    is returned. So the synchronization job is only queued after the recording, and cannot start before it.
+
+    If a step after the synchronization raises, ``publish`` still runs. If a step raises while no synchronization
+    is to be queued, ``publish`` runs before the exception propagates, as nothing will record the result.
 
     The default workflow has no score condition of its own: its steps apply the thresholds of the settings, and
     the queued synchronization applies its threshold inside the job.
@@ -578,8 +640,12 @@ def run_final_steps(ctx: RunContext, artifact: Artifact, publish: Publisher,
     :param ctx: run state, with the media ids filled.
     :param artifact: subtitle to process.
     :param publish: called once with the subtitle after the steps (Sonarr or Radarr, media servers, webhook).
-    :param overrides: step runners replacing the default one of a step type (for example the upload command).
-    :return: ``False`` if a required step failed; nothing is published then.
+    :param overrides: step runners replacing the default one of a step type (for example the upload command). A
+        ``sync`` override runs the synchronization inline instead of handing it off.
+    :param hand_off: replaces :func:`sync_step.hand_off` to queue the synchronization job (upload gives its own
+        language code); it must run its callback exactly once, in the job or right away.
+    :return: the pending publication to run after the recording, or ``None`` if a required step failed: nothing
+        is published then.
     """
     steps = ctx.workflow.final_steps
     required = [index for index, step in enumerate(steps) if step.required]
@@ -588,31 +654,48 @@ def run_final_steps(ctx: RunContext, artifact: Artifact, publish: Publisher,
     for step in steps[:head_length]:
         outcome = _apply_step(ctx, artifact, step, overrides)
         if outcome.status == "failed" and step.required:
-            return False
+            return None
         artifact = outcome.artifact
 
     tail = steps[head_length:]
     sync_index = next((index for index, step in enumerate(tail)
                        if step.type == "sync" and "sync" not in (overrides or {})
                        and _score_allowed(ctx, artifact, step)), None)
+    if sync_index is not None and not sync_step.will_hand_off(artifact):
+        # The job would not be queued: the synchronization is skipped and the following steps run now.
+        tail = tail[:sync_index] + tail[sync_index + 1:]
+        sync_index = None
+
     if sync_index is None:
-        _run_then_publish(ctx, artifact, tail, publish, overrides)
-        return True
+        current = artifact
+        try:
+            for step in tail:
+                current = _apply_step(ctx, current, step, overrides).artifact
+        except BaseException:
+            publish(current)
+            raise
+        final = current
+        return finalize.PendingPublication(lambda: publish(final))
 
     for step in tail[:sync_index]:
         artifact = _apply_step(ctx, artifact, step, overrides).artifact
     synced = artifact
     remaining = tail[sync_index + 1:]
+    after_sync = finalize.PendingPublication(lambda: _run_then_publish(ctx, synced, remaining, publish, overrides))
+    queue_sync = hand_off or sync_step.hand_off
 
-    def _after_sync() -> None:
-        """Run the steps that follow the synchronization, then publish.
+    def _sync_then_publish() -> None:
+        """Hand the synchronization off, its job then runs the following steps and publishes.
 
         :return: None
         """
-        _run_then_publish(ctx, synced, remaining, publish, overrides)
+        try:
+            queue_sync(ctx, synced, after_sync.run)
+        except Exception:
+            logging.exception(f'BAZARR Unable to queue the synchronization of {synced.path}')
+            after_sync.run()
 
-    sync_step.hand_off(ctx, synced, _after_sync)
-    return True
+    return finalize.PendingPublication(_sync_then_publish)
 
 
 def _run_then_publish(ctx: RunContext, artifact: Artifact, steps: tuple[Transform, ...], publish: Publisher,

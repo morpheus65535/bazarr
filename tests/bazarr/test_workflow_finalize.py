@@ -122,6 +122,51 @@ def test_record_without_message_does_not_notify(calls: list[tuple]) -> None:
     assert _names(calls) == ["store_subtitles_movie", "history_log_movie"]
 
 
+def _pending(calls: list[tuple], name: str = "publish", error: Exception | None = None) -> SimpleNamespace:
+    """Build a result whose pending publication records a call, then raises ``error`` if given."""
+    def action() -> None:
+        calls.append((name, (), {}))
+        if error is not None:
+            raise error
+    return SimpleNamespace(message="done", pending_publication=finalize.PendingPublication(action))
+
+
+def test_record_publishes_after_recording(calls: list[tuple]) -> None:
+    result = _pending(calls)
+
+    finalize.record("movie", result, 1, 7)
+    finalize.record("movie", result, 1, 7)
+
+    # Published once, after the first recording.
+    recorded = ["store_subtitles_movie", "history_log_movie", "send_notifications_movie"]
+    assert _names(calls) == recorded + ["publish"] + recorded
+
+
+def test_record_publishes_even_if_recording_raises(calls: list[tuple], monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_history(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database locked")
+
+    monkeypatch.setattr(finalize, "history_log_movie", failing_history)
+    result = _pending(calls)
+
+    with pytest.raises(RuntimeError, match="database locked"):
+        finalize.record("movie", result, 1, 7)
+
+    assert _names(calls) == ["store_subtitles_movie", "publish"]
+    assert result.pending_publication.done
+
+
+def test_complete_runs_every_result_then_raises_the_first_error(calls: list[tuple]) -> None:
+    results = [_pending(calls, "first", RuntimeError("one")), None, SimpleNamespace(),
+               _pending(calls, "second", RuntimeError("two")), _pending(calls, "third")]
+
+    with pytest.raises(RuntimeError, match="one"):
+        finalize.complete(*results)
+    finalize.complete(*results)
+
+    assert _names(calls) == ["first", "second", "third"]
+
+
 @pytest.mark.parametrize("media_type, metadata, expected", [
     ("series", EPISODE, ["notify_sonarr", "plex_refresh_item", "plex_set_episode_added_date_now",
                          "jellyfin_refresh_item", "call_external_webhook"]),
