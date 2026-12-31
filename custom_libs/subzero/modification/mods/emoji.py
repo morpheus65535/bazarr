@@ -16,8 +16,6 @@ class Emoji(SubtitleModification):
     modifies_whole_file = True
     apply_last = False
 
-    long_description = "Removes emoji characters from subtitles"
-
     def modify(self, content, debug=False, parent=None, **kwargs):
         for entry in parent.f:
             entry.text = emoji.replace_emoji(entry.text)

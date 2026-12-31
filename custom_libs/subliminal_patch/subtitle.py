@@ -49,14 +49,11 @@ class Subtitle(Subtitle_):
     plex_media_fps = None
     skip_wrong_fps = False
     wrong_fps = False
-    wrong_series = False
-    wrong_season_ep = False
     is_pack = False
     asked_for_release_group = None
     asked_for_episode = None
     uploader = None # string - uploader username
 
-    pack_data = None
     _guessed_encoding = None
     _is_valid = False
     use_original_format = False
@@ -113,23 +110,12 @@ class Subtitle(Subtitle_):
 
         return self.content
 
-    @property
-    def numeric_id(self):
-        raise NotImplemented
-
     def get_fps(self):
         """
         :return: frames per second or None if not supported
         :rtype: float
         """
         return None
-
-    def make_picklable(self):
-        """
-        some subtitle instances might have unpicklable objects stored; clean them up here
-        :return: self
-        """
-        return self
 
     def get_encoding(self):
         return self.guess_encoding()
@@ -362,10 +348,6 @@ class Subtitle(Subtitle_):
             del submods
             return content
         return None
-
-
-class ModifiedSubtitle(Subtitle):
-    id = None
 
 
 MERGED_FORMATS = {

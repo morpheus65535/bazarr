@@ -159,11 +159,6 @@ class VladoonMoooSubtitle(Subtitle):
     def id(self):
         return self.file_id
 
-    def make_picklable(self):
-        self.content = None
-        self._is_valid = False
-        return self
-
     def get_matches(self, video):
         self.matches = set()
         guess_type = "episode" if isinstance(video, Episode) else "movie"

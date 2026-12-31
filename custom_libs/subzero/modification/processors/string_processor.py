@@ -65,22 +65,3 @@ class WholeLineProcessor(MultipleLineProcessor):
                 break
 
         return content
-
-
-class MultipleWordProcessor(MultipleLineProcessor):
-    """
-    replaces words
-
-    takes a search/replace dict as first argument
-    Expects a dictionary in the form of:
-    dict = {
-        "data": {"old_value": "new_value"}
-    }
-    """
-    def process(self, content, debug=False, **kwargs):
-        words = content.split(u" ")
-        new_words = []
-        for word in words:
-            new_words.append(self.snr_dict.get(word, word))
-
-        return u" ".join(new_words)

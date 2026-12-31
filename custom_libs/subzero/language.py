@@ -3,7 +3,6 @@ from __future__ import absolute_import
 import types
 import re
 
-from babelfish.exceptions import LanguageError
 from babelfish import Language as Language_, basestr, LANGUAGE_MATRIX
 from six.moves import zip
 
@@ -41,17 +40,6 @@ ALPHA3b_LIST = list(set(filter(lambda x: x, map(lambda x: x.alpha3, LANGUAGE_MAT
                list(set(filter(lambda x: len(x) == 3, list(repl_map.keys()))))
 FULL_LANGUAGE_LIST = ALPHA2_LIST + ALPHA3b_LIST
 FULL_LANGUAGE_LIST.extend(CUSTOM_LIST)
-
-
-def language_from_stream(l):
-    if not l:
-        raise LanguageError()
-    for method in ("fromietf", "fromalpha3t", "fromalpha3b"):
-        try:
-            return getattr(Language, method)(l)
-        except (LanguageError, ValueError):
-            pass
-    raise LanguageError()
 
 
 def wrap_forced(f):

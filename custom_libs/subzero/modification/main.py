@@ -429,9 +429,3 @@ class SubtitleModifications(object):
                 entry.text = new_text
 
             new_entries.append(entry)
-
-SubMod = SubtitleModifications
-
-
-
-

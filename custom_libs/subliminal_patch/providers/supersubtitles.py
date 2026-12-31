@@ -81,9 +81,6 @@ class SuperSubtitlesSubtitle(Subtitle):
         self.is_pack = True
         self.matches = set()
 
-    def numeric_id(self):
-        return self.subtitle_id
-
     @property
     def id(self):
         return str(self.subtitle_id)

@@ -11,7 +11,6 @@ import os
 import socket
 import logging
 import requests
-import six.moves.xmlrpc_client
 import dns.resolver
 import ipaddress
 import re
@@ -30,7 +29,7 @@ from requests.cookies import cookiejar_from_dict
 from requests.structures import CaseInsensitiveDict
 from urllib3.util import connection
 from retry.api import retry_call
-from .exceptions import APIThrottled, TooManyRequests
+from .exceptions import TooManyRequests
 from .global_rate_limiter import get_throttler
 from dogpile.cache.api import NO_VALUE
 from subliminal.cache import region
@@ -117,10 +116,6 @@ class CertifiSession(TimeoutSession):
     def __init__(self):
         super(CertifiSession, self).__init__()
         self.verify = pem_file
-
-
-class NeedsCaptchaException(Exception):
-    pass
 
 
 class CFSession(CloudScraper):
@@ -274,8 +269,6 @@ class CFSession(CloudScraper):
 
 
 class RetryingSession(CertifiSession):
-    proxied_functions = ("get", "post")
-
     def __init__(self):
         super(RetryingSession, self).__init__()
 
@@ -316,70 +309,6 @@ class RetryingSession(CertifiSession):
 
 class RetryingCFSession(RetryingSession, CFSession):
     pass
-
-
-class SubZeroRequestsTransport(six.moves.xmlrpc_client.SafeTransport):
-    """
-    Drop in Transport for xmlrpclib that uses Requests instead of httplib
-
-    Based on: https://gist.github.com/chrisguitarguy/2354951#gistcomment-2388906
-
-    """
-    # change our user agent to reflect Requests
-    user_agent = "Python XMLRPC with Requests (python-requests.org)"
-    proxies = None
-
-    def __init__(self, use_https=True, verify=None, user_agent=None, timeout=10, *args, **kwargs):
-        self.verify = False if os.environ.get("SZ_DISABLE_SSL_VERIFY") else pem_file if verify is None else verify
-        self.use_https = use_https
-        self.user_agent = user_agent if user_agent is not None else self.user_agent
-        self.timeout = timeout
-        proxy = os.environ.get('SZ_HTTP_PROXY')
-        if proxy:
-            self.proxies = {
-                "http": proxy,
-                "https": proxy
-            }
-
-        six.moves.xmlrpc_client.SafeTransport.__init__(self, *args, **kwargs)
-
-    def request(self, host, handler, request_body, verbose=0):
-        """
-        Make an xmlrpc request.
-        """
-        headers = {'User-Agent': self.user_agent}
-        url = self._build_url(host, handler)
-        try:
-            resp = requests.post(url, data=request_body, headers=headers,
-                                 stream=True, timeout=self.timeout, proxies=self.proxies,
-                                 verify=self.verify)
-        except ValueError:
-            raise
-        except Exception:
-            raise  # something went wrong
-        else:
-            resp.raise_for_status()
-
-            try:
-                if 'x-ratelimit-remaining' in resp.headers and int(resp.headers['x-ratelimit-remaining']) <= 2:
-                    raise APIThrottled()
-            except ValueError:
-                logger.info('Couldn\'t parse "x-ratelimit-remaining": %r' % resp.headers['x-ratelimit-remaining'])
-
-            self.verbose = verbose
-            try:
-                return self.parse_response(resp.raw)
-            except:
-                logger.debug("Bad response data: %r", resp.raw)
-
-    def _build_url(self, host, handler):
-        """
-        Build a url for our request based on the host, handler and use_http
-        property
-        """
-        scheme = 'https' if self.use_https else 'http'
-        handler = handler[1:] if handler and handler[0] == "/" else handler
-        return '%s://%s/%s' % (scheme, host, handler)
 
 
 _orig_create_connection = connection.create_connection

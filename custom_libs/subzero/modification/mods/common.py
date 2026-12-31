@@ -22,8 +22,6 @@ class CommonFixes(SubtitleTextModification):
     exclusive = True
     order = 40
 
-    long_description = "Fix common and whitespace/punctuation issues in subtitles"
-
     processors = [
         # normalize hyphens
         NReProcessor(re.compile(r'(?u)([‑‐﹘﹣])'), u"-", name="CM_hyphens"),
@@ -141,8 +139,6 @@ class RemoveTags(SubtitleModification):
     exclusive = True
     modifies_whole_file = True
 
-    long_description = "Removes all possible style tags from the subtitle, such as font, bold, color etc."
-
     def modify(self, content, debug=False, parent=None, **kwargs):
         for entry in parent.f:
             # this actually plaintexts the entry and by re-assigning it to plaintext, it replaces \n with \N again
@@ -155,9 +151,6 @@ class ReverseRTL(SubtitleModification):
     exclusive = True
     order = 50
     languages = [Language(l) for l in ('heb', 'ara', 'fas')]
-
-    long_description = "Some playback devices don't properly handle right-to-left markers for punctuation. " \
-                       "Physically swap punctuation. Applicable to languages: hebrew, arabic, farsi, persian"
 
     processors = [
         # new? (?u)(^([\s.!?]*)(.+?)(\s*)(-?\s*)$); \5\4\3\2
@@ -181,8 +174,6 @@ class FixUppercase(SubtitleModification):
     order = 41
     mostly_uppercase = True
     apply_last = True
-
-    long_description = "Some subtitles are in all-uppercase letters. This at least makes them readable."
 
     def capitalize(self, c):
         return u"".join([s.capitalize() for s in split_upper_re.split(c)])
