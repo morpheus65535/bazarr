@@ -318,6 +318,14 @@ def test_embedded_audio_reader(mocker, mediainfo_data, video_file):
     ({"language": "jpn"}, "jpn"),
     ({"language": "por"}, "por"),
     ({"language": "por", "name": "Brazilian Portuguese"}, "pob"),
+    ({"language": "zho"}, "zho"),
+    ({"language": "zho", "name": "Chinese (Simplified)"}, "zho"),
+    ({"language": "zho", "name": "Brazilian"}, "zho"),
+    ({"language": "zho", "name": "Cantonese (Traditional)"}, "zht"),
+    ({"language": "zho", "name": "Chinese (Traditional)"}, "zht"),
+    ({"language": "zho", "name": "Chinese (Hong Kong)"}, "zht"),
+    ({"language": "zho", "name": "Chinese (Taiwan)"}, "zht"),
+    ({"language": "zho", "name": "繁體中文"}, "zht"),
 ])
 def test_handle_alpha3_accepts_string_language(track, expected):
     assert video_analyzer._handle_alpha3(track) == expected
