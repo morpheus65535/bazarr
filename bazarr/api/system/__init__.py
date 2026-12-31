@@ -16,6 +16,7 @@ from .languages import api_ns_system_languages
 from .languages_profiles import api_ns_system_languages_profiles
 from .notifications import api_ns_system_notifications
 from .jobs import api_ns_system_jobs
+from .workflows import api_ns_system_workflows
 
 api_ns_list_system = [
     api_ns_system,
@@ -34,4 +35,5 @@ api_ns_list_system = [
     api_ns_system_status,
     api_ns_system_tasks,
     api_ns_system_jobs,
+    api_ns_system_workflows,
 ]
