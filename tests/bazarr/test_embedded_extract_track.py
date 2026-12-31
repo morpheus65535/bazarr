@@ -1,4 +1,5 @@
 """Tests of the side-effect free track extraction and of the job names reported by its caller."""
+import shutil
 import subprocess
 from types import SimpleNamespace
 from unittest import mock
@@ -73,6 +74,39 @@ def test_extracts_to_the_destination_without_side_effects(media, side_effects):
     assert side_effects.mock_calls == []
 
 
+def test_mov_text_is_converted_to_srt(media, side_effects):
+    media.streams = [_stream("mov_text")]
+
+    path = embedded.extract_track(media.video, 2, lambda extension: str(media.folder / f"out.{extension}"))
+
+    assert path == str(media.folder / "out.srt")
+    assert media.commands == [["ffmpeg", "-y", "-v", "error", "-i", media.video, "-map", "0:2", "-f", "srt", path]]
+    assert side_effects.mock_calls == []
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg is not installed")
+def test_mov_text_extraction_with_real_ffmpeg(tmp_path, monkeypatch):
+    source = tmp_path / "source.srt"
+    source.write_text("1\n00:00:01,000 --> 00:00:02,500\nHello there\n\n", encoding="utf-8")
+    video = tmp_path / "movie.mp4"
+    subprocess.run([shutil.which("ffmpeg"), "-v", "error", "-i", str(source), "-c:s", "mov_text",
+                    "-metadata:s:s:0", "language=eng", str(video)],
+                   check=True)
+    # The extractor sets these paths on the fese module: restore them afterwards.
+    monkeypatch.setattr(embedded.container, "FFPROBE_PATH", "ffprobe")
+    monkeypatch.setattr(embedded.container, "FFMPEG_PATH", "ffmpeg")
+    monkeypatch.setattr(embedded, "get_binary", shutil.which)
+    monkeypatch.setattr(embedded, "set_chmod", mock.Mock())
+    track = embedded.FFprobeVideoContainer(str(video)).get_subtitles()[0]
+    assert track.codec_name == "mov_text"
+
+    path = embedded.extract_track(str(video), track.index, lambda extension: str(tmp_path / f"out.{extension}"))
+
+    with open(path, encoding="utf-8") as output:
+        content = output.read()
+    assert "00:00:01,000 --> 00:00:02,500\nHello there" in content
+
+
 def _missing_video(media):
     media.video = str(media.folder / "missing.mkv")
 
@@ -86,7 +120,8 @@ def _bitmap_track(media):
 
 
 def _unsupported_codec(media):
-    media.streams = [_stream("mov_text")]
+    # Every text codec fese knows can be extracted: stand in for one it may learn later.
+    media.streams = [SimpleNamespace(index=2, codec_name="eia_608", type="text")]
 
 
 def _ffmpeg_failure(media):
@@ -104,7 +139,7 @@ FAILURES = [
     (_bitmap_track, embedded.BitmapSubtitlesNotSupportedError,
      "Failed to extract an image-based embedded subtitles track hdmv_pgs_subtitle in {video}"),
     (_unsupported_codec, embedded.EmbeddedSubtitlesExtractionError,
-     "Failed to extract an unsupported embedded subtitles codec mov_text"),
+     "Failed to extract an unsupported embedded subtitles codec eia_608"),
     (_ffmpeg_failure, embedded.EmbeddedSubtitlesExtractionError, "Failed to extract embedded subtitles boom"),
     (_no_output, embedded.EmbeddedSubtitlesExtractionError,
      "Failed to extract embedded subtitles since file is missing: {folder}/out.srt"),

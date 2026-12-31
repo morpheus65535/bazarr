@@ -55,13 +55,18 @@ class BitmapSubtitlesNotSupportedError(EmbeddedSubtitlesExtractionError):
     """Raised when the embedded track is image/bitmap based and cannot be extracted to text."""
 
 
-# ffmpeg subtitles codec name -> external file extension. Only text-based codecs that ffmpeg
-# can copy without conversion are listed, so the original subtitles format is preserved.
+# ffmpeg subtitles codec name -> external file extension, for the text-based codecs that can be extracted.
+# The original format is preserved by copying the stream, except for the codecs of _CONVERTED_CODECS.
 _CODEC_TO_EXTENSION = {
     "ass": "ass",
+    "mov_text": "srt",
     "subrip": "srt",
     "webvtt": "vtt",
 }
+
+# Codecs without an external file format of their own (MP4 timed text): a stream copy cannot produce a
+# subtitles file, so ffmpeg converts them.
+_CONVERTED_CODECS = {"mov_text"}
 
 
 def _language_from_alpha2(code2):
@@ -85,7 +90,9 @@ def _extraction_error(error: Exception, job_name: str) -> Exception:
 
 
 def extract_track(video_path: str, track_id: int, build_destination: Callable[[str], str]) -> str:
-    """Extract one embedded subtitles track of a video file, preserving its original format.
+    """Extract one embedded subtitles track of a video file.
+
+    The original format is preserved, except for ``mov_text`` tracks which are converted to SRT.
 
     Only the subtitles file is written (and given the configured permissions): there is no database
     access, indexing, history, event, notification, job update, media server refresh or webhook.
@@ -131,8 +138,12 @@ def extract_track(video_path: str, track_id: int, build_destination: Callable[[s
 
     subtitles_path = build_destination(extension)
 
-    # Extract the track with ffmpeg, copying the stream to preserve its original format
-    command = [container.FFMPEG_PATH, "-y", "-v", "error", "-i", video_path] + stream.copy_args(subtitles_path)
+    # Extract the track with ffmpeg, copying the stream to preserve its original format whenever possible
+    if stream.codec_name in _CONVERTED_CODECS:
+        stream_args = stream.convert_args(extension, subtitles_path)
+    else:
+        stream_args = stream.copy_args(subtitles_path)
+    command = [container.FFMPEG_PATH, "-y", "-v", "error", "-i", video_path] + stream_args
     logging.debug(f"BAZARR extracting embedded subtitles track {stream.index} ({stream.codec_name}) "
                   f"to {subtitles_path}")
     try:
@@ -420,8 +431,8 @@ def extract_embedded_subtitle(subtitles_id: int, media_type: str, job_id: int | 
 
     Look up the subtitles record identified by ``subtitles_id`` (the primary key of the row in
     the episodes/movies subtitles table), locate its embedded track in the media file and extract
-    it with ffmpeg -- preserving the original format and extension -- saving it following the
-    user's subtitles location settings, then record it (index, history, Apprise) and publish it
+    it with ffmpeg -- preserving the original format and extension, except ``mov_text`` which is
+    converted to SRT -- saving it following the user's subtitles location settings, then record it (index, history, Apprise) and publish it
     (arr, media servers, external webhook). It is published even if recording it fails.
 
     :param subtitles_id: primary key of the subtitles record to extract
