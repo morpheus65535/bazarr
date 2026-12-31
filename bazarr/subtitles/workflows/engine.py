@@ -375,7 +375,8 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
     """
     try:
         if attempt.source == "embedded" and attempt.translate_transform is not None:
-            # The extractor saves and indexes the source itself; only the translation is returned.
+            # The extracted track is removed after use, or kept and recorded by the step itself: only the
+            # translation is returned.
             artifacts = EmbeddedSource().fetch(ctx, attempt)
             return SaveResult(artifacts, bool(artifacts))
         source = EmbeddedSource() if attempt.source == "embedded" else ProvidersSource()

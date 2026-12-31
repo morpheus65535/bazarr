@@ -56,10 +56,14 @@ def test_find_embedded_fallback_source_ignores_unindexed_or_other_language_track
 
 
 def test_embedded_fallback_uses_shared_extractor_then_translates(mocker):
-    extract = mocker.patch(
-        "subtitles.embedded.extract_embedded_subtitle",
-        return_value="/media/movie.en.extracted.srt",
-    )
+    extracted = {}
+
+    def extract_source(subtitles_id, media_type, directory, job_id=None):
+        extracted["path"] = f"{directory}/movie.en.srt"
+        return SimpleNamespace(path=extracted["path"])
+
+    extract = mocker.patch("subtitles.embedded.extract_embedded_source", side_effect=extract_source)
+    keep = mocker.patch("subtitles.embedded.keep_extracted_track")
     translate = mocker.patch(
         "subtitles.workflows.steps.embedded.translate_fallback_source",
         return_value="/media/movie.fr.srt",
@@ -80,18 +84,17 @@ def test_embedded_fallback_uses_shared_extractor_then_translates(mocker):
         sports_event_id=None,
         original_format=False,
         job_id=123,
+        keep_source=False,
     )
 
     assert result == "/media/movie.fr.srt"
-    extract.assert_called_once_with(
-        subtitles_id=7,
-        media_type="movie",
-        job_id=123,
-        filename_suffix=".extracted",
-    )
+    assert extract.call_count == 1
+    assert (extract.call_args.kwargs["subtitles_id"], extract.call_args.kwargs["media_type"],
+            extract.call_args.kwargs["job_id"]) == (7, "movie", 123)
+    keep.assert_not_called()
     translate.assert_called_once_with(
         video_path="/media/movie.mkv",
-        source_srt_file="/media/movie.en.extracted.srt",
+        source_srt_file=extracted["path"],
         from_lang="en",
         to_lang="fr",
         forced=False,
@@ -109,7 +112,7 @@ def test_embedded_fallback_uses_shared_extractor_then_translates(mocker):
 
 def test_embedded_fallback_without_job_id_queues_combined_operation(mocker):
     enqueue = mocker.patch("subtitles.workflows.steps.embedded.jobs_queue.add_job_from_function", return_value=1)
-    extract = mocker.patch("subtitles.embedded.extract_embedded_subtitle")
+    extract = mocker.patch("subtitles.embedded.extract_embedded_source")
     translate = mocker.patch("subtitles.workflows.steps.embedded.translate_fallback_source")
 
     result = _extract_and_translate_embedded_fallback(
@@ -222,6 +225,8 @@ def test_generate_subtitles_uses_embedded_fallback_when_providers_miss(mocker):
         sports_event_id=None,
         original_format=False,
         job_id=99,
+        # The default workflow does not keep the extracted track (gap fix G9).
+        keep_source=False,
     )
 
 

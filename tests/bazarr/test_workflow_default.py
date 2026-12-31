@@ -88,8 +88,9 @@ def test_automatic_origins_follow_the_full_flow(everything, origin, media_type):
         assert attempt.missing_days == 0
     for transform in (a.translate_transform for a in workflow.attempts[2:]):
         assert transform.from_language is None
-        assert transform.keep_source
         assert transform.max_score == ScoreCondition()
+    # A downloaded source is kept; an extracted embedded track is removed once translated.
+    assert [a.translate_transform.keep_source for a in workflow.attempts[2:]] == [True, False]
     assert _ids(workflow.final_steps) == ["mods", "sync", "command"]
 
 

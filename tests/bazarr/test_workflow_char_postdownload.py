@@ -804,11 +804,12 @@ def test_translator_history_row(harness: Harness, media_type: str) -> None:
         assert row.radarrId == RADARR_ID
 
 
-def test_translated_embedded_result_gets_no_post_download_step_but_the_extraction_does(harness: Harness) -> None:
-    # When no source is found online, the indexed embedded English track is extracted (ffprobe then ffmpeg) to
-    # name.en.extracted.srt and translated. The extraction itself is indexed, written to history (action 7),
-    # notified through Apprise and refreshed in Sonarr, Plex, Jellyfin and the webhook (with media type
-    # "episode"). The translated result only gets its action 6 history row and indexing: no sync, no command.
+def test_translated_embedded_result_gets_no_post_download_step_and_the_extraction_none_at_all(
+        harness: Harness) -> None:
+    # When no source is found online, the indexed embedded English track is extracted (ffprobe then ffmpeg) under
+    # its normal name into a temporary folder and translated. The default workflow does not keep it (gap fix G9):
+    # it is removed, with no indexing, history, Apprise, Sonarr, Plex, Jellyfin or webhook. The translated
+    # result only gets its action 6 history row and indexing: no sync, no command.
     from app.database import TableEpisodesSubtitles
 
     _enable_everything_for_translation(harness)
@@ -819,25 +820,90 @@ def test_translated_embedded_result_gets_no_post_download_step_but_the_extractio
 
     result = _manual_item_search("series", language="fr")
 
-    extracted = f"{Path(harness.videos['series']).stem}.en.extracted.srt"
+    extracted = _subtitle_name(harness, "series", "en")
     assert result == ("", 204)
     assert harness.events == [
         ("provider", "fra"),
         ("provider", "eng"),
         ("ffprobe",),
         ("ffmpeg", extracted),
+        ("history", "table_history"),
+        ("index", "series", EPISODE_ID),
+    ]
+    assert harness.pending_jobs() == []
+    rows = harness.history_rows("series")
+    assert [(row.action, row.language, row.score) for row in rows] == [(6, "fr", 180)]
+    assert os.path.basename(rows[0].subtitles_path) == _subtitle_name(harness, "series", "fr")
+    folder = os.path.dirname(harness.videos["series"])
+    assert not os.path.exists(os.path.join(folder, extracted))
+    assert not [name for name in os.listdir(folder) if ".extracted." in name]
+
+
+def _keep_embedded_source(harness: Harness) -> None:
+    # A custom translate step that keeps its source; the default workflow does not.
+    import subtitles.workflows.default as default
+    from subtitles.workflows.model import ScoreCondition, Transform
+
+    harness.monkeypatch.setattr(default, "_translate", lambda step_id, keep_source=True: Transform(
+        id=step_id, type="translate", max_score=ScoreCondition(), keep_source=True))
+
+
+def _seed_embedded_english(harness: Harness) -> None:
+    from app.database import TableEpisodesSubtitles
+
+    with harness.engine.begin() as connection:
+        connection.execute(insert(TableEpisodesSubtitles).values(
+            language="en", hi=False, forced=False, path=None, embedded_track_id=2, sonarrEpisodeId=EPISODE_ID,
+            sonarrSeriesId=SERIES_ID))
+
+
+def test_kept_embedded_source_gets_its_normal_name_then_is_recorded_and_published(harness: Harness) -> None:
+    # Gap fix G9: a translate step keeping its source keeps the extracted track as name.en.srt (no .extracted),
+    # recorded (index, history action 7, Apprise) then published (Sonarr, Plex, Jellyfin, webhook), before the
+    # translation. The temporary copy is removed.
+    _enable_everything_for_translation(harness)
+    _keep_embedded_source(harness)
+    _seed_embedded_english(harness)
+
+    result = _manual_item_search("series", language="fr")
+
+    kept = _subtitle_name(harness, "series", "en")
+    assert result == ("", 204)
+    assert harness.events == [
+        ("provider", "fra"),
+        ("provider", "eng"),
+        ("ffprobe",),
+        ("ffmpeg", kept),
         ("index", "series", EPISODE_ID),
         ("history", "table_history"),
         ("apprise", _apprise_body("series", "English subtitles extracted from embedded track 2.")),
         ("arr", "RescanSeries", SERIES_ID),
         ("plex", "tt1", False),
         ("jellyfin", "tt1", False),
-        ("webhook", "episode", extracted),
+        ("webhook", "episode", kept),
         ("history", "table_history"),
         ("index", "series", EPISODE_ID),
     ]
-    assert harness.pending_jobs() == []
     rows = harness.history_rows("series")
     assert [(row.action, row.language, row.score) for row in rows] == [(7, "en", 360), (6, "fr", 180)]
-    assert os.path.basename(rows[0].subtitles_path) == extracted
-    assert os.path.basename(rows[1].subtitles_path) == _subtitle_name(harness, "series", "fr")
+    folder = os.path.dirname(harness.videos["series"])
+    assert rows[0].subtitles_path == os.path.join(folder, kept)
+    assert Path(folder, kept).read_text(encoding="utf-8") == SRT
+    assert not [name for name in os.listdir(folder) if ".extracted." in name]
+
+
+def test_kept_embedded_source_never_replaces_an_existing_file(harness: Harness) -> None:
+    # The name is taken: the existing file is kept, the extracted track is only translated, then removed.
+    _enable_everything_for_translation(harness)
+    _keep_embedded_source(harness)
+    _seed_embedded_english(harness)
+    folder = os.path.dirname(harness.videos["series"])
+    existing = Path(folder, _subtitle_name(harness, "series", "en"))
+    existing.write_text("existing", encoding="utf-8")
+
+    _manual_item_search("series", language="fr")
+
+    assert existing.read_text(encoding="utf-8") == "existing"
+    assert harness.events[-2:] == [("history", "table_history"), ("index", "series", EPISODE_ID)]
+    assert not any(event[0] in ("apprise", "arr", "plex", "jellyfin", "webhook") for event in harness.events)
+    assert [row.action for row in harness.history_rows("series")] == [6]

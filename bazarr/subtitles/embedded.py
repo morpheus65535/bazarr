@@ -2,8 +2,10 @@
 
 import logging
 import os
+import shutil
 import subprocess
-from typing import Callable
+from dataclasses import dataclass
+from typing import Any, Callable
 
 from fese import container, FFprobeVideoContainer
 from subzero.language import Language
@@ -150,32 +152,33 @@ def extract_track(video_path: str, track_id: int, build_destination: Callable[[s
     return subtitles_path
 
 
-def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_suffix=''):
-    """Extract an embedded subtitles track to an external subtitles file.
+@dataclass(frozen=True)
+class ExtractedTrack:
+    """An embedded track extracted to a file, with what is needed to keep it under its normal name.
 
-    Look up the subtitles record identified by ``subtitles_id`` (the primary key of the row in
-    the episodes/movies subtitles table), locate its embedded track in the media file and extract
-    it with ffmpeg -- preserving the original format and extension -- saving it following the
-    user's subtitles location settings, then reindex it.
-
-    :param subtitles_id: primary key of the subtitles record to extract
-    :param media_type: "episode", "movie" or "sports"
-    :param job_id: the job id of the job that is extracting the subtitles
-    :param filename_suffix: optional suffix to add before the extracted file extension
-    :returns: the path of the extracted subtitles file
-    :raises SubtitlesNotFoundError: no matching subtitles record was found
-    :raises NotAnEmbeddedSubtitlesError: the record points to an external subtitles file
-    :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
-    :raises EmbeddedSubtitlesExtractionError: any other extraction failure
-    :raises OSError: the media file is missing or ffmpeg cannot write the output file
+    :ivar path: path of the extracted file.
+    :ivar media_type: ``episode``, ``movie`` or ``sports``.
+    :ivar record: the subtitles record joined with its media, as :func:`_load_embedded_record` returns it.
+    :ivar video_path: local path of the video file.
+    :ivar media_id: Sonarr episode id, Radarr movie id or Sportarr event id.
     """
-    if not job_id:
-        jobs_queue.add_job_from_function("Extracting embedded subtitles", is_progress=False)
-        return False
 
-    # Look up the subtitles record together with its media file path
+    path: str
+    media_type: str
+    record: Any
+    video_path: str
+    media_id: int
+
+
+def _query_subtitles_record(subtitles_id: int, media_type: str) -> Any:
+    """Read a subtitles record joined with the media it belongs to.
+
+    :param subtitles_id: primary key of the subtitles record.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :returns: the row, or ``None`` if there is no such record.
+    """
     if media_type == 'episode':
-        data = database.execute(
+        return database.execute(
             select(TableEpisodesSubtitles.embedded_track_id,
                    TableEpisodesSubtitles.language,
                    TableEpisodesSubtitles.forced,
@@ -195,8 +198,8 @@ def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_su
             .join(TableShows, TableShows.sonarrSeriesId == TableEpisodes.sonarrSeriesId)
             .where(TableEpisodesSubtitles.id == subtitles_id)) \
             .first()
-    elif media_type == 'sports':
-        data = database.execute(
+    if media_type == 'sports':
+        return database.execute(
             select(TableSportsEventsSubtitles.embedded_track_id,
                    TableSportsEventsSubtitles.language,
                    TableSportsEventsSubtitles.forced,
@@ -212,96 +215,116 @@ def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_su
             .join(TableSportsLeagues, TableSportsLeagues.sportarrLeagueId == TableSportsEvents.sportarrLeagueId)
             .where(TableSportsEventsSubtitles.id == subtitles_id)) \
             .first()
-    else:
-        data = database.execute(
-            select(TableMoviesSubtitles.embedded_track_id,
-                   TableMoviesSubtitles.language,
-                   TableMoviesSubtitles.forced,
-                   TableMoviesSubtitles.hi,
-                   TableMoviesSubtitles.radarrId,
-                   TableMovies.path,
-                   TableMovies.title,
-                   TableMovies.year,
-                   TableMovies.imdbId,
-                   TableMovies.tmdbId,
-                   TableMovies.audio_language,)
-            .join(TableMovies, TableMovies.radarrId == TableMoviesSubtitles.radarrId)
-            .where(TableMoviesSubtitles.id == subtitles_id)) \
-            .first()
+    return database.execute(
+        select(TableMoviesSubtitles.embedded_track_id,
+               TableMoviesSubtitles.language,
+               TableMoviesSubtitles.forced,
+               TableMoviesSubtitles.hi,
+               TableMoviesSubtitles.radarrId,
+               TableMovies.path,
+               TableMovies.title,
+               TableMovies.year,
+               TableMovies.imdbId,
+               TableMovies.tmdbId,
+               TableMovies.audio_language,)
+        .join(TableMovies, TableMovies.radarrId == TableMoviesSubtitles.radarrId)
+        .where(TableMoviesSubtitles.id == subtitles_id)) \
+        .first()
 
+
+def _load_embedded_record(subtitles_id: int, media_type: str, job_id: int | None) -> tuple[Any, str, int]:
+    """Read an embedded subtitles record and resolve its video file, naming the job after the media.
+
+    :param subtitles_id: primary key of the subtitles record.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :param job_id: id of the running job, renamed to describe the extraction or its failure.
+    :returns: the record, the local path of the video file and the media id.
+    :raises SubtitlesNotFoundError: no matching subtitles record was found.
+    :raises NotAnEmbeddedSubtitlesError: the record points to an external subtitles file.
+    """
+    data = _query_subtitles_record(subtitles_id, media_type)
     if not data:
         jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract a non-existing subtitles record "
                                                                f"{subtitles_id}")
         raise SubtitlesNotFoundError(f"No {media_type} subtitles record found with id {subtitles_id}")
-    else:
-        if media_type == 'episode':
-            media_title = f'{data.seriesTitle} - S{data.season:02d}E{data.episode:02d} - {data.title}'
-        elif media_type == 'sports':
-            part = f' - {data.partName}' if data.partName else ''
-            media_title = f'{data.leagueTitle} - {data.title}{part}'
-        else:
-            media_title = f'{data.title} ({data.year})'
 
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Extracting embedded subtitles for {media_title}")
+    if media_type == 'episode':
+        media_title = f'{data.seriesTitle} - S{data.season:02d}E{data.episode:02d} - {data.title}'
+    elif media_type == 'sports':
+        part = f' - {data.partName}' if data.partName else ''
+        media_title = f'{data.leagueTitle} - {data.title}{part}'
+    else:
+        media_title = f'{data.title} ({data.year})'
+    jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Extracting embedded subtitles for {media_title}")
 
     if data.embedded_track_id is None:
         jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract a non-embedded subtitles track "
                                                                f"{subtitles_id}")
         raise NotAnEmbeddedSubtitlesError(f"Subtitles record {subtitles_id} is not an embedded track")
 
-    # Resolve the local media file path
     if media_type == 'episode':
-        video_path = path_mappings.path_replace(data.path)
-        media_id = data.sonarrEpisodeId
-    elif media_type == 'sports':
-        video_path = path_mappings.path_replace_sports(data.path)
-        media_id = data.sportsEventId
-    else:
-        video_path = path_mappings.path_replace_movie(data.path)
-        media_id = data.radarrId
+        return data, path_mappings.path_replace(data.path), data.sonarrEpisodeId
+    if media_type == 'sports':
+        return data, path_mappings.path_replace_sports(data.path), data.sportsEventId
+    return data, path_mappings.path_replace_movie(data.path), data.radarrId
 
-    def build_destination(extension: str) -> str:
-        """Build the destination path following the user's subtitles location settings.
 
-        :param extension: extension of the extracted subtitles file, without the leading dot
-        :returns: the path the track must be extracted to
-        """
-        subtitles_path = get_subtitle_path(video_path,
-                                           language=_language_from_alpha2(data.language),
-                                           extension=f".{extension}",
-                                           forced_tag=data.forced,
-                                           hi_tag=data.hi,
-                                           m49_language_tag=settings.general.use_m49_language_tag)
-        target_folder = get_target_folder(video_path)
-        if target_folder:
-            subtitles_path = os.path.join(target_folder, os.path.basename(subtitles_path))
-        if filename_suffix:
-            filename, extension = os.path.splitext(subtitles_path)
-            subtitles_path = f'{filename}{filename_suffix}{extension}'
-        return subtitles_path
+def _subtitles_destination(video_path: str, data: Any, extension: str) -> str:
+    """Build the normal path of an extracted track, following the user's subtitles location settings.
 
+    :param video_path: local path of the video file.
+    :param data: the subtitles record.
+    :param extension: extension of the subtitles file, without the leading dot.
+    :returns: the path of the subtitles file.
+    """
+    subtitles_path = get_subtitle_path(video_path,
+                                       language=_language_from_alpha2(data.language),
+                                       extension=f".{extension}",
+                                       forced_tag=data.forced,
+                                       hi_tag=data.hi,
+                                       m49_language_tag=settings.general.use_m49_language_tag)
+    target_folder = get_target_folder(video_path)
+    if target_folder:
+        subtitles_path = os.path.join(target_folder, os.path.basename(subtitles_path))
+    return subtitles_path
+
+
+def _extract_reporting_failure(video_path: str, track_id: int, build_destination: Callable[[str], str],
+                               job_id: int | None) -> str:
+    """Extract a track with :func:`extract_track`, naming the job after a known failure.
+
+    :param video_path: local path of the video file.
+    :param track_id: ffprobe stream index of the subtitles track.
+    :param build_destination: called with the extension of the track, returns the path to extract it to.
+    :param job_id: id of the running job.
+    :returns: the path of the extracted file.
+    :raises EmbeddedSubtitlesExtractionError: the extraction failed.
+    :raises OSError: the media file is missing or ffmpeg cannot write the output file.
+    """
     try:
-        subtitles_path = extract_track(video_path, data.embedded_track_id, build_destination)
+        return extract_track(video_path, track_id, build_destination)
     except (EmbeddedSubtitlesExtractionError, OSError) as error:
         job_name = getattr(error, 'job_name', None)
         if job_name:
             jobs_queue.update_job_name(job_id=job_id, new_job_name=job_name)
         raise
 
+
+def _record_and_publish(data: Any, media_type: str, media_id: int, video_path: str, subtitles_path: str,
+                        job_id: int | None) -> None:
+    """Record an extracted subtitles file (index, history, Apprise), then publish it (arr, media servers, webhook).
+
+    The publication runs even if recording raised, so the file is never left unannounced; the recording error
+    is raised afterwards.
+
+    :param data: the subtitles record.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :param media_id: Sonarr episode id, Radarr movie id or Sportarr event id.
+    :param video_path: local path of the video file.
+    :param subtitles_path: path of the extracted subtitles file.
+    :param job_id: id of the running job, renamed once done.
+    """
     language = _language_from_alpha2(data.language)
-
-    # Reindex the newly created external subtitles and notify the UI
-    if media_type == 'episode':
-        store_subtitles(media_id)
-        event_stream(type=media_type, payload=media_id)
-    elif media_type == 'sports':
-        store_subtitles_sports(media_id)
-        event_stream(type='sports-event', payload=media_id)
-    else:
-        store_subtitles_movie(media_id)
-        event_stream(type=media_type, payload=media_id)
-
-    # Log the extraction to the history database (action 7 == extracted)
     modifier = " HI" if data.hi else " forced" if data.forced else ""
     if media_type == 'episode':
         reversed_video_path = path_mappings.path_replace_reverse(video_path)
@@ -325,56 +348,162 @@ def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_su
         reversed_subtitles_path=reversed_subtitles_path,
         hearing_impaired=data.hi)
 
-    if media_type == 'episode':
-        history_log(7, data.sonarrSeriesId, media_id, result, fake_score=MAX_SCORES['episode'])
-        event_stream(type="episode-history")
-    elif media_type == 'sports':
-        # A sports event is scored as an episode.
-        history_log_sports(7, data.sportarrLeagueId, media_id, result, fake_score=MAX_SCORES['episode'])
-        event_stream(type="sports-event-history")
-    else:
-        history_log_movie(7, media_id, result, fake_score=MAX_SCORES['movie'])
-        event_stream(type="movie-history")
+    try:
+        # Reindex the newly created external subtitles and notify the UI
+        if media_type == 'episode':
+            store_subtitles(media_id)
+            event_stream(type=media_type, payload=media_id)
+        elif media_type == 'sports':
+            store_subtitles_sports(media_id)
+            event_stream(type='sports-event', payload=media_id)
+        else:
+            store_subtitles_movie(media_id)
+            event_stream(type=media_type, payload=media_id)
 
-    # Notify apprise
-    if media_type == 'episode':
-        send_notifications(data.sonarrSeriesId, media_id, result.message)
-    elif media_type == 'sports':
-        send_notifications_sports(data.sportarrLeagueId, media_id, result.message)
-    else:
-        send_notifications_movie(media_id, result.message)
+        # Log the extraction to the history database (action 7 == extracted)
+        if media_type == 'episode':
+            history_log(7, data.sonarrSeriesId, media_id, result, fake_score=MAX_SCORES['episode'])
+            event_stream(type="episode-history")
+        elif media_type == 'sports':
+            # A sports event is scored as an episode.
+            history_log_sports(7, data.sportarrLeagueId, media_id, result, fake_score=MAX_SCORES['episode'])
+            event_stream(type="sports-event-history")
+        else:
+            history_log_movie(7, media_id, result, fake_score=MAX_SCORES['movie'])
+            event_stream(type="movie-history")
 
-    # Notify media downloader so they update their library so the newly extracted subtitles are picked up.
-    # Sportarr does not index subtitles, so it is not notified.
-    if media_type == 'episode':
-        notify_sonarr(data.sonarrSeriesId)
-    elif media_type != 'sports':
-        notify_radarr(media_id)
+        # Notify apprise
+        if media_type == 'episode':
+            send_notifications(data.sonarrSeriesId, media_id, result.message)
+        elif media_type == 'sports':
+            send_notifications_sports(data.sportarrLeagueId, media_id, result.message)
+        else:
+            send_notifications_movie(media_id, result.message)
+    finally:
+        # Notify media downloader so they update their library so the newly extracted subtitles are picked up.
+        # Sportarr does not index subtitles, so it is not notified.
+        if media_type == 'episode':
+            notify_sonarr(data.sonarrSeriesId)
+        elif media_type != 'sports':
+            notify_radarr(media_id)
 
-    # Refresh the media servers so the newly extracted subtitles are picked up
-    if media_type == 'episode':
-        if settings.general.use_plex and settings.plex.update_series_library:
-            plex_refresh_item(data.imdbId, is_movie=False, season=data.season, episode=data.episode)
-        if settings.general.use_jellyfin and settings.jellyfin.update_series_library:
-            jellyfin_refresh_item(data.imdbId, is_movie=False, season=data.season, episode=data.episode,
-                                  tvdb_id=data.tvdbId)
-    elif media_type == 'sports':
-        refresh_sports_media_servers(video_path)
-    else:
-        if settings.general.use_plex and settings.plex.update_movie_library:
-            plex_refresh_item(data.imdbId, is_movie=True)
-        if settings.general.use_jellyfin and settings.jellyfin.update_movie_library:
-            jellyfin_refresh_item(data.imdbId, is_movie=True, tmdb_id=data.tmdbId)
+        # Refresh the media servers so the newly extracted subtitles are picked up
+        if media_type == 'episode':
+            if settings.general.use_plex and settings.plex.update_series_library:
+                plex_refresh_item(data.imdbId, is_movie=False, season=data.season, episode=data.episode)
+            if settings.general.use_jellyfin and settings.jellyfin.update_series_library:
+                jellyfin_refresh_item(data.imdbId, is_movie=False, season=data.season, episode=data.episode,
+                                      tvdb_id=data.tvdbId)
+        elif media_type == 'sports':
+            refresh_sports_media_servers(video_path)
+        else:
+            if settings.general.use_plex and settings.plex.update_movie_library:
+                plex_refresh_item(data.imdbId, is_movie=True)
+            if settings.general.use_jellyfin and settings.jellyfin.update_movie_library:
+                jellyfin_refresh_item(data.imdbId, is_movie=True, tmdb_id=data.tmdbId)
 
-    # Call external webhook after all processing is complete if enabled
-    call_external_webhook(
-        subtitle_path=subtitles_path,
-        media_path=video_path,
-        language=language,
-        media_type=media_type,
-        action_type='add'
-    )
+        # Call external webhook after all processing is complete if enabled
+        call_external_webhook(
+            subtitle_path=subtitles_path,
+            media_path=video_path,
+            language=language,
+            media_type=media_type,
+            action_type='add'
+        )
 
     logging.debug(f"BAZARR extracted embedded subtitles to {subtitles_path}")
     jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Extracted {subtitles_path}")
+
+
+def extract_embedded_subtitle(subtitles_id: int, media_type: str, job_id: int | None = None) -> str | bool:
+    """Extract an embedded subtitles track to an external subtitles file.
+
+    Look up the subtitles record identified by ``subtitles_id`` (the primary key of the row in
+    the episodes/movies subtitles table), locate its embedded track in the media file and extract
+    it with ffmpeg -- preserving the original format and extension -- saving it following the
+    user's subtitles location settings, then record it (index, history, Apprise) and publish it
+    (arr, media servers, external webhook). It is published even if recording it fails.
+
+    :param subtitles_id: primary key of the subtitles record to extract
+    :param media_type: "episode", "movie" or "sports"
+    :param job_id: the job id of the job that is extracting the subtitles
+    :returns: the path of the extracted subtitles file; ``False`` when the extraction was queued as a job
+    :raises SubtitlesNotFoundError: no matching subtitles record was found
+    :raises NotAnEmbeddedSubtitlesError: the record points to an external subtitles file
+    :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
+    :raises EmbeddedSubtitlesExtractionError: any other extraction failure
+    :raises OSError: the media file is missing or ffmpeg cannot write the output file
+    """
+    if not job_id:
+        jobs_queue.add_job_from_function("Extracting embedded subtitles", is_progress=False)
+        return False
+
+    data, video_path, media_id = _load_embedded_record(subtitles_id, media_type, job_id)
+    subtitles_path = _extract_reporting_failure(
+        video_path, data.embedded_track_id,
+        lambda extension: _subtitles_destination(video_path, data, extension), job_id)
+    _record_and_publish(data, media_type, media_id, video_path, subtitles_path, job_id)
     return subtitles_path
+
+
+def extract_embedded_source(subtitles_id: int, media_type: str, directory: str,
+                            job_id: int | None = None) -> ExtractedTrack:
+    """Extract an embedded subtitles track into a temporary folder, to be used as a translation source.
+
+    The file gets the basename it would have next to the media, inside ``directory``. Nothing else happens:
+    no indexing, history, notification, refresh or webhook. The caller removes the folder, or keeps the file
+    with :func:`keep_extracted_track`.
+
+    :param subtitles_id: primary key of the subtitles record to extract.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :param directory: existing temporary folder the track is extracted to.
+    :param job_id: id of the running job, renamed to describe the extraction or its failure.
+    :returns: the extracted track.
+    :raises SubtitlesNotFoundError: no matching subtitles record was found.
+    :raises NotAnEmbeddedSubtitlesError: the record points to an external subtitles file.
+    :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based.
+    :raises EmbeddedSubtitlesExtractionError: any other extraction failure.
+    :raises OSError: the media file is missing or ffmpeg cannot write the output file.
+    """
+    data, video_path, media_id = _load_embedded_record(subtitles_id, media_type, job_id)
+    path = _extract_reporting_failure(
+        video_path, data.embedded_track_id,
+        lambda extension: os.path.join(directory,
+                                       os.path.basename(_subtitles_destination(video_path, data, extension))),
+        job_id)
+    return ExtractedTrack(path=path, media_type=media_type, record=data, video_path=video_path, media_id=media_id)
+
+
+def keep_extracted_track(track: ExtractedTrack, job_id: int | None = None) -> str | None:
+    """Copy a temporarily extracted track to its normal path, then record and publish it.
+
+    An existing file at the normal path is never replaced: it is kept, and the extracted track is neither
+    copied, recorded nor published. The temporary file is left for the caller to remove.
+
+    :param track: the track extracted by :func:`extract_embedded_source`.
+    :param job_id: id of the running job.
+    :returns: the normal path the track was kept at, or ``None`` if a file already existed there.
+    :raises OSError: the file cannot be copied; a partial copy is removed.
+    """
+    extension = os.path.splitext(track.path)[1].lstrip('.')
+    destination = _subtitles_destination(track.video_path, track.record, extension)
+    try:
+        # Exclusive creation: a file created meanwhile at the destination is not replaced either.
+        target = open(destination, 'xb')
+    except FileExistsError:
+        logging.info(f"BAZARR is not keeping the extracted embedded subtitles: {destination} already exists")
+        return None
+
+    try:
+        with target, open(track.path, 'rb') as source:
+            shutil.copyfileobj(source, target)
+    except BaseException:
+        try:
+            os.remove(destination)
+        except OSError:
+            pass
+        raise
+
+    set_chmod(destination)
+    _record_and_publish(track.record, track.media_type, track.media_id, track.video_path, destination, job_id)
+    return destination

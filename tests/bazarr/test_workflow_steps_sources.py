@@ -1,6 +1,7 @@
 # coding=utf-8
 """Providers and embedded sources and translate step of the subtitle workflows."""
 import logging
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -134,18 +135,53 @@ def test_embedded_searches_the_embedded_pool(boundaries, mocker):
     assert ctx.found_sources == {"e"}
 
 
+def _extraction(mocker):
+    """Replace the temporary extraction: the track is written to the given folder, as the extractor does."""
+    track = {}
+
+    def extract(subtitles_id, media_type, directory, job_id=None):
+        path = f"{directory}/Movie.en.srt"
+        with open(path, "w") as handle:
+            handle.write("source")
+        track["path"] = path
+        return SimpleNamespace(path=path)
+
+    return SimpleNamespace(
+        track=track,
+        extract=mocker.patch("subtitles.embedded.extract_embedded_source", side_effect=extract),
+        keep=mocker.patch("subtitles.embedded.keep_extracted_track", return_value="/media/Movie.en.srt"))
+
+
+@pytest.mark.parametrize("keep_source", [True, False])
 @pytest.mark.parametrize("translator_error", [None, RuntimeError("down")])
-def test_embedded_translating_attempt_extracts_then_translates(boundaries, mocker, translator_error):
+def test_embedded_translating_attempt_extracts_then_translates(boundaries, mocker, translator_error, keep_source):
     mocker.patch(f"{EMBEDDED}.get_subtitles", return_value=[{"id": 7, "code3": "eng", "embedded_track_id": 3}])
-    extract = mocker.patch("subtitles.embedded.extract_embedded_subtitle",
-                           return_value="/media/Movie.en.extracted.srt")
-    boundaries.translate.side_effect = translator_error
+    extraction = _extraction(mocker)
+    present = []
+
+    def translate(**kwargs):
+        present.append(os.path.isfile(kwargs["source_srt_file"]))
+        if translator_error:
+            raise translator_error
+        return "/media/Movie.fr.srt"
+
+    boundaries.translate.side_effect = translate
     ctx = _context()
+    translation = Transform(id="t", type="translate", max_score=ScoreCondition(), from_language="en",
+                            keep_source=keep_source)
 
-    artifacts = EmbeddedSource().fetch(ctx, Attempt(id="e", source="embedded", transforms=(TRANSLATION,)))
+    artifacts = EmbeddedSource().fetch(ctx, Attempt(id="e", source="embedded", transforms=(translation,)))
 
-    extract.assert_called_once_with(subtitles_id=7, media_type="movie", job_id=9, filename_suffix=".extracted")
-    assert boundaries.translate.call_args.kwargs["source_srt_file"] == "/media/Movie.en.extracted.srt"
+    assert extraction.extract.call_args.kwargs["subtitles_id"] == 7
+    assert extraction.extract.call_args.kwargs["media_type"] == "movie"
+    assert extraction.extract.call_args.kwargs["job_id"] == 9
+    source = extraction.track["path"]
+    assert boundaries.translate.call_args.kwargs["source_srt_file"] == source
+    # The temporary source existed while translating, and is removed afterwards, whatever the outcome.
+    assert present == [True]
+    assert not os.path.exists(os.path.dirname(source))
+    # Kept under its normal name (before translating) only if the step keeps its source.
+    assert extraction.keep.call_count == (1 if keep_source else 0)
     assert ctx.found_sources == {"e"}
     if translator_error:
         assert artifacts == []
@@ -234,13 +270,27 @@ def test_translate_step_lets_a_cancellation_through(boundaries, caplog):
 
 def test_embedded_translating_attempt_lets_a_cancellation_through(boundaries, mocker, caplog):
     mocker.patch(f"{EMBEDDED}.get_subtitles", return_value=[{"id": 7, "code3": "eng", "embedded_track_id": 3}])
-    mocker.patch("subtitles.embedded.extract_embedded_subtitle", return_value="/media/Movie.en.extracted.srt")
+    extraction = _extraction(mocker)
     boundaries.translate.side_effect = JobCanceled()
 
     with caplog.at_level(logging.ERROR), pytest.raises(JobCanceled):
         EmbeddedSource().fetch(_context(), Attempt(id="e", source="embedded", transforms=(TRANSLATION,)))
 
     assert "failed translating" not in caplog.text
+    assert not os.path.exists(os.path.dirname(extraction.track["path"]))
+
+
+def test_embedded_translating_attempt_translates_even_if_keeping_the_source_fails(boundaries, mocker, caplog):
+    mocker.patch(f"{EMBEDDED}.get_subtitles", return_value=[{"id": 7, "code3": "eng", "embedded_track_id": 3}])
+    extraction = _extraction(mocker)
+    extraction.keep.side_effect = RuntimeError("history down")
+
+    with caplog.at_level(logging.ERROR):
+        artifacts = EmbeddedSource().fetch(_context(), Attempt(id="e", source="embedded", transforms=(TRANSLATION,)))
+
+    assert [a.path for a in artifacts] == ["/media/Movie.fr.srt"]
+    assert "failed keeping the extracted embedded subtitle" in caplog.text
+    assert not os.path.exists(os.path.dirname(extraction.track["path"]))
 
 
 def test_translate_step_skips_another_language(boundaries):

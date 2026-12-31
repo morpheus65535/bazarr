@@ -141,3 +141,97 @@ def test_extract_embedded_subtitle_reports_the_failure_in_the_job_name(media, si
     names = [call.kwargs["new_job_name"] for call in side_effects.jobs_queue.update_job_name.call_args_list]
     assert names == ["Extracting embedded subtitles for Movie (2000)",
                      job_name.format(video=media.video, folder=media.folder)]
+
+
+@pytest.fixture
+def movie_record(media, side_effects, monkeypatch):
+    """A movie subtitles record of an embedded track, saved next to the video as out.<extension>."""
+    record = SimpleNamespace(embedded_track_id=2, language="en", forced=False, hi=False, radarrId=7,
+                             path=media.video, title="Movie", year=2000, imdbId="tt1", tmdbId=3)
+    side_effects.database.execute.return_value.first.return_value = record
+    for name in ("path_replace_movie", "path_replace_reverse_movie"):
+        monkeypatch.setattr(embedded.path_mappings, name, lambda path: path)
+    monkeypatch.setattr(embedded, "_language_from_alpha2", lambda code2: "english")
+    monkeypatch.setattr(embedded, "language_from_alpha2", lambda code2: "English")
+    monkeypatch.setattr(embedded, "get_subtitle_path",
+                        lambda *args, **kwargs: str(media.folder / f"out{kwargs['extension']}"))
+    monkeypatch.setattr(embedded, "get_target_folder", lambda path: None)
+    monkeypatch.setattr(embedded.settings.general, "use_plex", False)
+    monkeypatch.setattr(embedded.settings.general, "use_jellyfin", False)
+    return record
+
+
+def _published(side_effects):
+    return [name for name, args, kwargs in side_effects.mock_calls
+            if name in ("notify_radarr", "call_external_webhook")]
+
+
+def _recorded(side_effects):
+    return [name for name, args, kwargs in side_effects.mock_calls
+            if name in ("store_subtitles_movie", "history_log_movie", "send_notifications_movie")]
+
+
+def test_extract_embedded_source_writes_the_normal_name_in_the_folder_only(media, side_effects, movie_record,
+                                                                           tmp_path_factory):
+    directory = tmp_path_factory.mktemp("temporary")
+
+    track = embedded.extract_embedded_source(subtitles_id=1, media_type="movie", directory=str(directory), job_id=5)
+
+    assert track.path == str(directory / "out.srt")
+    assert (directory / "out.srt").read_text() == "subtitles"
+    assert not (media.folder / "out.srt").exists()
+    assert (track.media_type, track.video_path, track.media_id) == ("movie", media.video, 7)
+    # Only the job is renamed: nothing is indexed, recorded, notified, refreshed or published.
+    assert {name.split(".")[0] for name, args, kwargs in side_effects.mock_calls} == {"database", "jobs_queue"}
+
+
+def test_keep_extracted_track_copies_to_the_normal_name_then_records_and_publishes(media, side_effects,
+                                                                                   movie_record,
+                                                                                   tmp_path_factory):
+    directory = tmp_path_factory.mktemp("temporary")
+    track = embedded.extract_embedded_source(subtitles_id=1, media_type="movie", directory=str(directory), job_id=5)
+
+    kept = embedded.keep_extracted_track(track, job_id=5)
+
+    assert kept == str(media.folder / "out.srt")
+    assert (media.folder / "out.srt").read_text() == "subtitles"
+    assert _recorded(side_effects) == ["store_subtitles_movie", "history_log_movie", "send_notifications_movie"]
+    assert _published(side_effects) == ["notify_radarr", "call_external_webhook"]
+    assert side_effects.history_log_movie.call_args.args[0] == 7
+    assert side_effects.call_external_webhook.call_args.kwargs["subtitle_path"] == kept
+
+
+def test_keep_extracted_track_never_replaces_an_existing_file(media, side_effects, movie_record,
+                                                              tmp_path_factory):
+    (media.folder / "out.srt").write_text("existing")
+    directory = tmp_path_factory.mktemp("temporary")
+    track = embedded.extract_embedded_source(subtitles_id=1, media_type="movie", directory=str(directory), job_id=5)
+
+    assert embedded.keep_extracted_track(track, job_id=5) is None
+
+    assert (media.folder / "out.srt").read_text() == "existing"
+    assert _recorded(side_effects) == []
+    assert _published(side_effects) == []
+
+
+@pytest.mark.parametrize("failing", ["history_log_movie", "send_notifications_movie"])
+def test_extraction_is_published_even_if_recording_it_fails(media, side_effects, movie_record, failing):
+    getattr(side_effects, failing).side_effect = RuntimeError("down")
+
+    with pytest.raises(RuntimeError):
+        embedded.extract_embedded_subtitle(subtitles_id=1, media_type="movie", job_id=5)
+
+    assert (media.folder / "out.srt").exists()
+    assert _published(side_effects) == ["notify_radarr", "call_external_webhook"]
+
+
+def test_extract_embedded_subtitle_records_then_publishes_next_to_the_media(media, side_effects, movie_record):
+    path = embedded.extract_embedded_subtitle(subtitles_id=1, media_type="movie", job_id=5)
+
+    assert path == str(media.folder / "out.srt")
+    names = [name for name, args, kwargs in side_effects.mock_calls
+             if name in ("store_subtitles_movie", "history_log_movie", "send_notifications_movie",
+                         "notify_radarr", "call_external_webhook")]
+    assert names == ["store_subtitles_movie", "history_log_movie", "send_notifications_movie", "notify_radarr",
+                     "call_external_webhook"]
+    assert side_effects.jobs_queue.update_job_name.call_args.kwargs["new_job_name"] == f"Extracted {path}"

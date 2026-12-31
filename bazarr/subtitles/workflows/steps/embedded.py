@@ -6,7 +6,8 @@ source language is extracted and translated in a single operation.
 """
 
 import logging
-from typing import Any
+import tempfile
+from typing import TYPE_CHECKING, Any
 
 from app.database import get_sports_subtitles, get_subtitles
 from app.jobs_queue import jobs_queue, JobCanceled
@@ -16,6 +17,9 @@ from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext, 
 from subtitles.workflows.steps.providers import parse_language_object, save_downloaded, search_pool
 from subtitles.workflows.steps.translate import (translate_fallback_source, translated_artifact,
                                                  translation_media_type, translation_source_language)
+
+if TYPE_CHECKING:
+    from subtitles.embedded import ExtractedTrack
 
 
 def find_embedded_fallback_source(video: Any, source_language: str, media_type: MediaType) -> dict | None:
@@ -55,8 +59,14 @@ def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, 
                                             sonarr_series_id: int | None, sonarr_episode_id: int | None,
                                             radarr_id: int | None, original_format: bool,
                                             job_id: int | None = None, sportarr_league_id: int | None = None,
-                                            sports_event_id: int | None = None) -> str | bool | None:
-    """Extract an indexed embedded track with Bazarr's shared helper, then translate it.
+                                            sports_event_id: int | None = None,
+                                            keep_source: bool = True) -> str | bool | None:
+    """Extract an indexed embedded track into a temporary folder, then translate it.
+
+    The temporary folder is removed afterwards, also when the translation fails or the job is canceled, so no
+    extracted file is left next to the media. With ``keep_source``, the track is first kept under its normal
+    name, recorded and published, unless a file already has that name (it is then left alone). Without it, the
+    extracted track gets no database row, indexing, history, notification, refresh or webhook.
 
     Without a job id, the whole operation is queued as a job instead.
 
@@ -74,7 +84,9 @@ def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, 
     :param job_id: id of the running job.
     :param sportarr_league_id: Sportarr league id, for a sports event.
     :param sports_event_id: Sportarr event id, for a sports event.
+    :param keep_source: keep the extracted track as a subtitle of its own.
     :return: path of the translated subtitle, ``True`` if queued, or a false value if nothing was written.
+    :raises JobCanceled: if the job is canceled.
     """
     # add_job_from_function rebuilds the call from the locals: it must stay the first statement.
     if not job_id:
@@ -83,28 +95,44 @@ def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, 
             is_progress=True)
         return True
 
-    from subtitles.embedded import extract_embedded_subtitle
-    source_path = extract_embedded_subtitle(subtitles_id=subtitles_id,
-                                            media_type=media_type,
-                                            job_id=job_id,
-                                            filename_suffix='.extracted')
-    if not source_path:
-        return None
+    from subtitles.embedded import extract_embedded_source
+    with tempfile.TemporaryDirectory(prefix='bazarr_extract_', ignore_cleanup_errors=True) as directory:
+        track = extract_embedded_source(subtitles_id=subtitles_id, media_type=media_type, directory=directory,
+                                        job_id=job_id)
+        if keep_source:
+            _keep_extracted_source(track, job_id)
 
-    return translate_fallback_source(video_path=video_path,
-                                     source_srt_file=source_path,
-                                     from_lang=from_lang,
-                                     to_lang=to_lang,
-                                     forced=forced,
-                                     hi=hi,
-                                     media_type=media_type,
-                                     sonarr_series_id=sonarr_series_id,
-                                     sonarr_episode_id=sonarr_episode_id,
-                                     radarr_id=radarr_id,
-                                     original_format=original_format,
-                                     job_id=job_id,
-                                     sportarr_league_id=sportarr_league_id,
-                                     sports_event_id=sports_event_id)
+        # The translation is written next to the media: its path comes from the video, not from the source.
+        return translate_fallback_source(video_path=video_path,
+                                         source_srt_file=track.path,
+                                         from_lang=from_lang,
+                                         to_lang=to_lang,
+                                         forced=forced,
+                                         hi=hi,
+                                         media_type=media_type,
+                                         sonarr_series_id=sonarr_series_id,
+                                         sonarr_episode_id=sonarr_episode_id,
+                                         radarr_id=radarr_id,
+                                         original_format=original_format,
+                                         job_id=job_id,
+                                         sportarr_league_id=sportarr_league_id,
+                                         sports_event_id=sports_event_id)
+
+
+def _keep_extracted_source(track: "ExtractedTrack", job_id: int | None) -> None:
+    """Keep an extracted translation source under its normal name. A failure is logged: the translation goes on.
+
+    :param track: the temporarily extracted track.
+    :param job_id: id of the running job.
+    :raises JobCanceled: if the job is canceled.
+    """
+    from subtitles.embedded import keep_extracted_track
+    try:
+        keep_extracted_track(track, job_id)
+    except JobCanceled:
+        raise
+    except Exception:
+        logging.exception(f'BAZARR failed keeping the extracted embedded subtitle {track.path}')
 
 
 class EmbeddedSource:
@@ -148,7 +176,9 @@ class EmbeddedSource:
     def _fetch_translated(self, ctx: RunContext, attempt: Attempt, transform: Transform) -> list[Artifact]:
         """Extract the indexed track in the source language and translate it. Errors are logged, not raised, except a cancellation.
 
-        The extractor saves, indexes and records the source file itself, so it is not returned as an artifact.
+        The track is extracted to a temporary folder and removed after use. If the translate step keeps its
+        source, the track is also kept under its normal name, recorded and published, but it is not returned
+        as an artifact.
 
         :param ctx: run state.
         :param attempt: attempt being run.
@@ -180,7 +210,8 @@ class EmbeddedSource:
                 sportarr_league_id=getattr(video, 'sportarrLeagueId', None),
                 sports_event_id=getattr(video, 'sportsEventId', None),
                 original_format=ctx.original_format,
-                job_id=ctx.job_id)
+                job_id=ctx.job_id,
+                keep_source=transform.keep_source)
             if translated_path:
                 logging.info(f'BAZARR translating embedded fallback subtitle {source_language} to {to_language}')
                 return [translated_artifact(ctx, translated_path, attempt.source)]

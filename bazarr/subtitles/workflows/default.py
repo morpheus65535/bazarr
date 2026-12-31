@@ -56,19 +56,21 @@ def _attempts(origin: Origin, fallback_allowed: bool) -> tuple[Attempt, ...]:
                                 include_local_sources=True))
         attempts.append(Attempt(id="embedded-translate",
                                 source="embedded",
-                                transforms=(_translate("embedded-translate-step"),),
+                                transforms=(_translate("embedded-translate-step", keep_source=False),),
                                 only_if_no_source_from="providers-translate"))
 
     return tuple(attempts)
 
 
-def _translate(step_id: str) -> Transform:
-    """Build a translation from the global fallback source language, keeping the source file.
+def _translate(step_id: str, keep_source: bool = True) -> Transform:
+    """Build a translation from the global fallback source language.
 
     :param step_id: identifier of the step.
+    :param keep_source: keep the source file. A downloaded source is kept; an extracted embedded track is
+        removed once translated, as the track stays in the video.
     :return: the translate transform.
     """
-    return Transform(id=step_id, type="translate", max_score=ScoreCondition())
+    return Transform(id=step_id, type="translate", max_score=ScoreCondition(), keep_source=keep_source)
 
 
 def _final_steps(origin: Origin) -> tuple[Transform, ...]:

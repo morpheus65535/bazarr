@@ -29,6 +29,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from subzero.language import Language
 
+from app.jobs_queue import JobCanceled
+
 FAKE_FFMPEG = "/fake-bin/ffmpeg"
 PROVIDER = "fakeprovider"
 EMBEDDED_PROVIDER = "embeddedsubtitles"
@@ -159,6 +161,8 @@ class Harness:
         self.saved: list[list[str]] = []
         self.ffmpeg: list[list[str]] = []
         self.translations: list[dict] = []
+        # Whether the source file existed when the translator read it.
+        self.translation_sources_present: list[bool] = []
         self.translation_error: Exception | None = None
         self.media: dict[str, SimpleNamespace] = {}
         self.videos: dict[str, _Video] = {}
@@ -201,6 +205,7 @@ class Harness:
 
         class _Translator:
             def translate(self, job_id: int | None = None) -> str:
+                harness.translation_sources_present.append(os.path.isfile(kwargs["source_srt_file"]))
                 if harness.translation_error is not None:
                     raise harness.translation_error
                 with open(kwargs["dest_srt_file"], "w") as handle:
@@ -683,15 +688,43 @@ def test_translate_fallback_from_an_embedded_source(harness, media_type):
     results = _generate(harness, media_type, fallback_allowed=True)
 
     assert harness.downloads == _full_sequence("fra", True)
-    # The indexed track is extracted with ffmpeg to name.en.extracted.srt, then translated.
-    extracted = os.path.join(media.folder, f"{media.stem}.en.extracted.srt")
+    # The indexed track is extracted with ffmpeg under its normal name in a temporary folder (never next to the
+    # media), translated, then removed: the default workflow does not keep it (gap fix G9).
     assert len(harness.ffmpeg) == 1
     command = harness.ffmpeg[0]
     assert command[:6] == [FAKE_FFMPEG, "-y", "-v", "error", "-i", media.video]
     assert f"0:{EMBEDDED_TRACK}" in command
-    assert command[-1] == extracted
+    extracted = command[-1]
+    assert os.path.basename(extracted) == f"{media.stem}.en.srt"
+    assert os.path.dirname(extracted) != str(media.folder)
     _assert_translation(harness, media_type, extracted)
+    assert harness.translation_sources_present == [True]
+    _assert_extracted_source_removed(media, extracted)
     assert harness.saved == []
+    assert results == []
+
+
+def _assert_extracted_source_removed(media: SimpleNamespace, extracted: str) -> None:
+    assert not os.path.exists(os.path.dirname(extracted))
+    assert not os.path.exists(os.path.join(media.folder, f"{media.stem}.en.srt"))
+    assert not [name for name in os.listdir(media.folder) if ".extracted." in name]
+
+
+@pytest.mark.parametrize("media_type", MEDIA_TYPES)
+@pytest.mark.parametrize("error", [RuntimeError("translator down"), JobCanceled()], ids=["failed", "canceled"])
+def test_extracted_embedded_source_is_removed_when_the_translation_does_not_complete(harness, media_type, error):
+    media = _seed(harness, media_type, embedded_source=True)
+    harness.translation_error = error
+
+    try:
+        results = _generate(harness, media_type, fallback_allowed=True)
+    except JobCanceled:
+        results = []
+
+    assert len(harness.ffmpeg) == 1
+    assert harness.translation_sources_present == [True]
+    _assert_extracted_source_removed(media, harness.ffmpeg_outputs()[0])
+    assert not os.path.exists(os.path.join(media.folder, f"{media.stem}.fr.srt"))
     assert results == []
 
 
@@ -867,5 +900,6 @@ def test_caller_runs_the_embedded_translate_fallback(harness, media_type, entry_
     entry_point(harness)
 
     assert harness.downloads == _full_sequence("fra", False)
-    assert harness.ffmpeg_outputs() == [os.path.join(media.folder, f"{media.stem}.en.extracted.srt")]
+    assert [os.path.basename(path) for path in harness.ffmpeg_outputs()] == [f"{media.stem}.en.srt"]
     _assert_translation(harness, media_type, harness.ffmpeg_outputs()[0])
+    _assert_extracted_source_removed(media, harness.ffmpeg_outputs()[0])
