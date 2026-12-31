@@ -1,26 +1,41 @@
 # coding=utf-8
-"""Embedded source of the subtitle workflows, as the default workflow uses it.
+"""Embedded sources of the subtitle workflows.
 
-Without a translate step, only the embedded subtitles provider is searched. With one, an indexed track in the
-source language is extracted and translated in a single operation.
+:class:`EmbeddedSource` is the source of the default workflow. Without a translate step, only the embedded subtitles
+provider is searched. With one, an indexed track in the source language is extracted and translated in a single
+operation.
+
+:class:`DirectEmbeddedSource` is the source of a custom workflow. It reads the tracks of the video file itself, so it
+needs neither the embedded subtitles provider nor ``general.use_embedded_subs``. A track kept as the result is
+extracted under its normal name, never replacing an existing file. A track used as a translation source is
+extracted into a temporary folder, removed once used; if the translate step keeps its source, the track is also kept
+under its normal name, recorded and published.
 """
 
 import logging
+import shutil
 import tempfile
+from types import TracebackType
 from typing import TYPE_CHECKING, Any
+
+from subzero.language import Language
 
 from app.database import get_sports_subtitles, get_subtitles
 from app.jobs_queue import jobs_queue, JobCanceled
-from languages.get_languages import alpha3_from_alpha2
+from languages.get_languages import alpha3_from_alpha2, language_from_alpha2
 from subtitles.pool import _get_embedded_pool
-from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext, Transform
+from subtitles.workflows.model import Artifact, Attempt, HiMode, MediaType, RunContext, Transform
 from subtitles.workflows.steps.providers import parse_language_object, save_downloaded, search_pool
-from subtitles.workflows.steps.translate import (translate_fallback_source, translated_artifact,
-                                                 translation_media_type, translation_source_language)
+from subtitles.workflows.steps.translate import (TranslateStep, profile_code2, translate_fallback_source,
+                                                 translated_artifact, translation_media_type,
+                                                 translation_source_language)
 
 if TYPE_CHECKING:
-    from subtitles.embedded import ExtractedTrack
+    from subtitles.embedded import ExtractedTrack, VideoTrack
     from subtitles.tools.translate.main import TranslatedFile
+
+#: History action of a subtitle extracted from the video file.
+EXTRACTED_ACTION = 7
 
 
 def find_embedded_fallback_source(video: Any, source_language: str, media_type: MediaType) -> dict | None:
@@ -222,3 +237,302 @@ class EmbeddedSource:
         except Exception:
             logging.exception('BAZARR failed translating embedded fallback subtitle')
         return []
+
+
+def _media_id(ctx: RunContext) -> int | None:
+    """Return the id of the media of the run, as the extraction tools need it.
+
+    :param ctx: run state.
+    :return: the Sonarr episode id, the Radarr movie id or the Sportarr event id; ``None`` if unknown.
+    """
+    video = ctx.video
+    if ctx.media_type == 'series':
+        return getattr(video, 'sonarrEpisodeId', None) or ctx.sonarr_episode_id
+    if ctx.media_type == 'sports':
+        return getattr(video, 'sportsEventId', None) or ctx.sports_event_id
+    return getattr(video, 'radarrId', None) or ctx.radarr_id
+
+
+def _is_commentary(track: "VideoTrack") -> bool:
+    """Tell whether a track is a commentary, which is never used (the indexer ignores them too).
+
+    :param track: track of the video file.
+    :return: ``True`` for a commentary track.
+    """
+    return bool(track.title) and "commentary" in track.title.lower()
+
+
+def wanted_tracks(tracks: list["VideoTrack"], wanted: Language, hi_mode: HiMode) -> list["VideoTrack"]:
+    """Select the tracks that can be the wanted subtitle, best first.
+
+    The language (with its country) and the forced flag must match. ``force HI`` and ``force non-HI`` require the
+    hearing impaired flag; otherwise a track with the wanted flag comes first. Then the default track, then the
+    stream order.
+
+    :param tracks: tracks of the video file.
+    :param wanted: wanted language, with its hi and forced flags.
+    :param hi_mode: hearing impaired preference of the profile.
+    :return: the usable tracks, best first.
+    """
+    selected = []
+    for track in tracks:
+        language = track.language
+        if language.basename != wanted.basename or bool(language.forced) != bool(wanted.forced):
+            continue
+        if _is_commentary(track):
+            continue
+        if hi_mode == "force HI" and not language.hi:
+            continue
+        if hi_mode == "force non-HI" and language.hi:
+            continue
+        selected.append(track)
+    return sorted(selected, key=lambda track: (bool(track.language.hi) != bool(wanted.hi), not track.default,
+                                               track.index))
+
+
+def source_tracks(tracks: list["VideoTrack"], source: Language, wanted: Language) -> list["VideoTrack"]:
+    """Select the tracks that can be translated into the wanted subtitle, best first.
+
+    A forced track holds only a few lines: it is a source only for a forced wanted subtitle, which then prefers it.
+    A track with the hearing impaired flag of the wanted subtitle comes first, then the default track, then the
+    stream order.
+
+    :param tracks: tracks of the video file.
+    :param source: language of the translation source.
+    :param wanted: wanted language, with its hi and forced flags.
+    :return: the usable tracks, best first.
+    """
+    selected = [track for track in tracks
+                if track.language.basename == source.basename and not _is_commentary(track)
+                and (wanted.forced or not track.language.forced)]
+    return sorted(selected, key=lambda track: (bool(track.language.forced) != bool(wanted.forced),
+                                               bool(track.language.hi) != bool(wanted.hi), not track.default,
+                                               track.index))
+
+
+def extracted_message(track: "VideoTrack") -> str:
+    """Describe an extracted track for the history and the notification, as the manual extraction does.
+
+    :param track: extracted track.
+    :return: the message.
+    """
+    modifier = " HI" if track.language.hi else " forced" if track.language.forced else ""
+    return (f"{language_from_alpha2(profile_code2(track.language))}{modifier} subtitles extracted from embedded "
+            f"track {track.index}.")
+
+
+class ExtractedSource:
+    """A track extracted into a temporary folder to be translated. The folder is removed by :meth:`close`.
+
+    Use it as a context manager: the folder is removed when the block ends, also on an error or a cancellation.
+
+    :ivar artifact: the extracted file, in the language of the track. It is not in ``created_paths``: the folder
+        is removed by :meth:`close`, not by a rollback.
+    :ivar track: the track of the video file.
+    :ivar kept_path: normal path the track was kept at by :meth:`keep`, if any.
+    """
+
+    def __init__(self, ctx: RunContext, artifact: Artifact, track: "VideoTrack", directory: str) -> None:
+        """Wrap an extracted track.
+
+        :param ctx: run state.
+        :param artifact: the extracted file.
+        :param track: the track of the video file.
+        :param directory: temporary folder holding the file.
+        :return: None
+        """
+        self.artifact = artifact
+        self.track = track
+        self.kept_path: str | None = None
+        self._ctx = ctx
+        self._directory = directory
+        self._kept = False
+
+    def keep(self) -> str | None:
+        """Keep the track under its normal name, then record it (index, history action 7, notification) and publish it.
+
+        An existing file at the normal path is never replaced: the track is then neither copied, recorded nor
+        published. Errors are logged, not raised, so the translation can go on. Only the first call does anything.
+        The job is renamed by the recording: the caller restores its name.
+
+        :return: the normal path the track was kept at, or ``None``.
+        :raises JobCanceled: if the job is canceled.
+        """
+        if self._kept:
+            return self.kept_path
+        self._kept = True
+
+        from subtitles.embedded import ExtractedTrack, keep_extracted_track, video_track_record
+        ctx = self._ctx
+        media_id = _media_id(ctx)
+        media_type = translation_media_type(ctx.media_type)
+        language = self.track.language
+        try:
+            record = video_track_record(media_type, media_id, self.track.index, profile_code2(language),
+                                        bool(language.forced), bool(language.hi)) if media_id else None
+            if record is None:
+                logging.info(f'BAZARR is not keeping the extracted embedded subtitle of {ctx.path}: the media is '
+                             f'not in the database')
+                return None
+            self.kept_path = keep_extracted_track(
+                ExtractedTrack(path=self.artifact.path, media_type=media_type, record=record, video_path=ctx.path,
+                               media_id=media_id),
+                ctx.job_id)
+        except JobCanceled:
+            raise
+        except Exception:
+            logging.exception(f'BAZARR failed keeping the extracted embedded subtitle {self.artifact.path}')
+        return self.kept_path
+
+    def close(self) -> None:
+        """Remove the temporary folder and the extracted file in it. A kept copy stays.
+
+        :return: None
+        """
+        shutil.rmtree(self._directory, ignore_errors=True)
+
+    def __enter__(self) -> "ExtractedSource":
+        """Enter the block using the extracted file.
+
+        :return: this object.
+        """
+        return self
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 traceback: TracebackType | None) -> None:
+        """Remove the temporary folder when the block ends.
+
+        :param exc_type: type of the exception ending the block, if any.
+        :param exc: exception ending the block, if any.
+        :param traceback: its traceback.
+        :return: None, so an exception propagates.
+        """
+        self.close()
+
+
+class DirectEmbeddedSource:
+    """Obtain a subtitle from the tracks of the video file, for a custom workflow.
+
+    As for the providers, searching and saving are separate: :meth:`search` reads the tracks and writes nothing.
+    A track found adds the attempt to ``ctx.found_sources``, even if extracting it then fails.
+
+    - Attempt without translate step: :meth:`save` extracts the track under its normal name, never replacing an
+      existing file, and returns it as the result (history action 7, score 100%, the file in ``created_paths``).
+      Recording and publishing it is left to the engine, after the final steps.
+    - Attempt with a translate step: :meth:`extract_source` extracts the track in the source language into a
+      temporary folder. The engine translates :attr:`ExtractedSource.artifact`, calls
+      :meth:`ExtractedSource.keep` first if the translate step keeps its source, and closes it in every case.
+    """
+
+    def search(self, ctx: RunContext, attempt: Attempt) -> "VideoTrack | None":
+        """Find the best track for the wanted language, or for the source language of a translating attempt.
+
+        :param ctx: run state.
+        :param attempt: attempt being run.
+        :return: the track, or ``None`` if the video file has none. Reading errors propagate.
+        :raises OSError: the media file is missing.
+        :raises fese.exceptions.InvalidSource: ffprobe cannot read the file.
+        """
+        from subtitles.embedded import _language_from_alpha2, read_text_tracks
+        tracks = read_text_tracks(ctx.path)
+        wanted = ctx.language.language
+        transform = attempt.translate_transform
+        if transform is None:
+            matches = wanted_tracks(tracks, wanted, ctx.language.hi_mode)
+        else:
+            source_language = translation_source_language(transform)
+            matches = source_tracks(tracks, _language_from_alpha2(source_language), wanted)
+        if not matches:
+            logging.debug(f'BAZARR no usable embedded track for {parse_language_object(wanted)} in {ctx.path}')
+            return None
+        ctx.found_sources.add(attempt.id)
+        return matches[0]
+
+    def save(self, ctx: RunContext, attempt: Attempt, track: "VideoTrack") -> list[Artifact]:
+        """Extract a track under its normal name, as the result of the attempt. Errors are logged, not raised.
+
+        :param ctx: run state.
+        :param attempt: attempt that found the track; it does not translate.
+        :param track: track returned by :meth:`search`.
+        :return: the extracted file; empty if a file already has its name or the extraction failed.
+        """
+        from subtitles.embedded import SubtitlesAlreadyExistError, extract_video_track
+        language = track.language
+        try:
+            path = extract_video_track(ctx.path, track.index, profile_code2(language), bool(language.forced),
+                                       bool(language.hi))
+        except SubtitlesAlreadyExistError as e:
+            logging.info(f'BAZARR is not extracting the embedded subtitle: {e.path} already exists')
+            return []
+        except Exception:
+            logging.exception(f'BAZARR failed extracting embedded track {track.index} of {ctx.path}')
+            return []
+        return [Artifact(path=path,
+                         language=language,
+                         source=attempt.source,
+                         provider=None,
+                         score=ctx.max_score,
+                         max_score=ctx.max_score,
+                         subtitle=None,
+                         created_paths=[path],
+                         history_action=EXTRACTED_ACTION,
+                         description=extracted_message(track))]
+
+    def extract_source(self, ctx: RunContext, attempt: Attempt, track: "VideoTrack") -> ExtractedSource | None:
+        """Extract a track into a new temporary folder, to be translated. Errors are logged, not raised.
+
+        :param ctx: run state.
+        :param attempt: translating attempt that found the track.
+        :param track: track returned by :meth:`search`.
+        :return: the extracted source, to close once used; ``None`` if the extraction failed (nothing is left).
+        """
+        from subtitles.embedded import extract_video_track
+        language = track.language
+        directory = tempfile.mkdtemp(prefix='bazarr_extract_')
+        try:
+            path = extract_video_track(ctx.path, track.index, profile_code2(language), bool(language.forced),
+                                       bool(language.hi), directory=directory)
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            logging.exception(f'BAZARR failed extracting embedded track {track.index} of {ctx.path}')
+            return None
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        artifact = Artifact(path=path,
+                            language=language,
+                            source=attempt.source,
+                            provider=None,
+                            score=ctx.max_score,
+                            max_score=ctx.max_score,
+                            subtitle=None)
+        return ExtractedSource(ctx, artifact, track, directory)
+
+    def fetch(self, ctx: RunContext, attempt: Attempt) -> list[Artifact]:
+        """Search, then extract, translating the track for a translating attempt.
+
+        For a translating attempt, the track is kept first if the translate step keeps its source, then translated
+        with :class:`TranslateStep`; the temporary file is removed in every case. Only the translate step runs here:
+        an engine that applies other transforms, limiters or job state handling uses :meth:`search`,
+        :meth:`save` and :meth:`extract_source` instead.
+
+        :param ctx: run state.
+        :param attempt: attempt being run.
+        :return: the extracted file, or the translation; empty on a miss or a failure.
+        :raises JobCanceled: if the job is canceled during the translation.
+        """
+        track = self.search(ctx, attempt)
+        if track is None:
+            return []
+        transform = attempt.translate_transform
+        if transform is None:
+            return self.save(ctx, attempt, track)
+
+        extracted = self.extract_source(ctx, attempt, track)
+        if extracted is None:
+            return []
+        with extracted:
+            if transform.keep_source:
+                extracted.keep()
+            outcome = TranslateStep().apply(ctx, extracted.artifact, transform)
+        return [outcome.artifact] if outcome.status == "ok" else []

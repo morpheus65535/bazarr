@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from fese import container, FFprobeVideoContainer
@@ -581,6 +582,128 @@ def extract_embedded_source(subtitles_id: int, media_type: str, directory: str,
                                        os.path.basename(_subtitles_destination(video_path, data, extension))),
         job_id)
     return ExtractedTrack(path=path, media_type=media_type, record=data, video_path=video_path, media_id=media_id)
+
+
+@dataclass(frozen=True)
+class VideoTrack:
+    """A text subtitles track read from the video file itself, not from the indexed subtitles.
+
+    :ivar index: ffprobe stream index, as :func:`extract_track` expects it.
+    :ivar language: subzero language of the track, with the hi and forced flags of its disposition and title.
+    :ivar codec: ffmpeg codec name.
+    :ivar default: the track is flagged as the default one.
+    :ivar title: title tag of the track, if any.
+    """
+
+    index: int
+    language: Language
+    codec: str
+    default: bool = False
+    title: str | None = None
+
+
+def read_text_tracks(video_path: str) -> list[VideoTrack]:
+    """Read the extractable text subtitles tracks of a video file with ffprobe.
+
+    Image based tracks, tracks of an unsupported codec and tracks without a language tag are left out. No
+    database, setting or indexed row is read: the tracks are those of the file as it is now.
+
+    :param video_path: local path of the video file.
+    :return: the tracks, in stream order.
+    :raises OSError: the media file is missing.
+    :raises fese.exceptions.InvalidSource: ffprobe cannot read the file.
+    """
+    if not os.path.isfile(video_path):
+        raise OSError(f"Media file not found: {video_path}")
+
+    container.FFPROBE_PATH = get_binary("ffprobe")
+    container.FFMPEG_PATH = get_binary("ffmpeg")
+
+    tracks = []
+    for stream in FFprobeVideoContainer(video_path).get_subtitles():
+        if stream.codec_name not in _CODEC_TO_EXTENSION:
+            continue
+        flags = stream.disposition.language_kwargs()
+        language = stream.language
+        tracks.append(VideoTrack(index=stream.index,
+                                 language=Language(language.alpha3, country=language.country,
+                                                   script=language.script, hi=bool(flags["hi"]),
+                                                   forced=bool(flags["forced"])),
+                                 codec=stream.codec_name,
+                                 default=bool(stream.disposition.default),
+                                 title=getattr(stream.tags, "title", None)))
+    return tracks
+
+
+def video_track_record(media_type: str, media_id: int, track_id: int, code2: str, forced: bool,
+                       hi: bool) -> Any:
+    """Describe a track read from the video file as :func:`_record_and_publish` expects a subtitles record.
+
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :param media_id: Sonarr episode id, Radarr movie id or Sportarr event id.
+    :param track_id: ffprobe stream index of the track.
+    :param code2: code of the track language as profiles use it (``pb``, not ``pt``).
+    :param forced: the track is forced.
+    :param hi: the track is for the hearing impaired.
+    :return: the record, with the media fields of the database; ``None`` if the media is not in the database.
+    """
+    if media_type == 'episode':
+        media = database.execute(
+            select(TableEpisodes.sonarrSeriesId, TableEpisodes.season, TableEpisodes.episode, TableShows.imdbId,
+                   TableShows.tvdbId)
+            .join(TableShows, TableShows.sonarrSeriesId == TableEpisodes.sonarrSeriesId)
+            .where(TableEpisodes.sonarrEpisodeId == media_id)) \
+            .first()
+        fields = ('sonarrSeriesId', 'season', 'episode', 'imdbId', 'tvdbId')
+    elif media_type == 'sports':
+        media = database.execute(
+            select(TableSportsEvents.sportarrLeagueId)
+            .where(TableSportsEvents.id == media_id)) \
+            .first()
+        fields = ('sportarrLeagueId',)
+    else:
+        media = database.execute(
+            select(TableMovies.imdbId, TableMovies.tmdbId)
+            .where(TableMovies.radarrId == media_id)) \
+            .first()
+        fields = ('imdbId', 'tmdbId')
+    if not media:
+        return None
+    values = {field: getattr(media, field) for field in fields}
+    return SimpleNamespace(embedded_track_id=track_id, language=code2, forced=forced, hi=hi, **values)
+
+
+def extract_video_track(video_path: str, track_id: int, code2: str, forced: bool, hi: bool,
+                        directory: str | None = None) -> str:
+    """Extract a track read with :func:`read_text_tracks`, never replacing an existing file.
+
+    Only the file is written (see :func:`extract_track`): there is no indexing, history, notification, refresh or
+    webhook.
+
+    :param video_path: local path of the video file.
+    :param track_id: ffprobe stream index of the track.
+    :param code2: code of the track language as profiles use it (``pb``, not ``pt``).
+    :param forced: name the file as forced.
+    :param hi: name the file as hearing impaired.
+    :param directory: existing folder the file is written to, under its normal basename; ``None`` writes it at its
+        normal path, following the subtitles location settings.
+    :return: the path of the extracted file.
+    :raises SubtitlesAlreadyExistError: a file exists at the destination.
+    :raises EmbeddedSubtitlesExtractionError: the extraction failed.
+    :raises OSError: the media file is missing or ffmpeg cannot write the output file.
+    """
+    naming = SimpleNamespace(language=code2, forced=forced, hi=hi)
+
+    def _destination(extension: str) -> str:
+        """Build the path of the extracted file.
+
+        :param extension: extension of the track codec, without the leading dot.
+        :return: the destination path.
+        """
+        path = _subtitles_destination(video_path, naming, extension)
+        return os.path.join(directory, os.path.basename(path)) if directory else path
+
+    return extract_track(video_path, track_id, _destination, overwrite=False)
 
 
 def keep_extracted_track(track: ExtractedTrack, job_id: int | None = None) -> str | None:
