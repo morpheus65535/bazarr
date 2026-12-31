@@ -82,7 +82,7 @@ export const workflowCapabilities: Workflow.Capabilities = {
     existing: available,
   },
   transforms: {
-    translate: available,
+    translate: { ...available, defaultSource: "en" },
     sync: available,
     mods: available,
     command: available,

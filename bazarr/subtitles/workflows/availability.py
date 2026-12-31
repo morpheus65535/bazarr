@@ -181,9 +181,10 @@ def workflow_problems(workflow: Workflow) -> list[Problem]:
 def capabilities() -> dict[str, dict[str, dict[str, Any]]]:
     """Tell which sources and steps a custom workflow can use, for the editor.
 
-    Steps are taken without settings of their own: a translation from the global fallback source language and
-    the globally selected modifications. A step choosing its own modifications is available whatever ``mods``
-    says here. A command is always available, as every workflow has its own command text.
+    ``translate`` tells whether the translator is configured, and ``defaultSource`` gives the global fallback source
+    language (``None`` if unset), which a step without its own source language needs. ``mods`` is taken with the
+    globally selected modifications: a step choosing its own is available whatever it says. A command is always
+    available, as every workflow has its own command text.
 
     :return: ``sources`` and ``transforms``, each mapping a type to ``available`` and ``reason``.
     """
@@ -196,8 +197,11 @@ def capabilities() -> dict[str, dict[str, dict[str, Any]]]:
         if step_type == "command":
             transforms[step_type] = Availability().to_dict()
         else:
-            step = Transform(id="", type=step_type, max_score=ScoreCondition())
+            # With a source language of its own, a translate step only depends on the translator.
+            step = Transform(id="", type=step_type, max_score=ScoreCondition(),
+                             from_language="en" if step_type == "translate" else None)
             transforms[step_type] = step_availability(step, workflow).to_dict()
+    transforms["translate"]["defaultSource"] = settings.translator.translate_fallback_source_language or None
     return {"sources": sources, "transforms": transforms}
 
 

@@ -169,4 +169,14 @@ def test_capabilities_follow_custom_workflow_rules(monkeypatch):
     result = availability.capabilities()
 
     assert {name for name, value in result["sources"].items() if value["available"]} == {"embedded", "existing"}
-    assert all(value == {"available": True, "reason": None} for value in result["transforms"].values())
+    assert all((value["available"], value["reason"]) == (True, None) for value in result["transforms"].values())
+
+
+@pytest.mark.parametrize("setting,expected", [("", None), ("en", "en")])
+def test_capabilities_report_the_translator_apart_from_the_global_source(monkeypatch, setting, expected):
+    monkeypatch.setattr(settings.translator, "translator_type", "google_translate")
+    monkeypatch.setattr(settings.translator, "translate_fallback_source_language", setting)
+
+    result = availability.capabilities()["transforms"]["translate"]
+
+    assert result == {"available": True, "reason": None, "defaultSource": expected}

@@ -104,7 +104,11 @@ declare namespace Workflow {
 
   interface Capabilities {
     sources: Record<SourceType, Availability>;
-    transforms: Record<TransformType, Availability>;
+    transforms: Record<Exclude<TransformType, "translate">, Availability> & {
+      // Availability of the translator. A step without its own source language
+      // also needs the global one, null when unset.
+      translate: Availability & { defaultSource: string | null };
+    };
   }
 
   type ValidationErrorCode =
