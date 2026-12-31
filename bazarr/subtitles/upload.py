@@ -24,6 +24,7 @@ from app.database import (TableEpisodes, TableMovies, TableShows, TableSportsEve
 from app.jobs_queue import jobs_queue
 from subtitles.processing import ProcessSubtitlesResult
 from subtitles.sync import sync_subtitles
+from subtitles.workflows import custom as custom_workflow
 from subtitles.workflows import engine, finalize
 from subtitles.workflows.model import Artifact, MediaType, RunContext, StepOutcome, Transform
 from subtitles.workflows.steps import command as command_step
@@ -65,6 +66,10 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     score of 100 and the language code with its hi or forced modifier; its job then notifies Sonarr or Radarr,
     refreshes Plex and Jellyfin (or refreshes the sports media servers) and calls the external webhook. Without a
     synchronization job, this publication follows the recording directly.
+
+    With a custom workflow, its available final steps run instead, in its order, none of them required (the
+    uploaded file is never removed). Their score conditions see a score of 100%. The command runs with the text of
+    its step and the values of an upload. The mods of a first unconditional ``mods`` step are applied while saving.
 
     :param path: local path of the video file.
     :param language: two letter code of the subtitle language.
@@ -152,9 +157,16 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
 
     audio_language = _get_audio_language_payload(get_audio_profile_languages(audio_language))
 
+    workflow = engine.media_final_steps_workflow(media_type, sonarrEpisodeId if media_type == 'series'
+                                                 else sportsEventId if media_type == 'sports' else radarrId)
+    if workflow is None:
+        save_mods = get_array_from(settings.general.subzero_mods)
+    else:
+        save_mods = list(custom_workflow.save_time_mods(workflow.final_steps))
+
     sub = Subtitle(
         lang_obj,
-        mods=get_array_from(settings.general.subzero_mods),
+        mods=save_mods,
         original_format=use_original_format
     )
 
@@ -211,7 +223,10 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     uploaded_language = language_from_alpha3(language) + modifier_string
     uploaded_language_code2 = alpha2_from_alpha3(language) + modifier_code
 
-    ctx = engine.final_steps_context("upload", media_type, path, audio_language['name'] or None, job_id)
+    ctx = engine.final_steps_context("upload", media_type, path, audio_language['name'] or None, job_id,
+                                     workflow=workflow)
+    # A custom workflow enables its synchronization itself and has already checked its score condition.
+    sync_flags = {'apply_global_threshold': False, 'enabled_by_workflow': True} if workflow is not None else {}
     ctx.save_mods = tuple(sub.mods) if sub.mods else ()
     if media_type == 'series':
         metadata = episode_metadata
@@ -238,7 +253,7 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
                         max_score=max_score, subtitle=None)
 
     def _run_upload_command(step_ctx: RunContext, step_artifact: Artifact, transform: Transform) -> StepOutcome:
-        """Run the custom command with the values of an upload, whatever the score threshold.
+        """Run the command of a step with the values of an upload, whatever the global score threshold.
 
         :param step_ctx: run state.
         :param step_artifact: uploaded file.
@@ -247,7 +262,8 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
         """
         # A league takes the series slot and an event takes the episode slot. A
         # sports event is the equivalent of an episode.
-        status = command_step.run_command(command=transform.command,
+        command = transform.command if transform.command is not None else settings.general.postprocessing_cmd
+        status = command_step.run_command(command=command,
                                           media_type=step_ctx.media_type,
                                           path=step_ctx.path,
                                           subtitle_path=step_artifact.path,
@@ -270,7 +286,8 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     def _queue_upload_sync(step_ctx: RunContext, final: Artifact, callback: Callable[[], None]) -> bool:
         """Queue the synchronization of the uploaded file with a score of 100; its job then runs ``callback``.
 
-        The language code keeps its hi or forced modifier, as upload always passed it.
+        The language code keeps its hi or forced modifier, as upload always passed it. The job of a custom workflow
+        ignores the global enable setting and score threshold.
 
         :param step_ctx: run state.
         :param final: uploaded file after the steps that precede the synchronization.
@@ -278,7 +295,7 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
         :return: ``True``: a job was requested.
         """
         sync_subtitles(video_path=path, srt_path=final.path, srt_lang=uploaded_language_code2, percent_score=100,
-                       forced=forced, hi=hi, callback=callback, **sync_ids)
+                       forced=forced, hi=hi, callback=callback, **sync_ids, **sync_flags)
         return True
 
     def _publish_upload(final: Artifact) -> None:

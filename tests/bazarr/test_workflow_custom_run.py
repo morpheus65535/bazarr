@@ -561,3 +561,79 @@ def test_effective_workflow_drops_unavailable_steps(monkeypatch):
 
     assert [step.id for step in effective.attempts[0].transforms] == ["t"]
     assert [step.id for step in effective.final_steps] == ["c2"]
+
+
+# --- upgrade ---------------------------------------------------------------------------------------------------
+
+
+def _upgrade(h: SimpleNamespace, alpha3: str, previous: str | None = None, minimum: int = 80) -> list:
+    """Run an upgrade search for one language, recording every result as the upgrade job does."""
+    def parse(languages, language_items_by_object=None):
+        return [Language(alpha3)]
+
+    results = []
+    for result in engine.run_download(h.video_path, [("x", "False", "False")], "English", "scene", "Movie", "movie",
+                                      1, origin="upgrade", language_parser=parse, job_id=7, media_id=42,
+                                      forced_minimum_score=minimum, previous_subtitles_to_delete=previous):
+        h.events.append(("record", os.path.basename(result.subs_path), finalize.history_action(result, 3)))
+        results.append(result)
+        finalize.complete(result)
+    return results
+
+
+def test_upgrade_ignores_trigger_missing_days_and_transforms(harness, mocker):
+    ran = []
+    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform: ran.append(transform.id)
+                                           or engine.StepOutcome("ok", artifact)})
+    harness.workflow = _workflow(
+        Attempt(id="a1", source="providers", triggers=frozenset({"import"}), missing_days=30,
+                transforms=(_step("command", "attempt", command="run"),)),
+        final=(_step("command", "final", command="run"),))
+    harness.offers = {"fra": [_subtitle("fra", "low", score=80), _subtitle("fra", "high", score=100)]}
+
+    results = _upgrade(harness, "fra")
+
+    assert [(r.subs_id, r.workflow_id, json.loads(r.workflow_attempt)["id"]) for r in results] == [("high", 3, "a1")]
+    assert results[0].message.startswith("French subtitles upgraded from prov")
+    assert harness.download.call_args.kwargs["min_score"] == 81
+    assert ran == ["final"]
+    assert harness.events == [("record", "Movie.fr.srt", 3), ("publish", "Movie.fr.srt")]
+
+
+def test_upgrade_without_a_providers_attempt_does_not_read_the_video(harness, mocker):
+    video = mocker.patch(f"{ENGINE}.get_video", return_value=harness.video)
+    harness.workflow = _workflow(Attempt(id="other", source="providers", languages=("de",)),
+                                 Attempt(id="t", source="providers", transforms=(_translate(),)))
+    harness.offers = {"fra": [_subtitle("fra", "s1", score=100)], "eng": [_subtitle("eng", "e1", score=100)]}
+
+    assert _upgrade(harness, "fra") == []
+    assert video.call_count == 0
+    assert harness.download.call_count == 0
+    assert harness.translations == []
+
+
+def test_upgrade_never_translates_a_source_language_result(harness):
+    # A providers attempt in the translation source language is not an upgrade of the wanted language.
+    harness.workflow = _workflow(Attempt(id="t", source="providers", transforms=(_translate(),)),
+                                 Attempt(id="fr", source="providers", languages=("fr",)))
+    harness.offers = {"fra": [_subtitle("fra", "f1", score=100)], "eng": [_subtitle("eng", "e1", score=100)]}
+
+    results = _upgrade(harness, "fra")
+
+    assert [r.subs_id for r in results] == ["f1"]
+    assert harness.translations == []
+
+
+def test_upgrade_rollback_restores_the_replaced_subtitle(harness, mocker):
+    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           engine.StepOutcome("failed", artifact)})
+    previous = harness.tmp / "Movie.fr.ass"
+    previous.write_text("old")
+    harness.workflow = _workflow(Attempt(id="a1", source="providers"),
+                                 final=(_step("command", required=True, command="run"),))
+    harness.offers = {"fra": [_subtitle("fra", "s1", score=100)]}
+
+    assert _upgrade(harness, "fra", previous=str(previous)) == []
+    assert previous.read_text() == "old"
+    assert _files(harness) == {}
+    assert harness.events == []

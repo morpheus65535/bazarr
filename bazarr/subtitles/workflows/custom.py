@@ -18,7 +18,9 @@ runs the attempts of one language, in order, until one gives a result:
 - a translation source is reused by the other wanted languages of the run. A translate step that keeps its source
   records it (a download, or an extracted track) before translating; one that does not removes a downloaded or
   extracted source when the run ends. A file that existed before the run is never removed;
-- every result carries the workflow and the attempt, for its history row.
+- every result carries the workflow and the attempt, for its history row;
+- an upgrade runs one provider search (:func:`upgrade_attempt`), then the final steps. A manual pick or an upload
+  only runs the final steps (:func:`final_steps_only`).
 """
 
 import logging
@@ -36,7 +38,7 @@ from languages.get_languages import alpha3_from_alpha2
 from subtitles.pool import get_whisper_pool, get_workflow_pool
 from subtitles.workflows import engine
 from subtitles.workflows.availability import attempt_availability, step_availability
-from subtitles.workflows.conditions import attempt_applies
+from subtitles.workflows.conditions import attempt_applies, matches_language
 from subtitles.workflows.limits import translation_limiter
 from subtitles.workflows.model import Artifact, Attempt, RunContext, StepOutcome, Transform, Workflow
 from subtitles.workflows.rollback import AttemptFiles, normalized
@@ -102,9 +104,59 @@ def effective_workflow(workflow: Workflow) -> Workflow:
                    final_steps=tuple(step for step in workflow.final_steps if available(step)))
 
 
+def final_steps_only(workflow: Workflow) -> Workflow:
+    """Keep only what a manual pick or an upload runs: the available final steps, none of them required.
+
+    A file the user chose is never removed, so ``required`` is ignored.
+
+    :param workflow: custom workflow.
+    :return: the workflow without attempts, with its available final steps and ``required`` off.
+    """
+    effective = effective_workflow(workflow)
+    return replace(effective, attempts=(),
+                   final_steps=tuple(replace(step, required=False) for step in effective.final_steps))
+
+
+def upgrade_attempt(workflow: Workflow, code2: str) -> Attempt | None:
+    """Return the attempt an upgrade runs: one provider search in the wanted language.
+
+    It is the first ``providers`` attempt for the language that does not translate. Its trigger and missing days
+    conditions are ignored, and so are its transforms: an upgrade runs the providers search, then the final steps.
+
+    :param workflow: custom workflow.
+    :param code2: code2 of the wanted language, without hi or forced.
+    :return: the attempt without its transforms, or ``None`` if the upgrade has nothing to search.
+    """
+    for attempt in workflow.attempts:
+        if attempt.source == "providers" and attempt.translate_transform is None \
+                and matches_language(attempt.languages, code2):
+            return replace(attempt, transforms=())
+    return None
+
+
+def save_time_mods(steps: tuple[Transform, ...]) -> tuple[str, ...]:
+    """Return the mods applied while saving a subtitle that then goes through these steps.
+
+    When the first step is an unconditional ``mods`` step, its mods are applied at save time, so a subtitle they
+    cannot parse is blacklisted as before the workflows. Otherwise nothing is applied at save time: the steps apply
+    the mods themselves.
+
+    :param steps: steps that run on the saved subtitle, in order.
+    :return: the mods to apply while saving.
+    """
+    if not steps or steps[0].type != "mods":
+        return ()
+    first = steps[0]
+    if first.max_score.episode is not None or first.max_score.movie is not None:
+        return ()
+    return tuple(first.mods) if first.mods is not None else tuple(get_array_from(settings.general.subzero_mods))
+
+
 def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Generator["ProcessSubtitlesResult", None,
                                                                                          bool]:
     """Run the attempts of a custom workflow for the current language, until one gives a result.
+
+    An upgrade runs only :func:`upgrade_attempt`, whatever its trigger and missing days conditions.
 
     :param ctx: run state, with its current language.
     :param progress: filled with what the attempts did: ``ran`` once an attempt was not skipped.
@@ -112,6 +164,8 @@ def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Gener
     :raises JobCanceled: if the job is canceled; the files of the current attempt are rolled back.
     """
     workflow = effective_workflow(ctx.workflow)
+    if ctx.is_upgrade:
+        return (yield from _run_upgrade(ctx, progress, workflow))
     now = time.time()
     for attempt in workflow.attempts:
         if not attempt_applies(attempt, ctx.language.code2, ctx.origin, ctx.language.missing_since, now):
@@ -132,6 +186,31 @@ def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Gener
         if status == "ok":
             return True
     return False
+
+
+def _run_upgrade(ctx: RunContext, progress: "engine._LanguageProgress",
+                 workflow: Workflow) -> Generator["ProcessSubtitlesResult", None, bool]:
+    """Run the provider search of an upgrade, then the final steps, for the current language.
+
+    :param ctx: run state, with its current language.
+    :param progress: filled with what the attempt did.
+    :param workflow: custom workflow, without its unavailable steps.
+    :return: generator of the results, returning whether a result was obtained.
+    :raises JobCanceled: if the job is canceled; the files of the attempt are rolled back.
+    """
+    attempt = upgrade_attempt(workflow, ctx.language.code2)
+    if attempt is None:
+        logging.debug(f"BAZARR workflow {workflow.id} has no providers attempt to upgrade {ctx.language.code2}")
+        return False
+    availability = attempt_availability(attempt, ctx.workflow)
+    if not availability.available:
+        logging.debug(f"BAZARR workflow attempt {attempt.id} skipped: {availability.reason}")
+        return False
+    status = yield from run_attempt(ctx, attempt, workflow.final_steps)
+    logging.debug(f"BAZARR workflow upgrade attempt {attempt.id} for {ctx.language.code2}: {status}")
+    if status != "skipped":
+        progress.ran = True
+    return status == "ok"
 
 
 def run_attempt(ctx: RunContext, attempt: Attempt, final_steps: tuple[Transform, ...]) -> _AttemptRun:
@@ -188,13 +267,7 @@ def _save_mods(ctx: RunContext, attempt: Attempt, final_steps: tuple[Transform, 
     :param final_steps: final steps of the workflow.
     :return: the mods to apply while saving.
     """
-    steps = attempt.transforms + final_steps
-    if not steps or steps[0].type != "mods":
-        return ()
-    first = steps[0]
-    if first.max_score.episode is not None or first.max_score.movie is not None:
-        return ()
-    return tuple(first.mods) if first.mods is not None else tuple(get_array_from(settings.general.subzero_mods))
+    return save_time_mods(attempt.transforms + final_steps)
 
 
 def _reusable_intermediate(ctx: RunContext, attempt: Attempt) -> Artifact | None:
@@ -275,6 +348,10 @@ def _obtain_download(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> 
 
     ctx.save_mods = _save_mods(ctx, attempt, ctx.workflow.final_steps)
     files.snapshot()
+    previous = ctx.previous_subtitles_to_delete
+    if ctx.is_upgrade and previous and files.existed(previous):
+        # Saving removes the subtitle being upgraded: a rollback puts it back.
+        files.register(previous)
     saved = save_downloaded(ctx, attempt, downloaded)
     for artifact in saved.artifacts:
         files.register(artifact.path)

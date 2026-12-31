@@ -1,8 +1,9 @@
 # coding=utf-8
 """Engine of the subtitle workflows: attempt loop, transform chain, final steps and synchronization hand-off.
 
-A search follows the workflow of its media (:func:`workflow_for`). A custom workflow runs through
-``subtitles.workflows.custom``. The default workflow keeps the behaviour Bazarr had before the workflows:
+A search follows the workflow of its media (:func:`workflow_for`), an upgrade included. A custom workflow runs
+through ``subtitles.workflows.custom``. A manual pick and an upload run the final steps of the workflow of their
+media (:func:`media_final_steps_workflow`). The default workflow keeps the behaviour Bazarr had before the workflows:
 
 - per wanted language, the attempts are tried in order. A source that found a subtitle ends the language, even if
   saving it failed; the translate chain is controlled by ``Attempt.only_if_no_source_from``;
@@ -216,6 +217,13 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
     if custom:
         # Each attempt of a custom workflow uses its own pool, and is skipped when that pool is empty.
         logging.debug(f"BAZARR Searching subtitles with the workflow {workflow.name} (id {workflow.id})")
+        if origin == "upgrade":
+            # Imported here: the custom runner imports this module.
+            from subtitles.workflows import custom as custom_runner
+            if not any(custom_runner.upgrade_attempt(workflow, profile_code2(language)) for language in language_set):
+                # Nothing to search: the video is not even read.
+                logging.debug(f"BAZARR the workflow {workflow.name} has no providers attempt for this upgrade")
+                return None
     elif not providers:
         if not runs_without_providers(workflow):
             logging.info("BAZARR All providers are throttled")
@@ -307,12 +315,64 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
 def uses_media_workflow(origin: Origin) -> bool:
     """Tell whether a search with this origin follows the workflow of its media.
 
-    An upgrade, a manual pick and an upload keep the default workflow for now.
+    A manual pick and an upload search nothing: they only run the final steps of the workflow of their media
+    (:func:`media_final_steps_workflow`). An upgrade follows it, with one provider search (see
+    ``custom.upgrade_attempt``).
 
     :param origin: what started the search.
     :return: ``True`` if the custom workflow of the media, if any, is run.
     """
-    return origin not in ("upgrade", "manual_pick", "upload")
+    return origin not in ("manual_pick", "upload")
+
+
+def media_final_steps_workflow(media_type: MediaType, media_id: int | None) -> Workflow | None:
+    """Return the custom workflow whose final steps run on a subtitle the user picked or uploaded.
+
+    Its unavailable steps are left out and ``required`` is ignored: a file the user chose is never removed. A
+    workflow that cannot be read counts as the default one.
+
+    :param media_type: series, movie or sports.
+    :param media_id: episode, movie or sports event id.
+    :return: the custom workflow, with its final steps only; ``None`` for the default workflow.
+    """
+    if media_id is None:
+        return None
+    try:
+        workflow = resolve_workflow(media_type, media_id, "manual_pick", fallback_allowed=False)
+    except Exception:
+        logging.exception(f'BAZARR unable to read the subtitle workflow of {media_type} {media_id}, the default '
+                          f'workflow is used')
+        return None
+    if workflow.is_default:
+        return None
+    # Imported here: the custom runner imports this module.
+    from subtitles.workflows import custom as custom_runner
+    return custom_runner.final_steps_only(workflow)
+
+
+def upgrade_searches(media_type: MediaType, media_id: int | None, code2: str) -> bool:
+    """Tell whether an upgrade of a subtitle of this media searches anything.
+
+    The default workflow always searches the providers. A custom workflow searches only if it has a providers
+    attempt for the language (see ``custom.upgrade_attempt``).
+
+    :param media_type: series, movie or sports.
+    :param media_id: episode, movie or sports event id.
+    :param code2: code2 of the language, without hi or forced.
+    :return: ``True`` if the upgrade searches.
+    """
+    try:
+        if not list_workflows():
+            return True
+    except Exception:
+        logging.debug('BAZARR unable to read the subtitle workflows, the default workflow is assumed')
+        return True
+    workflow = workflow_for("upgrade", media_type, media_id, fallback_allowed=False)
+    if workflow.is_default:
+        return True
+    # Imported here: the custom runner imports this module.
+    from subtitles.workflows import custom as custom_runner
+    return custom_runner.upgrade_attempt(workflow, code2) is not None
 
 
 def workflow_for(origin: Origin, media_type: MediaType, media_id: int | None, fallback_allowed: bool) -> Workflow:
@@ -464,7 +524,8 @@ def can_run_without_providers(origin: Origin, media_type: MediaType) -> bool:
 
     Callers looping over many media use it to stop when nothing can run, as they did before any search could run
     without a provider. Besides the default workflow, a custom workflow with an ``embedded`` or ``existing``
-    attempt needs no provider, for the origins that follow the workflow of the media.
+    attempt needs no provider, for the origins that follow the workflow of the media. An upgrade of a custom
+    workflow only searches the providers.
 
     :param origin: what starts the searches.
     :param media_type: series, movie or sports.
@@ -472,7 +533,7 @@ def can_run_without_providers(origin: Origin, media_type: MediaType) -> bool:
     """
     if runs_without_providers(build_default_workflow(origin, media_type, fallback_allowed=False)):
         return True
-    if not uses_media_workflow(origin):
+    if origin == "upgrade" or not uses_media_workflow(origin):
         return False
     try:
         workflows = list_workflows()

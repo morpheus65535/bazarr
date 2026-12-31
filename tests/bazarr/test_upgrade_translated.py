@@ -239,3 +239,19 @@ def test_history_api_does_not_flag_a_translation_removed_from_disk(media: Any, a
     response = api_client.get(media.kind.api, headers={"X-API-KEY": api_key})
 
     assert [row["upgradable"] for row in response.json["data"]] == [False]
+
+
+def test_translation_whose_workflow_would_not_search_is_not_upgradable(
+        media: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    media.history()
+    asked: list[tuple] = []
+
+    def searches(media_type: str, media_id: int, code2: str) -> bool:
+        asked.append((media_type, media_id, code2))
+        return False
+
+    monkeypatch.setattr(upgrade, "upgrade_searches", searches)
+
+    assert _upgradable(media) == {}
+    media_id = {"series": EPISODE_ID, "movie": MOVIE_ID, "sports": EVENT_ID}[media.name]
+    assert asked == [(media.name, media_id, "fr")]

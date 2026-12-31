@@ -126,7 +126,8 @@ def test_sync_job_running_its_own_callback_sync_is_counted_once(queue):
 
 def test_uses_media_workflow_only_for_searches():
     assert engine.uses_media_workflow("scheduled") and engine.uses_media_workflow("import_sync")
-    assert not any(engine.uses_media_workflow(origin) for origin in ("upgrade", "manual_pick", "upload"))
+    assert engine.uses_media_workflow("upgrade")
+    assert not any(engine.uses_media_workflow(origin) for origin in ("manual_pick", "upload"))
 
 
 def test_workflow_for_resolves_the_media_workflow(mocker):
@@ -135,9 +136,10 @@ def test_workflow_for_resolves_the_media_workflow(mocker):
 
     assert engine.workflow_for("manual_item", "movie", 42, False) is custom
     assert engine.uses_custom_workflow("movie", 42) is True
-    assert engine.workflow_for("upgrade", "movie", 42, False).is_default
+    assert engine.workflow_for("upgrade", "movie", 42, False) is custom
+    assert engine.workflow_for("manual_pick", "movie", 42, False).is_default
     assert engine.workflow_for("scheduled", "movie", None, False).is_default
-    assert [call.args[:2] for call in resolve.call_args_list] == [("movie", 42), ("movie", 42)]
+    assert [call.args[:2] for call in resolve.call_args_list] == [("movie", 42)] * 3
 
 
 def test_workflow_for_falls_back_to_the_default_on_error(mocker):
@@ -154,7 +156,7 @@ def test_custom_embedded_attempt_can_run_without_providers(mocker, monkeypatch):
     assert engine.can_run_without_providers("scheduled", "movie") is False
     workflows.return_value = [Workflow(id=3, name="Custom", attempts=(Attempt(id="e", source="embedded"),))]
     assert engine.can_run_without_providers("scheduled", "movie") is True
-    # An upgrade keeps the default workflow.
+    # An upgrade of a custom workflow only searches the providers.
     assert engine.can_run_without_providers("upgrade", "movie") is False
 
 

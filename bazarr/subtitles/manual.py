@@ -22,7 +22,9 @@ from app.database import (database, get_profiles_list, select, TableEpisodes, Ta
                           get_profile_id, TableMovies)
 from app.jobs_queue import JobCanceled, JobFailed, jobs_queue
 from subtitles.processing import ProcessSubtitlesResult
-from subtitles.workflows import finalize
+from subtitles.workflows import custom as custom_workflow
+from subtitles.workflows import engine, finalize
+from subtitles.workflows.model import MediaType
 
 from bazarr.subtitles.cache import subtitle_cache
 from .pool import update_pools, _get_pool
@@ -162,8 +164,31 @@ def manual_search(path, profile_id, providers, sceneName, title, media_type, med
 
 
 @update_pools
-def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provider, sceneName, title, media_type,
-                             use_original_format, profile_id, job_id=None, media_id=None):
+def manual_download_subtitle(path: str, audio_language: str | None, hi: str, forced: str, subtitle: str,
+                             provider: str, sceneName: str | None, title: str, media_type: MediaType,
+                             use_original_format: Any, profile_id: int | None, job_id: int | None = None,
+                             media_id: int | None = None) -> ProcessSubtitlesResult | str | None:
+    """Download and save the subtitle the user picked, then run the final steps of the workflow of the media.
+
+    With a custom workflow, its available final steps run, none of them required: the picked file is never
+    removed. The mods of a first unconditional ``mods`` step are applied while saving. With the default workflow,
+    the mods of the settings are applied while saving, then its final steps run.
+
+    :param path: local path of the video file.
+    :param audio_language: audio language of the media.
+    :param hi: ``"True"`` to save the subtitle as hearing impaired.
+    :param forced: ``"True"`` to save the subtitle as forced.
+    :param subtitle: key of the subtitle in the search cache.
+    :param provider: provider of the subtitle.
+    :param sceneName: release name of the file.
+    :param title: title of the media.
+    :param media_type: series or movie.
+    :param use_original_format: keep the format of the provider file.
+    :param profile_id: languages profile id.
+    :param job_id: id of the running job.
+    :param media_id: episode or movie id.
+    :return: the result to record, an error message, or ``None`` if nothing was processed.
+    """
     logging.debug(f'BAZARR Manually downloading Subtitles for this file: {path}')
 
     if settings.general.utf8_encode:
@@ -198,7 +223,11 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
     if use_original_format in (1, "1", "True", True):
         subtitle.use_original_format = True
 
-    subtitle.mods = get_array_from(settings.general.subzero_mods)
+    workflow = engine.media_final_steps_workflow(media_type, media_id)
+    if workflow is None:
+        subtitle.mods = get_array_from(settings.general.subzero_mods)
+    else:
+        subtitle.mods = list(custom_workflow.save_time_mods(workflow.final_steps))
     video = get_video(force_unicode(path), title, sceneName, providers={provider}, media_type=media_type,
                       media_id=media_id)
     if video:
@@ -236,10 +265,15 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
                 if saved_subtitles:
                     _, max_score, _ = _get_scores(media_type)
                     for saved_subtitle in saved_subtitles:
+                        context = None
+                        if workflow is not None:
+                            context = engine.final_steps_context("manual_pick", media_type, path, audio_language,
+                                                                 job_id, workflow=workflow)
+                            context.save_mods = tuple(subtitle.mods)
                         processed_subtitle = process_subtitle(subtitle=saved_subtitle, media_type=media_type,
                                                               audio_language=audio_language, is_upgrade=False,
                                                               is_manual=True, path=path, max_score=max_score,
-                                                              job_id=job_id)
+                                                              job_id=job_id, context=context)
                         if processed_subtitle:
                             return processed_subtitle
                         else:
