@@ -346,6 +346,8 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
             pending.run()
         raise
     result.pending_publication = pending
+    if workflow is not None:
+        result.workflow_id = workflow.id
 
     # Recording runs the pending publication: the synchronization job, or the publication right away.
     if media_type == 'series':

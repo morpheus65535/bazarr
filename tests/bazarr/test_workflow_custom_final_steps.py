@@ -85,7 +85,7 @@ def test_upgrade_attempt_is_the_first_providers_attempt_for_the_language_without
 
     attempt = custom.upgrade_attempt(workflow, "fr")
 
-    assert (attempt.id, attempt.transforms, attempt.missing_days) == ("late", (), 30)
+    assert (attempt, attempt.missing_days) == (workflow.attempts[3], 30)
     assert custom.upgrade_attempt(workflow, "de").id == "other"
     assert custom.upgrade_attempt(_workflow(attempts=workflow.attempts[1:3]), "fr") is None
 
@@ -174,7 +174,7 @@ def _better(state: _World, media_type: str) -> None:
 def test_upgrade_searches_the_providers_once_then_runs_the_final_steps(
         world: _World, monkeypatch: pytest.MonkeyPatch, media_type: str) -> None:  # noqa: F811
     _seed_media(world, ["en"])
-    # Not run by an upgrade: the attempt's trigger, missing days and transforms; the global command.
+    # Ignored by an upgrade: the attempt's trigger and missing days; never run: the global command.
     settings.general.use_postprocessing = True
     attempt = Attempt(id="a1", source="providers", triggers=frozenset({"import"}), missing_days=30,
                       transforms=(_step("command", "attempt-command", command="attempt {{subtitles}}"),))
@@ -190,7 +190,8 @@ def test_upgrade_searches_the_providers_once_then_runs_the_final_steps(
     assert new.exists() and not old.exists()
     out_of = MAX_SCORES["movie" if media_type == "movie" else "episode"]
     percent = round(UPGRADE_NEW_SCORE[media_type] * 100 / out_of, 2)
-    assert world.kinds("command") == [("command", ["final", str(new), str(percent)])]
+    assert world.kinds("command") == [("command", ["attempt", str(new)]),
+                                      ("command", ["final", str(new), str(percent)])]
     rows = world.history(media_type)
     assert [(row.action, row.upgradedFromId) for row in rows] == [(1, None), (3, history_id)]
     assert rows[-1].description.startswith("English subtitles upgraded from")
@@ -262,6 +263,8 @@ def test_manual_pick_runs_the_final_steps_of_the_media_workflow(
     assert (media_type, MEDIA_IDS[media_type]) in resolved
     [row] = world.history(media_type)
     assert row.action == 2
+    # The workflow is stored; a manual pick has no attempt.
+    assert _history_workflow(media_type) == [(2, workflow.id, None)]
     assert len(world.kinds("webhook")) == 1
 
 
@@ -325,6 +328,7 @@ def test_upload_runs_the_final_steps_of_the_media_workflow_with_a_score_of_100(
     assert world.kinds("command") == [("command", ["always", str(saved), "100", "manual"])]
     assert world.jobs == []
     assert [row.action for row in world.history(media_type)] == [4]
+    assert _history_workflow(media_type) == [(4, 3, None)]
     assert len(_published(world, media_type)) == 1
     assert world.kinds("webhook") == [("webhook", str(saved))]
 

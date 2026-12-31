@@ -792,16 +792,17 @@ def subtitle_artifact(subtitle: Subtitle, max_score: int, source: str = "provide
 
 
 def _tag_workflow(ctx: RunContext, result: "ProcessSubtitlesResult | None", attempt: Attempt | None) -> None:
-    """Store the workflow and the attempt of a custom workflow on a result, for its history row.
+    """Store a custom workflow and its attempt on a result, for its history row.
 
     :param ctx: run state.
     :param result: result to tag, if any.
-    :param attempt: attempt that obtained the subtitle; nothing is stored without one.
+    :param attempt: attempt that obtained the subtitle; ``None`` for a manual pick, which only runs final steps.
     :return: None
     """
-    if result is not None and attempt is not None and not ctx.workflow.is_default:
+    if result is not None and not ctx.workflow.is_default:
         result.workflow_id = ctx.workflow.id
-        result.workflow_attempt = attempt.snapshot()
+        if attempt is not None:
+            result.workflow_attempt = attempt.snapshot()
 
 
 def process_artifact(ctx: RunContext, artifact: Artifact,

@@ -6,7 +6,8 @@ runs the attempts of one language, in order, until one gives a result:
 
 - an attempt runs only if its language, trigger and missing days conditions are met, and if its source and its
   translation are available (enabled and configured). A source whose pool has no unthrottled provider (providers,
-  Whisper) is skipped too. A skipped attempt does not count as searched for the adaptive searching;
+  Whisper) is skipped too. A skipped attempt does not count as searched for the adaptive searching, and a language
+  with a throttled attempt is not a failed search, as with the default workflow;
 - an attempt whose source finds nothing is a miss, and the next attempt runs. An error of a source fails that
   attempt only;
 - the transforms of the attempt, then the final steps of the workflow, run on what the source found. A failed
@@ -19,8 +20,8 @@ runs the attempts of one language, in order, until one gives a result:
   records it (a download, or an extracted track) before translating; one that does not removes a downloaded or
   extracted source when the run ends. A file that existed before the run is never removed;
 - every result carries the workflow and the attempt, for its history row;
-- an upgrade runs one provider search (:func:`upgrade_attempt`), then the final steps. A manual pick or an upload
-  only runs the final steps (:func:`final_steps_only`).
+- an upgrade runs one provider search (:func:`upgrade_attempt`) with the transforms of that attempt, then the
+  final steps. A manual pick or an upload only runs the final steps (:func:`final_steps_only`).
 """
 
 import logging
@@ -121,16 +122,16 @@ def upgrade_attempt(workflow: Workflow, code2: str) -> Attempt | None:
     """Return the attempt an upgrade runs: one provider search in the wanted language.
 
     It is the first ``providers`` attempt for the language that does not translate. Its trigger and missing days
-    conditions are ignored, and so are its transforms: an upgrade runs the providers search, then the final steps.
+    conditions are ignored. Its transforms run, so an upgraded file is processed like a first download.
 
     :param workflow: custom workflow.
     :param code2: code2 of the wanted language, without hi or forced.
-    :return: the attempt without its transforms, or ``None`` if the upgrade has nothing to search.
+    :return: the attempt, or ``None`` if the upgrade has nothing to search.
     """
     for attempt in workflow.attempts:
         if attempt.source == "providers" and attempt.translate_transform is None \
                 and matches_language(attempt.languages, code2):
-            return replace(attempt, transforms=())
+            return attempt
     return None
 
 
@@ -181,6 +182,8 @@ def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Gener
         status = yield from run_attempt(ctx, attempt, workflow.final_steps)
         logging.debug(f"BAZARR workflow attempt {attempt.id} for {ctx.language.code2}: {status}")
         if status == "skipped":
+            # Only a throttled pool skips a source that is available: the language was not fully searched.
+            progress.skipped_without_providers = True
             continue
         progress.ran = True
         if status == "ok":

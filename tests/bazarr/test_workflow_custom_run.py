@@ -270,6 +270,15 @@ def test_throttled_pools_count_as_skipped(harness):
     assert attempted == set()
 
 
+def test_a_throttled_attempt_beside_a_failed_one_is_not_a_failed_search(harness):
+    harness.workflow = _workflow(Attempt(id="a1", source="providers"), Attempt(id="w", source="whisper"))
+    harness.whisper_pool.return_value = None
+    attempted: set = set()
+
+    assert _run(harness, "fra", attempted=attempted) == []
+    assert attempted == set()
+
+
 def test_failed_attempts_count_as_searched_once(harness):
     harness.workflow = _workflow(Attempt(id="a1", source="providers"), Attempt(id="a2", source="providers"))
     attempted: set = set()
@@ -581,7 +590,7 @@ def _upgrade(h: SimpleNamespace, alpha3: str, previous: str | None = None, minim
     return results
 
 
-def test_upgrade_ignores_trigger_missing_days_and_transforms(harness, mocker):
+def test_upgrade_ignores_trigger_and_missing_days_and_runs_the_transforms(harness, mocker):
     ran = []
     mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform: ran.append(transform.id)
                                            or engine.StepOutcome("ok", artifact)})
@@ -596,7 +605,7 @@ def test_upgrade_ignores_trigger_missing_days_and_transforms(harness, mocker):
     assert [(r.subs_id, r.workflow_id, json.loads(r.workflow_attempt)["id"]) for r in results] == [("high", 3, "a1")]
     assert results[0].message.startswith("French subtitles upgraded from prov")
     assert harness.download.call_args.kwargs["min_score"] == 81
-    assert ran == ["final"]
+    assert ran == ["attempt", "final"]
     assert harness.events == [("record", "Movie.fr.srt", 3), ("publish", "Movie.fr.srt")]
 
 
