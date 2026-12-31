@@ -1,7 +1,31 @@
+import { showNotification } from "@mantine/notifications";
 import { http, HttpResponse } from "msw/http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vitest } from "vitest";
 import api from "@/apis/raw";
 import server from "@/tests/mocks/node";
+import { SubtitlesExistError } from "./subtitles";
+
+vitest.mock("@mantine/notifications", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@mantine/notifications")>();
+  return { ...actual, showNotification: vitest.fn() };
+});
+
+const embeddedForm = {
+  id: 1,
+  seriesId: 33,
+  subtitlesId: 2,
+  type: "episode",
+  language: "en",
+  path: null,
+} satisfies FormType.ModifySubtitle;
+
+const existsBody = {
+  code: "subtitles_exist",
+  message: "show.en.srt already exists",
+  name: "show.en.srt",
+  path: "/tv/show/show.en.srt",
+};
 
 describe("SubtitlesApi", () => {
   describe("modify", () => {
@@ -105,6 +129,66 @@ describe("SubtitlesApi", () => {
       });
 
       expect(path).toBeUndefined();
+    });
+
+    it.each(["extract", "translate"])(
+      "throws a SubtitlesExistError without an error notification when %s would replace a file",
+      async (action) => {
+        vitest.mocked(showNotification).mockClear();
+        server.use(
+          http.patch("/api/subtitles", () =>
+            HttpResponse.json(existsBody, { status: 412 }),
+          ),
+        );
+
+        const error = await api.subtitles
+          .modify(action, embeddedForm)
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(SubtitlesExistError);
+        expect((error as SubtitlesExistError).fileName).toBe("show.en.srt");
+        expect((error as SubtitlesExistError).path).toBe(
+          "/tv/show/show.en.srt",
+        );
+        expect(showNotification).not.toHaveBeenCalled();
+      },
+    );
+
+    it("still reports other errors of an extraction", async () => {
+      vitest.mocked(showNotification).mockClear();
+      server.use(
+        http.patch(
+          "/api/subtitles",
+          () =>
+            new HttpResponse("Unable to take action on subtitles file.", {
+              status: 409,
+            }),
+        ),
+      );
+
+      const error = await api.subtitles
+        .modify("extract", embeddedForm)
+        .catch((e: unknown) => e);
+
+      expect(error).not.toBeInstanceOf(SubtitlesExistError);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends the overwrite flag", async () => {
+      const capturedBody = { current: null as FormData | null };
+      server.use(
+        http.patch("/api/subtitles", async ({ request }) => {
+          capturedBody.current = await request.formData();
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+
+      await api.subtitles.modify("extract", {
+        ...embeddedForm,
+        overwrite: "True",
+      });
+
+      expect(capturedBody.current!.get("overwrite")).toBe("True");
     });
   });
 });

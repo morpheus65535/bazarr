@@ -15,6 +15,8 @@ import {
   getMediaRefreshRevision,
 } from "@/apis/queries/mediaRefresh";
 import api from "@/apis/raw";
+import { SubtitlesExistError } from "@/apis/raw/subtitles";
+import { confirmReplace } from "@/modules/modals/confirmReplace";
 
 const queuedSubtitleActions = new Set(["sync", "translate", "extract"]);
 
@@ -42,16 +44,54 @@ interface SubtitleAction {
   form: FormType.ModifySubtitle;
 }
 
+/** Whether the action was sent, or cancelled because the user chose not to replace an existing file. */
+export type SubtitleActionResult = "sent" | "cancelled";
+
+// Sends an action; when it would replace an existing subtitles file (extraction of an embedded track), asks the
+// user first and sends it again with the overwrite flag only if they choose Replace.
+const modifyConfirmingReplace = async (
+  action: string,
+  form: FormType.ModifySubtitle,
+): Promise<{ result: SubtitleActionResult; renamedPath?: string }> => {
+  try {
+    return {
+      result: "sent",
+      renamedPath: await api.subtitles.modify(action, form),
+    };
+  } catch (error) {
+    if (!(error instanceof SubtitlesExistError)) {
+      throw error;
+    }
+    if (!(await confirmReplace(error.fileName))) {
+      return { result: "cancelled" };
+    }
+    return {
+      result: "sent",
+      renamedPath: await api.subtitles.modify(action, {
+        ...form,
+        overwrite: "True",
+      }),
+    };
+  }
+};
+
 export const useSubtitleAction = () => {
   const client = useQueryClient();
   return useMutation({
     mutationKey: [QueryKeys.Subtitles],
-    mutationFn: async ({ action, form: staleForm }: SubtitleAction) => {
+    mutationFn: async ({
+      action,
+      form: staleForm,
+    }: SubtitleAction): Promise<SubtitleActionResult> => {
       const form = resolveForm(staleForm);
-      const renamedPath = await api.subtitles.modify(action, form);
+      const { result, renamedPath } = await modifyConfirmingReplace(
+        action,
+        form,
+      );
       if (form.path && renamedPath && renamedPath !== form.path) {
         renamedSubtitlesPaths.set(form.path, renamedPath);
       }
+      return result;
     },
 
     onMutate: ({ action, form: staleForm }) => {

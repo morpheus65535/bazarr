@@ -55,6 +55,7 @@ declare namespace FormType {
     forced?: PythonBoolean;
     hi?: PythonBoolean;
     originalFormat?: PythonBoolean;
+    overwrite?: PythonBoolean;
     reference?: string;
     maxOffsetSeconds?: string;
     noFixFramerate?: PythonBoolean;

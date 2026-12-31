@@ -211,7 +211,7 @@ const TranslationForm: FunctionComponent<Props> = ({
       onSubmit={form.onSubmit(async ({ language, originalFormat }) => {
         if (language) {
           try {
-            await Promise.all(
+            const results = await Promise.all(
               selections.map((s) =>
                 mutateAsync({
                   action: "translate",
@@ -223,10 +223,17 @@ const TranslationForm: FunctionComponent<Props> = ({
                 }),
               ),
             );
+            // A translation is cancelled when the user chose not to replace the file its extraction would write.
+            const sent = results.filter(
+              (result) => result !== "cancelled",
+            ).length;
+            if (sent === 0) {
+              return;
+            }
             showNotification(
               notification.info(
                 "Translation started",
-                `${selections.length} subtitle(s) submitted for translation`,
+                `${sent} subtitle(s) submitted for translation`,
               ),
             );
             onSubmit?.();

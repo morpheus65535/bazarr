@@ -15,11 +15,36 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from utilities.helper import get_target_folder
 
 
-def extract_and_translate_embedded(subtitles_id, media_type, video_path, from_lang, to_lang, forced, hi,
-                                   sonarr_series_id, sonarr_episode_id, radarr_id, metadata,
-                                   original_format=False, job_id=None, sportarr_league_id=None,
-                                   sports_event_id=None):
-    # Extract an embedded subtitles track then translate the resulting external file, both inside a single job.
+def extract_and_translate_embedded(subtitles_id: int, media_type: str, video_path: str, from_lang: str,
+                                   to_lang: str, forced: bool, hi: bool, sonarr_series_id: int | None,
+                                   sonarr_episode_id: int | None, radarr_id: int | None, metadata: object | None,
+                                   original_format: bool = False, job_id: int | None = None,
+                                   sportarr_league_id: int | None = None, sports_event_id: int | None = None,
+                                   overwrite: bool = False) -> None:
+    """
+    Extract an embedded subtitles track then translate the resulting external file, both inside a single job.
+
+    Called without ``job_id``, the job is queued and nothing runs now.
+
+    :param subtitles_id: primary key of the embedded subtitles record to extract.
+    :param media_type: type of the media the subtitles belong to.
+    :param video_path: path of the video the subtitles belong to.
+    :param from_lang: code2 of the source language.
+    :param to_lang: code2 of the target language.
+    :param forced: whether the translated subtitles are forced.
+    :param hi: whether the translated subtitles are for the hearing impaired.
+    :param sonarr_series_id: Sonarr series ID, for episodes.
+    :param sonarr_episode_id: Sonarr episode ID, for episodes.
+    :param radarr_id: Radarr movie ID, for movies.
+    :param metadata: media metadata used to post-process the translated file.
+    :param original_format: keep the source subtitles format when the translator supports it.
+    :param job_id: ID of the running job.
+    :param sportarr_league_id: Sportarr league ID, for sports events.
+    :param sports_event_id: Sportarr event ID, for sports events.
+    :param overwrite: replace a file already at the extraction destination; otherwise the extraction fails
+        and nothing is translated.
+    :raises SubtitlesAlreadyExistError: a file exists at the extraction destination and ``overwrite`` is false.
+    """
     # add_job_from_function must remain the first statement: it binds the caller's locals to this signature, so
     # no other local variable can exist yet.
     if not job_id:
@@ -28,7 +53,8 @@ def extract_and_translate_embedded(subtitles_id, media_type, video_path, from_la
         return
 
     from subtitles.embedded import extract_embedded_subtitle
-    subtitles_path = extract_embedded_subtitle(subtitles_id=subtitles_id, media_type=media_type, job_id=job_id)
+    subtitles_path = extract_embedded_subtitle(subtitles_id=subtitles_id, media_type=media_type, job_id=job_id,
+                                               overwrite=overwrite)
     if not subtitles_path:
         logging.error(f'BAZARR was unable to extract embedded subtitles track id {subtitles_id}, '
                       f'aborting translation')

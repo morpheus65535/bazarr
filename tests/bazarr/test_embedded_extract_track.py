@@ -270,3 +270,122 @@ def test_extract_embedded_subtitle_records_then_publishes_next_to_the_media(medi
     assert names == ["store_subtitles_movie", "history_log_movie", "send_notifications_movie", "notify_radarr",
                      "call_external_webhook"]
     assert side_effects.jobs_queue.update_job_name.call_args.kwargs["new_job_name"] == f"Extracted {path}"
+
+
+def test_extract_track_without_overwrite_keeps_an_existing_file(media, side_effects):
+    existing = media.folder / "out.srt"
+    existing.write_text("existing")
+
+    with pytest.raises(embedded.SubtitlesAlreadyExistError) as raised:
+        embedded.extract_track(media.video, 2, lambda extension: str(existing), overwrite=False)
+
+    assert raised.value.path == str(existing)
+    assert raised.value.job_name == f"Did not extract embedded subtitles: {existing} already exists"
+    assert existing.read_text() == "existing"
+    assert media.commands == []
+    media.chmod.assert_not_called()
+
+
+def test_extract_track_without_overwrite_tells_ffmpeg_not_to_overwrite(media, side_effects):
+    path = embedded.extract_track(media.video, 2, lambda extension: str(media.folder / f"out.{extension}"),
+                                  overwrite=False)
+
+    assert media.commands == [["ffmpeg", "-n", "-v", "error", "-i", media.video,
+                               "-map", "0:2", "-c:s", "copy", "-f", "srt", path]]
+
+
+def test_extract_track_without_overwrite_reports_a_file_created_meanwhile(media, side_effects):
+    # The file appears after the check: ffmpeg, told not to overwrite, refuses and exits.
+    destination = str(media.folder / "out.srt")
+    media.error = subprocess.CalledProcessError(
+        1, "ffmpeg", stderr=f"File '{destination}' already exists. Exiting.\n".encode())
+
+    with pytest.raises(embedded.SubtitlesAlreadyExistError) as raised:
+        embedded.extract_track(media.video, 2, lambda extension: destination, overwrite=False)
+
+    assert raised.value.path == destination
+
+
+def test_extract_track_without_overwrite_reports_a_refusal_with_a_success_status(media, side_effects, monkeypatch):
+    # ffmpeg 7.1 exits with status 0 when it refuses to overwrite.
+    destination = media.folder / "out.srt"
+
+    def run(command, **kwargs):
+        destination.write_text("existing")
+        return subprocess.CompletedProcess(command, 0, b"", f"File '{destination}' already exists. Exiting.\n".encode())
+
+    monkeypatch.setattr(embedded.subprocess, "run", run)
+
+    with pytest.raises(embedded.SubtitlesAlreadyExistError):
+        embedded.extract_track(media.video, 2, lambda extension: str(destination), overwrite=False)
+
+    media.chmod.assert_not_called()
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg is not installed")
+def test_real_ffmpeg_never_replaces_a_file_created_after_the_check(tmp_path, monkeypatch):
+    source = tmp_path / "source.srt"
+    source.write_text("1\n00:00:01,000 --> 00:00:02,500\nHello there\n\n", encoding="utf-8")
+    video = tmp_path / "movie.mp4"
+    subprocess.run([shutil.which("ffmpeg"), "-v", "error", "-i", str(source), "-c:s", "mov_text",
+                    "-metadata:s:s:0", "language=eng", str(video)],
+                   check=True)
+    monkeypatch.setattr(embedded.container, "FFPROBE_PATH", "ffprobe")
+    monkeypatch.setattr(embedded.container, "FFMPEG_PATH", "ffmpeg")
+    monkeypatch.setattr(embedded, "get_binary", shutil.which)
+    monkeypatch.setattr(embedded, "set_chmod", mock.Mock())
+    track = embedded.FFprobeVideoContainer(str(video)).get_subtitles()[0]
+    existing = tmp_path / "out.srt"
+    existing.write_text("existing")
+    # Hide the file from the check, as if it was created between the check and ffmpeg.
+    monkeypatch.setattr(embedded.os.path, "lexists", lambda path: False)
+
+    with pytest.raises(embedded.SubtitlesAlreadyExistError):
+        embedded.extract_track(str(video), track.index, lambda extension: str(existing), overwrite=False)
+
+    assert existing.read_text() == "existing"
+
+
+def test_extract_embedded_subtitle_never_replaces_an_existing_file_by_default(media, side_effects, movie_record):
+    existing = media.folder / "out.srt"
+    existing.write_text("existing")
+
+    with pytest.raises(embedded.SubtitlesAlreadyExistError):
+        embedded.extract_embedded_subtitle(subtitles_id=1, media_type="movie", job_id=5)
+
+    assert existing.read_text() == "existing"
+    assert _recorded(side_effects) == []
+    assert _published(side_effects) == []
+    assert side_effects.jobs_queue.update_job_name.call_args.kwargs["new_job_name"] == \
+        f"Did not extract embedded subtitles: {existing} already exists"
+
+
+def test_extract_embedded_subtitle_replaces_an_existing_file_when_allowed(media, side_effects, movie_record):
+    existing = media.folder / "out.srt"
+    existing.write_text("existing")
+
+    path = embedded.extract_embedded_subtitle(subtitles_id=1, media_type="movie", job_id=5, overwrite=True)
+
+    assert path == str(existing)
+    assert existing.read_text() == "subtitles"
+    assert media.commands[0][1] == "-y"
+    assert _published(side_effects) == ["notify_radarr", "call_external_webhook"]
+
+
+def test_embedded_subtitle_destination_probes_without_writing(media, side_effects, movie_record):
+    media.streams = [_stream("ass")]
+
+    assert embedded.embedded_subtitle_destination(subtitles_id=1, media_type="movie") == str(media.folder / "out.ass")
+    assert media.commands == []
+    assert side_effects.jobs_queue.mock_calls == []
+
+
+@pytest.mark.parametrize("record, exception", [
+    (None, embedded.SubtitlesNotFoundError),
+    (SimpleNamespace(embedded_track_id=None), embedded.NotAnEmbeddedSubtitlesError),
+])
+def test_embedded_subtitle_destination_rejects_non_embedded_records(media, side_effects, record, exception):
+    side_effects.database.execute.return_value.first.return_value = record
+
+    with pytest.raises(exception):
+        embedded.embedded_subtitle_destination(subtitles_id=1, media_type="movie")

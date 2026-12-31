@@ -101,7 +101,7 @@ def test_combined_job_self_enqueues_without_job_id(mocker):
 def test_combined_job_extracts_then_translates_with_same_job_id(mocker):
     extract, translate = _run_combined(mocker, job_id=99)
 
-    extract.assert_called_once_with(subtitles_id=4, media_type="movie", job_id=99)
+    extract.assert_called_once_with(subtitles_id=4, media_type="movie", job_id=99, overwrite=False)
     translate.assert_called_once_with(
         video_path="/movies/Foo (2020)/Foo.mkv", source_srt_file="/tmp/extracted.en.srt",
         from_lang="eng", to_lang="fra", forced=False, hi=True, media_type="movie",
@@ -115,3 +115,18 @@ def test_combined_job_skips_translation_when_extraction_fails(mocker):
 
     extract.assert_called_once()
     translate.assert_not_called()
+
+
+def test_combined_job_passes_the_overwrite_flag_to_the_extraction(mocker):
+    from bazarr.subtitles.tools.translate.main import extract_and_translate_embedded
+
+    extract = mocker.patch("subtitles.embedded.extract_embedded_subtitle", return_value="/tmp/extracted.en.srt")
+    mocker.patch("bazarr.subtitles.tools.translate.main.translate_subtitles_file")
+
+    extract_and_translate_embedded(
+        subtitles_id=4, media_type="movie", video_path="/movies/Foo (2020)/Foo.mkv",
+        from_lang="eng", to_lang="fra", forced=False, hi=False,
+        sonarr_series_id=None, sonarr_episode_id=None, radarr_id=12,
+        metadata=None, job_id=99, overwrite=True)
+
+    extract.assert_called_once_with(subtitles_id=4, media_type="movie", job_id=99, overwrite=True)

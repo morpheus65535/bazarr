@@ -55,6 +55,21 @@ class BitmapSubtitlesNotSupportedError(EmbeddedSubtitlesExtractionError):
     """Raised when the embedded track is image/bitmap based and cannot be extracted to text."""
 
 
+class SubtitlesAlreadyExistError(EmbeddedSubtitlesExtractionError):
+    """Raised when a file already exists at the extraction destination and replacing it was not allowed.
+
+    :ivar path: path of the existing file.
+    """
+
+    def __init__(self, path: str) -> None:
+        """Build the error for an existing destination file.
+
+        :param path: path of the existing file.
+        """
+        super().__init__(f"Subtitles file already exists: {path}")
+        self.path = path
+
+
 # ffmpeg subtitles codec name -> external file extension, for the text-based codecs that can be extracted.
 # The original format is preserved by copying the stream, except for the codecs of _CONVERTED_CODECS.
 _CODEC_TO_EXTENSION = {
@@ -89,23 +104,15 @@ def _extraction_error(error: Exception, job_name: str) -> Exception:
     return error
 
 
-def extract_track(video_path: str, track_id: int, build_destination: Callable[[str], str]) -> str:
-    """Extract one embedded subtitles track of a video file.
-
-    The original format is preserved, except for ``mov_text`` tracks which are converted to SRT.
-
-    Only the subtitles file is written (and given the configured permissions): there is no database
-    access, indexing, history, event, notification, job update, media server refresh or webhook.
-    An existing file at the destination is overwritten.
+def _probe_track(video_path: str, track_id: int) -> tuple[Any, str]:
+    """Find an embedded subtitles track of a video file and the extension it is extracted to.
 
     :param video_path: local path of the video file
     :param track_id: ffprobe stream index of the subtitles track
-    :param build_destination: called with the extension matching the track codec (without the leading
-        dot), returns the path to extract the track to
-    :returns: the path of the extracted subtitles file
+    :returns: the ffprobe stream and the extension matching its codec (without the leading dot)
     :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
-    :raises EmbeddedSubtitlesExtractionError: any other extraction failure
-    :raises OSError: the media file is missing or ffmpeg cannot write the output file
+    :raises EmbeddedSubtitlesExtractionError: the track is missing or its codec is unsupported
+    :raises OSError: the media file is missing
 
     The exceptions raised for a known failure carry a ``job_name`` attribute describing it.
     """
@@ -135,24 +142,71 @@ def extract_track(video_path: str, track_id: int, build_destination: Callable[[s
         raise _extraction_error(
             EmbeddedSubtitlesExtractionError(f"Unsupported embedded subtitles codec: {stream.codec_name}"),
             f"Failed to extract an unsupported embedded subtitles codec {stream.codec_name}")
+    return stream, extension
 
+
+def _already_exists_error(subtitles_path: str) -> SubtitlesAlreadyExistError:
+    """Build the error raised when an extraction would replace an existing file without being allowed to.
+
+    :param subtitles_path: path of the existing file
+    :returns: the error, with a ``job_name`` attribute
+    """
+    return _extraction_error(SubtitlesAlreadyExistError(subtitles_path),
+                             f"Did not extract embedded subtitles: {subtitles_path} already exists")
+
+
+def extract_track(video_path: str, track_id: int, build_destination: Callable[[str], str],
+                  overwrite: bool = True) -> str:
+    """Extract one embedded subtitles track of a video file.
+
+    The original format is preserved, except for ``mov_text`` tracks which are converted to SRT.
+
+    Only the subtitles file is written (and given the configured permissions): there is no database
+    access, indexing, history, event, notification, job update, media server refresh or webhook.
+    An existing file at the destination is overwritten only when ``overwrite`` is true; otherwise it is kept,
+    including one created while ffmpeg starts (ffmpeg is told never to overwrite).
+
+    :param video_path: local path of the video file
+    :param track_id: ffprobe stream index of the subtitles track
+    :param build_destination: called with the extension matching the track codec (without the leading
+        dot), returns the path to extract the track to
+    :param overwrite: replace a file already at the destination
+    :returns: the path of the extracted subtitles file
+    :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
+    :raises SubtitlesAlreadyExistError: a file exists at the destination and ``overwrite`` is false
+    :raises EmbeddedSubtitlesExtractionError: any other extraction failure
+    :raises OSError: the media file is missing or ffmpeg cannot write the output file
+
+    The exceptions raised for a known failure carry a ``job_name`` attribute describing it.
+    """
+    stream, extension = _probe_track(video_path, track_id)
     subtitles_path = build_destination(extension)
+    if not overwrite and os.path.lexists(subtitles_path):
+        raise _already_exists_error(subtitles_path)
 
     # Extract the track with ffmpeg, copying the stream to preserve its original format whenever possible
     if stream.codec_name in _CONVERTED_CODECS:
         stream_args = stream.convert_args(extension, subtitles_path)
     else:
         stream_args = stream.copy_args(subtitles_path)
-    command = [container.FFMPEG_PATH, "-y", "-v", "error", "-i", video_path] + stream_args
+    command = [container.FFMPEG_PATH, "-y" if overwrite else "-n", "-v", "error", "-i", video_path] + stream_args
     logging.debug(f"BAZARR extracting embedded subtitles track {stream.index} ({stream.codec_name}) "
                   f"to {subtitles_path}")
     try:
-        subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        completed = subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except subprocess.CalledProcessError as error:
         stderr = error.stderr.decode(errors='ignore').strip() if error.stderr else ''
+        if not overwrite and "already exists" in stderr:
+            # The file appeared after the check above: ffmpeg refused to replace it.
+            raise _already_exists_error(subtitles_path) from error
         raise _extraction_error(
             EmbeddedSubtitlesExtractionError(f"ffmpeg failed to extract embedded subtitles: {stderr or error}"),
             f"Failed to extract embedded subtitles {stderr or error}") from error
+    # Some ffmpeg versions (7.1 at least) exit with status 0 when they refuse to overwrite.
+    stderr = completed.stderr.decode(errors='ignore') if isinstance(getattr(completed, 'stderr', None), bytes) \
+        else ''
+    if not overwrite and "already exists" in stderr:
+        raise _already_exists_error(subtitles_path)
 
     if not os.path.isfile(subtitles_path):
         raise _extraction_error(
@@ -273,11 +327,46 @@ def _load_embedded_record(subtitles_id: int, media_type: str, job_id: int | None
                                                                f"{subtitles_id}")
         raise NotAnEmbeddedSubtitlesError(f"Subtitles record {subtitles_id} is not an embedded track")
 
+    video_path, media_id = _video_path_and_media_id(data, media_type)
+    return data, video_path, media_id
+
+
+def _video_path_and_media_id(data: Any, media_type: str) -> tuple[str, int]:
+    """Resolve the local video path and the media id of a subtitles record.
+
+    :param data: the subtitles record joined with its media.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :returns: the local path of the video file and the media id.
+    """
     if media_type == 'episode':
-        return data, path_mappings.path_replace(data.path), data.sonarrEpisodeId
+        return path_mappings.path_replace(data.path), data.sonarrEpisodeId
     if media_type == 'sports':
-        return data, path_mappings.path_replace_sports(data.path), data.sportsEventId
-    return data, path_mappings.path_replace_movie(data.path), data.radarrId
+        return path_mappings.path_replace_sports(data.path), data.sportsEventId
+    return path_mappings.path_replace_movie(data.path), data.radarrId
+
+
+def embedded_subtitle_destination(subtitles_id: int, media_type: str) -> str:
+    """Find where :func:`extract_embedded_subtitle` would write an embedded track, without extracting it.
+
+    The video file is probed to know the extension of the track. Nothing is written and no job is renamed.
+
+    :param subtitles_id: primary key of the subtitles record.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :returns: the path the track would be extracted to.
+    :raises SubtitlesNotFoundError: no matching subtitles record was found.
+    :raises NotAnEmbeddedSubtitlesError: the record points to an external subtitles file.
+    :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based.
+    :raises EmbeddedSubtitlesExtractionError: the track is missing or its codec is unsupported.
+    :raises OSError: the media file is missing.
+    """
+    data = _query_subtitles_record(subtitles_id, media_type)
+    if not data:
+        raise SubtitlesNotFoundError(f"No {media_type} subtitles record found with id {subtitles_id}")
+    if data.embedded_track_id is None:
+        raise NotAnEmbeddedSubtitlesError(f"Subtitles record {subtitles_id} is not an embedded track")
+    video_path, _ = _video_path_and_media_id(data, media_type)
+    _, extension = _probe_track(video_path, data.embedded_track_id)
+    return _subtitles_destination(video_path, data, extension)
 
 
 def _subtitles_destination(video_path: str, data: Any, extension: str) -> str:
@@ -301,19 +390,21 @@ def _subtitles_destination(video_path: str, data: Any, extension: str) -> str:
 
 
 def _extract_reporting_failure(video_path: str, track_id: int, build_destination: Callable[[str], str],
-                               job_id: int | None) -> str:
+                               job_id: int | None, overwrite: bool = True) -> str:
     """Extract a track with :func:`extract_track`, naming the job after a known failure.
 
     :param video_path: local path of the video file.
     :param track_id: ffprobe stream index of the subtitles track.
     :param build_destination: called with the extension of the track, returns the path to extract it to.
     :param job_id: id of the running job.
+    :param overwrite: replace a file already at the destination.
     :returns: the path of the extracted file.
+    :raises SubtitlesAlreadyExistError: a file exists at the destination and ``overwrite`` is false.
     :raises EmbeddedSubtitlesExtractionError: the extraction failed.
     :raises OSError: the media file is missing or ffmpeg cannot write the output file.
     """
     try:
-        return extract_track(video_path, track_id, build_destination)
+        return extract_track(video_path, track_id, build_destination, overwrite=overwrite)
     except (EmbeddedSubtitlesExtractionError, OSError) as error:
         job_name = getattr(error, 'job_name', None)
         if job_name:
@@ -426,22 +517,29 @@ def _record_and_publish(data: Any, media_type: str, media_id: int, video_path: s
     jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Extracted {subtitles_path}")
 
 
-def extract_embedded_subtitle(subtitles_id: int, media_type: str, job_id: int | None = None) -> str | bool:
+def extract_embedded_subtitle(subtitles_id: int, media_type: str, job_id: int | None = None,
+                              overwrite: bool = False) -> str | bool:
     """Extract an embedded subtitles track to an external subtitles file.
 
     Look up the subtitles record identified by ``subtitles_id`` (the primary key of the row in
     the episodes/movies subtitles table), locate its embedded track in the media file and extract
     it with ffmpeg -- preserving the original format and extension, except ``mov_text`` which is
-    converted to SRT -- saving it following the user's subtitles location settings, then record it (index, history, Apprise) and publish it
-    (arr, media servers, external webhook). It is published even if recording it fails.
+    converted to SRT -- saving it following the user's subtitles location settings, then record it (index,
+    history, Apprise) and publish it (arr, media servers, external webhook). It is published even if recording
+    it fails.
+
+    An existing file at the destination is replaced only when ``overwrite`` is true: the file can appear
+    between the caller's check and the run of the job.
 
     :param subtitles_id: primary key of the subtitles record to extract
     :param media_type: "episode", "movie" or "sports"
     :param job_id: the job id of the job that is extracting the subtitles
+    :param overwrite: replace a file already at the destination
     :returns: the path of the extracted subtitles file; ``False`` when the extraction was queued as a job
     :raises SubtitlesNotFoundError: no matching subtitles record was found
     :raises NotAnEmbeddedSubtitlesError: the record points to an external subtitles file
     :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
+    :raises SubtitlesAlreadyExistError: a file exists at the destination and ``overwrite`` is false
     :raises EmbeddedSubtitlesExtractionError: any other extraction failure
     :raises OSError: the media file is missing or ffmpeg cannot write the output file
     """
@@ -452,7 +550,7 @@ def extract_embedded_subtitle(subtitles_id: int, media_type: str, job_id: int | 
     data, video_path, media_id = _load_embedded_record(subtitles_id, media_type, job_id)
     subtitles_path = _extract_reporting_failure(
         video_path, data.embedded_track_id,
-        lambda extension: _subtitles_destination(video_path, data, extension), job_id)
+        lambda extension: _subtitles_destination(video_path, data, extension), job_id, overwrite=overwrite)
     _record_and_publish(data, media_type, media_id, video_path, subtitles_path, job_id)
     return subtitles_path
 
