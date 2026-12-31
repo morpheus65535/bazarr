@@ -62,9 +62,9 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     Without a job id, the call is queued as a job and returns. The modifications of the settings are applied while
     saving. The final steps run through the workflow engine with upload's own command values and no score
     condition. The command runs before the recording. The synchronization is queued after the recording, with a
-    score of 100 and the language code with its hi or forced modifier; its job then notifies Sonarr or Radarr and
-    refreshes Plex and Jellyfin (or refreshes the sports media servers). Without a synchronization job, this
-    publication follows the recording directly. The external webhook is not called.
+    score of 100 and the language code with its hi or forced modifier; its job then notifies Sonarr or Radarr,
+    refreshes Plex and Jellyfin (or refreshes the sports media servers) and calls the external webhook. Without a
+    synchronization job, this publication follows the recording directly.
 
     :param path: local path of the video file.
     :param language: two letter code of the subtitle language.
@@ -282,14 +282,15 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
         return True
 
     def _publish_upload(final: Artifact) -> None:
-        """Notify Sonarr or Radarr and refresh Plex and Jellyfin, or refresh the sports media servers.
+        """Publish the upload: Sonarr or Radarr, Plex and Jellyfin (or the sports media servers), external webhook.
+
+        The webhook gets the plain language name, without the hi or forced modifier, as for a download.
 
         :param final: uploaded file after the final steps.
         :return: None
         """
-        # The external webhook is not called for an upload.
-        finalize.publish(media_type, path, metadata, arr=True, media_servers=True, external_webhook=False,
-                         movie_refresh_first=True)
+        finalize.publish(media_type, path, metadata, subtitle_path=final.path,
+                         language=language_from_alpha3(language), movie_refresh_first=True)
 
     overrides = {"command": _run_upload_command}
     if sub.mods is None:

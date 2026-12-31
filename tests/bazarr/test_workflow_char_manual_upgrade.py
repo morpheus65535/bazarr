@@ -61,6 +61,7 @@ import subtitles.pool as pool_module
 import subtitles.tools.subsyncer as subsyncer
 import subtitles.tools.translate.main as translate_main
 import subtitles.utils as subtitles_utils
+import subtitles.workflows.finalize as finalize
 import utilities.analytics as analytics
 import utilities.autopulse_webhook as autopulse_webhook
 
@@ -558,8 +559,9 @@ def test_upload_runs_command_before_the_sync_job_and_ignores_the_command_thresho
     assert world.kinds("sync") == [("sync", str(saved))]
     assert _published(world, media_type) == _expected_published(world, media_type)
     assert world.index_of("sync") < world.events.index(_published(world, media_type)[0])
-    # Upload never calls the external webhook and never translates.
-    assert world.kinds("webhook") == []
+    # The external webhook is part of the publication (gap fix G8). Upload never translates.
+    assert world.kinds("webhook") == [("webhook", str(saved))]
+    assert world.index_of("sync") < world.index_of("webhook")
     assert world.kinds("translate") == []
 
 
@@ -626,6 +628,44 @@ def test_upload_without_sync_publishes_inline_and_without_command_runs_nothing(w
     assert _published(world, media_type) == _expected_published(world, media_type)
     # Record, then publish (gap fix G7).
     assert world.index_of("index") < world.events.index(_published(world, media_type)[0])
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(("hi", "forced", "suffix"), [(False, False, ".en.srt"), (True, False, ".en.hi.srt"),
+                                                      (False, True, ".en.forced.srt")])
+@pytest.mark.parametrize("media_type", ["series", "movie", "sports"])
+def test_upload_calls_the_external_webhook_once_after_recording(world: _World, monkeypatch: pytest.MonkeyPatch,
+                                                                media_type: str, hi: bool, forced: bool,
+                                                                suffix: str, sync: bool) -> None:
+    _seed_media(world, ["en"])
+    settings.subsync.use_subsync = sync
+    calls: list[dict[str, Any]] = []
+
+    def fake_webhook(**kwargs: Any) -> None:
+        calls.append(kwargs)
+        world.events.append(("webhook", kwargs["subtitle_path"]))
+
+    monkeypatch.setattr(finalize, "call_external_webhook", fake_webhook)
+
+    response = upload.manual_upload_subtitle(
+        path=str(world.video_path(media_type)), language="en", forced=forced, hi=hi, media_type=media_type,
+        subtitle=BytesIO(SUBTITLE_TEXT), filename="my upload.srt", audio_language="['English']", job_id=1,
+        **UPLOAD_IDS[media_type])
+    assert response == ("", 204)
+    if sync:
+        assert calls == []
+        world.run_queued_jobs()
+
+    # The language is the plain name, as for a download.
+    assert calls == [{"subtitle_path": str(world.subtitle_path(media_type, suffix)),
+                      "media_path": str(world.video_path(media_type)), "language": "English",
+                      "media_type": media_type, "action_type": "add"}]
+    assert world.index_of("index") < world.index_of("webhook")
+    if sync:
+        # The webhook waits for the job; a forced subtitle is not synchronized by it.
+        assert world.index_of("job_start") < world.index_of("webhook")
+        if not forced:
+            assert world.index_of("sync") < world.index_of("webhook")
 
 
 @pytest.mark.parametrize("media_type", ["series", "movie"])
