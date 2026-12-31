@@ -12,6 +12,7 @@ from subtitles.upgrade import get_upgradable_episode_subtitles,  _language_still
 import pretty
 from flask_restx import Resource, Namespace, reqparse, fields, marshal
 from ..utils import authenticate, postprocess
+from ..workflow_history import add_workflow_fields, workflow_history_response_fields
 
 api_ns_episodes_history = Namespace('Episodes History', description='List episodes history events')
 
@@ -46,6 +47,7 @@ class EpisodesHistory(Resource):
         'blacklisted': fields.Boolean(),
         'matches': fields.List(fields.String),
         'dont_matches': fields.List(fields.String),
+        **workflow_history_response_fields(api_ns_episodes_history),
     })
 
     get_response_model = api_ns_episodes_history.model('EpisodeHistoryGetResponse', {
@@ -101,6 +103,8 @@ class EpisodesHistory(Resource):
                       TableShows.profileId,
                       TableHistory.matched,
                       TableHistory.not_matched,
+                      TableHistory.workflowId,
+                      TableHistory.workflowAttempt,
                       subtitles_on_disk.label('subtitles_on_disk'),
                       blacklisted_subtitles.c.subs_id.label('blacklisted')) \
             .select_from(TableHistory) \
@@ -135,9 +139,12 @@ class EpisodesHistory(Resource):
             'provider': x.provider,
             'matches': x.matched,
             'dont_matches': x.not_matched,
+            'workflowId': x.workflowId,
+            'workflowAttempt': x.workflowAttempt,
             'subtitles_on_disk': bool(x.subtitles_on_disk),
             'blacklisted': bool(x.blacklisted),
         } for x in database.execute(stmt).all()]
+        add_workflow_fields(episode_history)
 
         upgradable_episodes_not_perfect = get_upgradable_episode_subtitles(history_id_list=[x['id'] for x in
                                                                                             episode_history])

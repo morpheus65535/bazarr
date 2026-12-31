@@ -13,6 +13,7 @@ from subtitles.upgrade import get_upgradable_movies_subtitles, _language_still_d
 from api.swaggerui import subtitles_language_model
 
 from api.utils import authenticate, postprocess
+from api.workflow_history import add_workflow_fields, workflow_history_response_fields
 
 api_ns_movies_history = Namespace('Movies History', description='List movies history events')
 
@@ -45,6 +46,7 @@ class MoviesHistory(Resource):
         'blacklisted': fields.Boolean(),
         'matches': fields.List(fields.String),
         'dont_matches': fields.List(fields.String),
+        **workflow_history_response_fields(api_ns_movies_history),
     })
 
     get_response_model = api_ns_movies_history.model('MovieHistoryGetResponse', {
@@ -95,6 +97,8 @@ class MoviesHistory(Resource):
                       TableHistoryMovie.video_path,
                       TableHistoryMovie.matched,
                       TableHistoryMovie.not_matched,
+                      TableHistoryMovie.workflowId,
+                      TableHistoryMovie.workflowAttempt,
                       TableMovies.profileId,
                       subtitles_on_disk.label('subtitles_on_disk'),
                       blacklisted_subtitles.c.subs_id.label('blacklisted')) \
@@ -126,9 +130,12 @@ class MoviesHistory(Resource):
             'video_path': x.video_path,
             'matches': x.matched,
             'dont_matches': x.not_matched,
+            'workflowId': x.workflowId,
+            'workflowAttempt': x.workflowAttempt,
             'subtitles_on_disk': bool(x.subtitles_on_disk),
             'blacklisted': bool(x.blacklisted),
         } for x in database.execute(stmt).all()]
+        add_workflow_fields(movie_history)
 
         upgradable_movies_not_perfect = get_upgradable_movies_subtitles(history_id_list=[x['id'] for x in
                                                                                          movie_history])
