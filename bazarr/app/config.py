@@ -136,6 +136,13 @@ validators = [
     Validator('general.movie_default_profile', must_exist=True, default='', is_type_of=(int, str)),
     Validator('general.league_default_enabled', must_exist=True, default=False, is_type_of=bool),
     Validator('general.league_default_profile', must_exist=True, default='', is_type_of=(int, str)),
+    # Subtitle workflow given to new media. 65535 is the built-in default workflow.
+    Validator('general.serie_default_workflow', must_exist=True, default=65535, is_type_of=int,
+              apply_default_on_none=True),
+    Validator('general.movie_default_workflow', must_exist=True, default=65535, is_type_of=int,
+              apply_default_on_none=True),
+    Validator('general.league_default_workflow', must_exist=True, default=65535, is_type_of=int,
+              apply_default_on_none=True),
     Validator('general.page_size', must_exist=True, default=25, is_type_of=int,
               is_in=[25, 50, 100, 250, 500, 1000]),
     Validator('general.theme', must_exist=True, default='auto', is_type_of=str,

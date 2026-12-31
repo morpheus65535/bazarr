@@ -36,6 +36,10 @@ SUBTITLE_MAP_QUERY_BATCH_SIZE = 900
 PROFILE_TYPE_BASIC = 'basic'
 PROFILE_TYPE_ENHANCED = 'enhanced'
 
+# Built-in default subtitle workflow, stored as the media column value. It has no row in table_workflows. Same
+# value as subtitles.workflows.model.DEFAULT_WORKFLOW_ID, kept here so the models do not import that package.
+_DEFAULT_WORKFLOW_ID = 65535
+
 POSTGRES_ENABLED_ENV = os.getenv("POSTGRES_ENABLED")
 if POSTGRES_ENABLED_ENV:
     postgresql = POSTGRES_ENABLED_ENV.lower() == 'true'
@@ -237,6 +241,10 @@ class TableHistory(Base):
     matched = mapped_column(Text)
     not_matched = mapped_column(Text)
     upgradedFromId = mapped_column(Integer, ForeignKey('table_history.id'))
+    # Workflow that produced the subtitle, and a snapshot of the successful attempt id and source. Null for rows
+    # written before workflows existed and for actions that ran no workflow.
+    workflowId = mapped_column(Integer, nullable=True)
+    workflowAttempt = mapped_column(Text, nullable=True)
 
 
 class TableHistoryMovie(Base):
@@ -257,6 +265,10 @@ class TableHistoryMovie(Base):
     matched = mapped_column(Text)
     not_matched = mapped_column(Text)
     upgradedFromId = mapped_column(Integer, ForeignKey('table_history_movie.id'))
+    # Workflow that produced the subtitle, and a snapshot of the successful attempt id and source. Null for rows
+    # written before workflows existed and for actions that ran no workflow.
+    workflowId = mapped_column(Integer, nullable=True)
+    workflowAttempt = mapped_column(Text, nullable=True)
 
 
 class TableLanguagesProfiles(Base):
@@ -305,7 +317,14 @@ class TableMovies(Base):
     tmdbId = mapped_column(Text, nullable=False, unique=True)
     updated_at_timestamp = mapped_column(DateTime)
     video_codec = mapped_column(Text)
+    # Subtitle workflow. 65535 is the built-in default, which has no row, so there is no foreign key. The database
+    # fills it in, so inserts that leave it out keep working.
+    workflowId = mapped_column(Integer, nullable=False, server_default=str(_DEFAULT_WORKFLOW_ID))
     year = mapped_column(Text)
+
+    __table_args__ = (
+        Index('ix_movies_workflow_id', 'workflowId'),
+    )
 
     def to_dict(self):
         return {column.name: getattr(self, column.name) for column in self.__table__.columns}
@@ -323,6 +342,8 @@ class TableMissingSubtitles(Base):
     media_type = mapped_column(Text, nullable=False)
     media_id = mapped_column(Integer, nullable=False)
     language = mapped_column(Text, nullable=False)
+    # Unix timestamp of when this language became missing, used by the "only after missing N days" condition.
+    missingSince = mapped_column(Float, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('media_type', 'media_id', 'language', name='uc_missing_subtitles_language'),
@@ -418,7 +439,14 @@ class TableShows(Base):
     title = mapped_column(Text, nullable=False)
     tmdbId = mapped_column(Integer)
     updated_at_timestamp = mapped_column(DateTime)
+    # Subtitle workflow. 65535 is the built-in default, which has no row, so there is no foreign key. The database
+    # fills it in, so inserts that leave it out keep working.
+    workflowId = mapped_column(Integer, nullable=False, server_default=str(_DEFAULT_WORKFLOW_ID))
     year = mapped_column(Text)
+
+    __table_args__ = (
+        Index('ix_shows_workflow_id', 'workflowId'),
+    )
 
     def to_dict(self):
         return {column.name: getattr(self, column.name) for column in self.__table__.columns}
@@ -431,6 +459,27 @@ class TableShowsRootfolder(Base):
     error = mapped_column(Text)
     id = mapped_column(Integer, primary_key=True)
     path = mapped_column(Text)
+
+
+class TableWorkflows(Base):
+    # Custom subtitle workflows. The built-in default (65535) is generated from the settings and never stored.
+    # AUTOINCREMENT keeps SQLite from reusing the id of a deleted workflow; a PostgreSQL sequence never does.
+    __tablename__ = 'table_workflows'
+
+    workflowId = mapped_column(Integer, primary_key=True)
+    name = mapped_column(Text, nullable=False)
+    # Null when the workflow has no tag. Several nulls never conflict with the unique constraint.
+    tag = mapped_column(Text, nullable=True)
+    # The workflow as JSON text, parsed and validated by subtitles.workflows.schema.
+    definition = mapped_column(Text, nullable=False)
+    created_at_timestamp = mapped_column(DateTime)
+    updated_at_timestamp = mapped_column(DateTime)
+
+    __table_args__ = (
+        UniqueConstraint('name', name='uc_workflows_name'),
+        UniqueConstraint('tag', name='uc_workflows_tag'),
+        {'sqlite_autoincrement': True},
+    )
 
 
 class TableSportsLeagues(Base):
@@ -456,6 +505,13 @@ class TableSportsLeagues(Base):
     tags = mapped_column(Text)
     title = mapped_column(Text, nullable=False)
     updated_at_timestamp = mapped_column(DateTime)
+    # Subtitle workflow. 65535 is the built-in default, which has no row, so there is no foreign key. The database
+    # fills it in, so inserts that leave it out keep working.
+    workflowId = mapped_column(Integer, nullable=False, server_default=str(_DEFAULT_WORKFLOW_ID))
+
+    __table_args__ = (
+        Index('ix_sports_leagues_workflow_id', 'workflowId'),
+    )
 
     def to_dict(self):
         return {column.name: getattr(self, column.name) for column in self.__table__.columns}
@@ -604,6 +660,10 @@ class TableHistorySports(Base):
     matched = mapped_column(Text)
     not_matched = mapped_column(Text)
     upgradedFromId = mapped_column(Integer, ForeignKey('table_history_sports.id'))
+    # Workflow that produced the subtitle, and a snapshot of the successful attempt id and source. Null for rows
+    # written before workflows existed and for actions that ran no workflow.
+    workflowId = mapped_column(Integer, nullable=True)
+    workflowAttempt = mapped_column(Text, nullable=True)
 
 
 class TableSportsLeaguesRootfolder(Base):
