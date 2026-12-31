@@ -1,0 +1,160 @@
+# coding=utf-8
+"""Translation step of the subtitle workflows."""
+
+import logging
+
+from subzero.language import Language
+
+from app.config import settings
+from languages.custom_lang import CustomLanguage
+from languages.get_languages import alpha2_from_alpha3
+from subtitles.tools.translate.main import translate_subtitles_file
+from subtitles.workflows.model import Artifact, MediaType, RunContext, StepOutcome, Transform
+
+#: History action of a translated subtitle.
+TRANSLATED_ACTION = 6
+
+
+def profile_code2(language: Language) -> str:
+    """Return the code2 of a language as profiles, the translator and the HI/forced lookup use it.
+
+    A custom language returns its own code (pb, zt or ea). Any other language returns the alpha2 of its alpha3.
+    ``alpha2_from_alpha3`` alone would turn Portuguese (Brazil) into pt.
+
+    :param language: the subzero language to convert.
+    :return: the two-letter code used in profiles.
+    """
+    custom = CustomLanguage.from_value(language.basename, "language")
+    return custom.alpha2 if custom else alpha2_from_alpha3(language.alpha3)
+
+
+def translation_media_type(media_type: MediaType) -> str:
+    """Return the media type as the translation tools name it: a series item is an episode.
+
+    :param media_type: series, movie or sports.
+    :return: ``episode``, ``movie`` or ``sports``.
+    """
+    return {'series': 'episode', 'sports': 'sports'}.get(media_type, 'movie')
+
+
+def translation_source_language(transform: Transform) -> str:
+    """Return the code2 of the language a translate step translates from.
+
+    :param transform: translate step.
+    :return: its own source language, else the global fallback source language.
+    """
+    return transform.from_language or settings.translator.translate_fallback_source_language
+
+
+def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: str, to_lang: str, forced: bool,
+                              hi: bool, media_type: str, sonarr_series_id: int | None,
+                              sonarr_episode_id: int | None, radarr_id: int | None, original_format: bool,
+                              job_id: int | None, sportarr_league_id: int | None = None,
+                              sports_event_id: int | None = None) -> str | None:
+    """Translate a source subtitle and index the media if a translation was written.
+
+    :param video_path: path of the video file.
+    :param source_srt_file: path of the subtitle to translate.
+    :param from_lang: code2 of the source language.
+    :param to_lang: code2 of the target language.
+    :param forced: whether the wanted subtitle is forced.
+    :param hi: whether the wanted subtitle is for the hearing impaired.
+    :param media_type: ``episode``, ``movie`` or ``sports``.
+    :param sonarr_series_id: Sonarr series id, for an episode.
+    :param sonarr_episode_id: Sonarr episode id, for an episode.
+    :param radarr_id: Radarr movie id, for a movie.
+    :param original_format: keep the source subtitle format.
+    :param job_id: id of the running job.
+    :param sportarr_league_id: Sportarr league id, for a sports event.
+    :param sports_event_id: Sportarr event id, for a sports event.
+    :return: path of the translated subtitle, or a false value if the translator wrote none.
+    """
+    translated_path = translate_subtitles_file(
+        video_path=video_path,
+        source_srt_file=source_srt_file,
+        from_lang=from_lang,
+        to_lang=to_lang,
+        forced=forced,
+        hi=hi,
+        media_type=media_type,
+        sonarr_series_id=sonarr_series_id,
+        sonarr_episode_id=sonarr_episode_id,
+        radarr_id=radarr_id,
+        metadata=None,
+        original_format=original_format,
+        job_id=job_id,
+        sportarr_league_id=sportarr_league_id,
+        sports_event_id=sports_event_id)
+    if translated_path:
+        from subtitles.indexer.series import store_subtitles
+        from subtitles.indexer.movies import store_subtitles_movie
+        from subtitles.indexer.sports import store_subtitles_sports
+        if media_type == 'episode':
+            store_subtitles(sonarr_episode_id)
+        elif media_type == 'sports':
+            store_subtitles_sports(sports_event_id)
+        else:
+            store_subtitles_movie(radarr_id)
+    return translated_path
+
+
+def translated_artifact(ctx: RunContext, path: str, source: str) -> Artifact:
+    """Describe a translation into the wanted language.
+
+    :param ctx: run state.
+    :param path: path of the translated subtitle.
+    :param source: source type of the attempt.
+    :return: the artifact of the translated file.
+    """
+    return Artifact(path=path,
+                    language=ctx.language.language,
+                    source=source,
+                    provider=None,
+                    score=int((ctx.translation_score / 100) * ctx.max_score),
+                    max_score=ctx.max_score,
+                    subtitle=None,
+                    history_action=TRANSLATED_ACTION)
+
+
+class TranslateStep:
+    """Translate the file of a source into the wanted language. The source file is kept."""
+
+    def apply(self, ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutcome:
+        """Translate an artifact that is in the source language of the step.
+
+        An artifact in another language is left alone: it is either a regular subtitle or already translated.
+
+        :param ctx: run state.
+        :param artifact: file to translate.
+        :param transform: translate step settings.
+        :return: ``ok`` with the translated artifact, else ``skipped`` or ``failed`` with the input one.
+        """
+        source_language = translation_source_language(transform)
+        to_language = ctx.language.code2
+        if to_language == source_language or profile_code2(artifact.language) != source_language:
+            return StepOutcome("skipped", artifact)
+
+        video = ctx.video
+        try:
+            translated_path = translate_fallback_source(
+                video_path=ctx.path,
+                source_srt_file=artifact.path,
+                from_lang=source_language,
+                to_lang=to_language,
+                forced=ctx.language.language.forced,
+                hi=ctx.language.language.hi,
+                media_type=translation_media_type(ctx.media_type),
+                sonarr_series_id=getattr(video, 'sonarrSeriesId', None),
+                sonarr_episode_id=getattr(video, 'sonarrEpisodeId', None),
+                radarr_id=getattr(video, 'radarrId', None),
+                sportarr_league_id=getattr(video, 'sportarrLeagueId', None),
+                sports_event_id=getattr(video, 'sportsEventId', None),
+                original_format=ctx.original_format,
+                job_id=ctx.job_id)
+        except Exception as e:
+            logging.exception('BAZARR failed translating fallback subtitle; keeping downloaded source subtitle')
+            return StepOutcome("failed", artifact, str(e))
+
+        if not translated_path:
+            return StepOutcome("failed", artifact, "No translation was written")
+        return StepOutcome("ok", translated_artifact(ctx, translated_path, artifact.source))
