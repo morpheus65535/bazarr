@@ -1,0 +1,682 @@
+# coding=utf-8
+"""Engine of the subtitle workflows: attempt loop, transform chain, final steps and synchronization hand-off.
+
+Only the default workflow runs here for now, with the behaviour Bazarr had before the workflows:
+
+- per wanted language, the attempts are tried in order. A source that found a subtitle ends the language, even if
+  saving it failed; the translate chain is controlled by ``Attempt.only_if_no_source_from``;
+- an exception raised while searching ends the whole run, as it did in ``generate_subtitles``. Errors raised while
+  saving, blacklisting or removing an upgraded subtitle are not caught;
+- a downloaded subtitle in the translation source language is translated instead of processed, also during an
+  upgrade. A translated result gets no final step and is not yielded;
+- final steps run before the result is yielded, and the publication happens before the caller records the result;
+  a synchronization is handed off to its own job, which runs the following steps and the publication.
+
+:func:`run_download` is the body of ``generate_subtitles``. :func:`process_artifact` is the body of
+``process_subtitle``. :func:`run_final_steps` runs the final steps of any caller.
+"""
+
+import logging
+import os
+import time
+from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Literal
+
+import subliminal
+from subliminal_patch.subtitle import Subtitle
+from subzero.language import Language
+
+from app.config import get_array_from, settings, sync_checker
+from app.database import (TableEpisodes, TableMovies, TableShows, TableSportsEvents, database, get_profiles_list,
+                          select)
+from app.jobs_queue import jobs_queue
+from constants import HI_EXCLUDED
+from languages.get_languages import alpha2_from_alpha3, language_from_alpha3
+from subtitles.pool import _get_pool
+from subtitles.utils import _get_download_code3, _get_scores, _set_forced_providers, get_video
+from utilities.analytics import event_tracker
+from utilities.helper import force_unicode
+from utilities.path_mappings import path_mappings
+
+from subtitles.workflows import finalize
+from subtitles.workflows.conditions import attempt_applies, is_score_allowed, percent_score
+from subtitles.workflows.default import build_default_workflow
+from subtitles.workflows.model import (Artifact, Attempt, HiMode, MediaType, Origin, RunContext, ScoreCondition,
+                                       StepOutcome, Transform, WantedLanguage)
+from subtitles.workflows.steps import command as command_step
+from subtitles.workflows.steps import mods as mods_step
+from subtitles.workflows.steps import sync as sync_step
+from subtitles.workflows.steps.embedded import EmbeddedSource
+from subtitles.workflows.steps.providers import (ProvidersSource, SaveResult, parse_language_object,
+                                                 save_downloaded)
+from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, profile_code2,
+                                                 translation_source_language)
+
+if TYPE_CHECKING:
+    from subtitles.processing import ProcessSubtitlesResult
+
+#: Runs one step on an artifact, as the transform modules do.
+StepRunner = Callable[[RunContext, Artifact, Transform], StepOutcome]
+#: Publishes a processed artifact once its final steps are done.
+Publisher = Callable[[Artifact], None]
+#: Parses the ``(code2, hi, forced)`` tuples of a search, filling the optional mapping from language to tuple.
+LanguageParser = Callable[..., list[Language]]
+#: Returns the languages still missing for a video path, to check the cutoff between two languages.
+MissingLanguagesLoader = Callable[[str, MediaType], list[Language]]
+
+# What happened to one artifact of an attempt.
+_ArtifactStatus = Literal["download", "translated", "failed"]
+
+# The translation Bazarr applies to any downloaded subtitle in the translation source language, when the fallback
+# is enabled. The default workflow only describes it for its translating attempts.
+_IMPLICIT_TRANSLATE = Transform(id="fallback-translate", type="translate", max_score=ScoreCondition())
+
+_TRANSFORMS: dict[str, StepRunner] = {
+    "mods": mods_step.apply,
+    "command": command_step.apply,
+    "sync": sync_step.apply,
+}
+
+
+class _RunAborted(Exception):
+    """A source raised an error: the run ends without yielding anything more."""
+
+
+def resolve_origin(origin: Origin | None, is_upgrade: bool) -> Origin:
+    """Return the origin of a ``generate_subtitles`` call.
+
+    :param origin: origin given by the caller, if any.
+    :param is_upgrade: the caller upgrades an existing subtitle; this always wins.
+    :return: ``upgrade`` for an upgrade, else the given origin, else ``scheduled``.
+    """
+    if is_upgrade:
+        return "upgrade"
+    return origin or "scheduled"
+
+
+def run_download(path: str, languages: Any, audio_language: str | None, scene_name: str | None, title: str | None,
+                 media_type: MediaType, profile_id: int | None, origin: Origin, language_parser: LanguageParser,
+                 missing_languages: MissingLanguagesLoader | None = None, forced_minimum_score: Any = None,
+                 previous_subtitles_to_delete: str | None = None, job_id: int | None = None,
+                 fallback_allowed: bool = False, attempted_languages: set | None = None,
+                 media_id: int | None = None) -> Iterator["ProcessSubtitlesResult"]:
+    """Search, save and process subtitles for a video, one wanted language at a time.
+
+    The caller keeps the ``update_pools`` decorator. Each processed subtitle is yielded once it is on disk and its
+    final steps are done or handed off; the caller records it before the generator resumes, so the cutoff check of
+    the next language sees it.
+
+    :param path: local path of the video file.
+    :param languages: ``(code2, hi, forced)`` tuples, in priority order.
+    :param audio_language: audio language of the media.
+    :param scene_name: release name of the file.
+    :param title: title of the media.
+    :param media_type: series, movie or sports.
+    :param profile_id: languages profile id.
+    :param origin: what started the run; see :func:`resolve_origin`.
+    :param language_parser: builds the subzero languages from ``languages``. Called with ``languages`` and
+        ``language_items_by_object`` keywords.
+    :param missing_languages: reloads the missing languages before each language, to skip those whose cutoff was
+        reached during the search; ``None`` does not check.
+    :param forced_minimum_score: minimum score an upgrade must exceed.
+    :param previous_subtitles_to_delete: upgrade only: subtitle replaced by the new one.
+    :param job_id: id of the running job.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort.
+    :param attempted_languages: if given, receives the tuple of each language that was searched.
+    :param media_id: id given to ``get_video``.
+    :return: generator of the processed subtitles.
+    """
+    if not languages:
+        return None
+
+    logging.debug(f'BAZARR Searching subtitles for this file: {path}')
+
+    if settings.general.utf8_encode:
+        os.environ["SZ_KEEP_ENCODING"] = ""
+    else:
+        os.environ["SZ_KEEP_ENCODING"] = "True"
+
+    pool = _get_pool(media_type, profile_id)
+    providers = pool.providers
+
+    language_items = {} if attempted_languages is not None else None
+    language_set = language_parser(languages=languages, language_items_by_object=language_items)
+    profile = get_profiles_list(profile_id=profile_id)
+    if not profile or not isinstance(profile, dict):
+        logging.warning(f"BAZARR unable to get subtitle profile (profile_id={profile_id})")
+        return None
+    original_format = profile.get('originalFormat', '')
+    also_forced = any([x.forced for x in language_set])
+    forced_required = all([x.forced for x in language_set])
+    _set_forced_providers(pool=pool, also_forced=also_forced, forced_required=forced_required)
+
+    try:
+        video = get_video(force_unicode(path), title, scene_name, providers=providers, media_type=media_type,
+                          media_id=media_id)
+    except ValueError as e:
+        logging.exception(f'BAZARR Unable to get video object for {path}: {e}')
+        return None
+
+    if video:
+        if media_type == 'sports':
+            minimum_score = settings.general.minimum_score_sports
+        else:
+            minimum_score = settings.general.minimum_score
+        minimum_score_movie = settings.general.minimum_score_movie
+        min_score, max_score, _ = _get_scores(media_type, minimum_score_movie, minimum_score)
+
+        if not providers:
+            logging.info("BAZARR All providers are throttled")
+            return None
+
+        if forced_minimum_score:
+            min_score = int(forced_minimum_score) + 1
+
+        ctx = RunContext(workflow=build_default_workflow(origin, media_type, fallback_allowed),
+                         origin=origin,
+                         media_type=media_type,
+                         path=path,
+                         job_id=job_id,
+                         audio_language=audio_language,
+                         title=title,
+                         scene_name=scene_name,
+                         media_id=media_id,
+                         profile_id=profile_id,
+                         profile=profile,
+                         original_format=original_format in (1, "1", "True", True),
+                         min_score=min_score,
+                         max_score=max_score,
+                         translation_score=settings.translator.default_score,
+                         video=video,
+                         pool=pool,
+                         previous_subtitles_to_delete=previous_subtitles_to_delete,
+                         save_mods=tuple(get_array_from(settings.general.subzero_mods)))
+
+        saved_any = False
+        for language in language_set:
+            # confirm if language is still missing or if cutoff has been reached
+            if missing_languages is not None and language not in missing_languages(path, media_type):
+                logging.debug(f"BAZARR this language ({parse_language_object(language)}) is ignored because cutoff "
+                              f"has been reached during this search.")
+                continue
+
+            ctx.language = WantedLanguage(language=language,
+                                          code2=profile_code2(language),
+                                          hi_mode=_hi_mode(profile, language),
+                                          item=language_items.get(language) if language_items else None)
+            ctx.found_sources.clear()
+            if attempted_languages is not None and _applicable_attempts(ctx):
+                attempted_languages.add(language_items[language])
+
+            try:
+                saved = yield from _run_language(ctx)
+            except _RunAborted:
+                return None
+            saved_any = saved_any or saved
+
+        if not saved_any:
+            logging.debug(f'BAZARR No Subtitles were found for this file: {path}')
+            return None
+
+    subliminal.region.backend.sync()
+
+    logging.debug(f'BAZARR Ended searching Subtitles for file: {path}')
+
+
+def _hi_mode(profile: dict, language: Language) -> HiMode:
+    """Resolve the hearing impaired preference of a wanted language from its profile item.
+
+    :param profile: languages profile.
+    :param language: wanted language.
+    :return: ``force HI``, ``force non-HI`` or ``don't prefer``.
+    """
+    code2 = profile_code2(language)
+    for item in profile['items']:
+        if item['language'] == code2 \
+                and item['forced'] == ("True" if language.forced else "False") \
+                and (item['hi'] == "True") == bool(language.hi):
+            if item['hi'] == "True":
+                return "force HI"
+            elif item['hi'] == HI_EXCLUDED:
+                return "force non-HI"
+            break
+    return "don't prefer"
+
+
+def _applicable_attempts(ctx: RunContext) -> list[Attempt]:
+    """Return the attempts whose language, trigger and missing days conditions are met for the current language.
+
+    :param ctx: run state, with its current language.
+    :return: the applicable attempts, in order.
+    """
+    now = time.time()
+    return [attempt for attempt in ctx.workflow.attempts
+            if attempt_applies(attempt, ctx.language.code2, ctx.origin, None, now)]
+
+
+def _attempt_runs(ctx: RunContext, attempt: Attempt) -> bool:
+    """Tell whether an applicable attempt runs, from the run conditions the definition cannot express.
+
+    A translating attempt is skipped when the source language is the wanted one, or when the attempt it depends
+    on found a source.
+
+    :param ctx: run state, with its current language.
+    :param attempt: applicable attempt.
+    :return: ``True`` if the attempt runs.
+    """
+    if attempt.source not in ("providers", "embedded"):
+        logging.debug(f"BAZARR workflow attempt {attempt.id} skipped: the {attempt.source} source is not available")
+        return False
+    transform = attempt.translate_transform
+    if transform is not None and translation_source_language(transform) == ctx.language.code2:
+        return False
+    if attempt.only_if_no_source_from is not None and attempt.only_if_no_source_from in ctx.found_sources:
+        return False
+    return True
+
+
+def _run_language(ctx: RunContext) -> Generator["ProcessSubtitlesResult", None, bool]:
+    """Run the attempts for the current language until one succeeds or a source found a subtitle.
+
+    :param ctx: run state, with its current language.
+    :return: generator of the processed subtitles, returning whether a subtitle was saved or translated.
+    :raises _RunAborted: if searching a source raised an error.
+    """
+    saved = False
+    for attempt in _applicable_attempts(ctx):
+        if not _attempt_runs(ctx, attempt):
+            continue
+
+        result = _obtain(ctx, attempt)
+        saved = saved or result.saved
+
+        succeeded = False
+        for artifact in result.artifacts:
+            artifact, status = _apply_attempt_transforms(ctx, attempt, artifact)
+            if status == "translated":
+                succeeded = True
+                continue
+            if status == "failed":
+                continue
+            processed = _process(ctx, artifact)
+            if not processed:
+                logging.debug(f"BAZARR unable to process this subtitles: {artifact.subtitle}")
+                continue
+            succeeded = True
+            yield processed
+
+        if succeeded:
+            break
+        if attempt.translate_transform is None and attempt.id in ctx.found_sources:
+            # Something was found, even if it could not be saved: the next attempts are not tried.
+            break
+    return saved
+
+
+def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
+    """Search the source of an attempt, then save what it found.
+
+    Only the search is guarded, as before the workflows: a save, blacklist or upgrade removal error propagates.
+
+    :param ctx: run state.
+    :param attempt: attempt being run.
+    :return: the saved or translated files, and whether a save succeeded.
+    :raises _RunAborted: if the search raised an error, which is logged.
+    """
+    try:
+        if attempt.source == "embedded" and attempt.translate_transform is not None:
+            # The extractor saves and indexes the source itself; only the translation is returned.
+            artifacts = EmbeddedSource().fetch(ctx, attempt)
+            return SaveResult(artifacts, bool(artifacts))
+        source = EmbeddedSource() if attempt.source == "embedded" else ProvidersSource()
+        downloaded = source.search(ctx, attempt)
+    except Exception as e:
+        logging.exception(f'BAZARR Error downloading Subtitles for this file {ctx.path}: {str(e)}')
+        raise _RunAborted() from e
+    return save_downloaded(ctx, attempt, downloaded)
+
+
+def _apply_attempt_transforms(ctx: RunContext, attempt: Attempt,
+                              artifact: Artifact) -> tuple[Artifact, _ArtifactStatus]:
+    """Apply the transforms of an attempt to one of its files.
+
+    An attempt without transforms of the default workflow still translates a file in the translation source
+    language, as Bazarr always did when the translation fallback is enabled.
+
+    :param ctx: run state.
+    :param attempt: attempt that obtained the file.
+    :param artifact: file obtained.
+    :return: the artifact to continue with, and ``download`` to process it, ``translated`` if it was translated
+        (it gets no final step) or ``failed`` if its translation failed (the source file is kept).
+    """
+    if artifact.history_action == TRANSLATED_ACTION:
+        return artifact, "translated"
+
+    transforms = attempt.transforms
+    if not transforms and ctx.workflow.is_default and settings.translator.translate_fallback_enabled:
+        transforms = (_IMPLICIT_TRANSLATE,)
+
+    translated = False
+    for transform in transforms:
+        if transform.type == "translate":
+            outcome = TranslateStep().apply(ctx, artifact, transform)
+            if outcome.status == "failed":
+                return artifact, "failed"
+            if outcome.status == "ok":
+                translated = True
+        else:
+            outcome = _apply_step(ctx, artifact, transform)
+            if outcome.status == "failed" and transform.required:
+                return artifact, "failed"
+        artifact = outcome.artifact
+    return artifact, "translated" if translated else "download"
+
+
+def _process(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesResult | None":
+    """Process a downloaded subtitle through ``process_subtitle``, which runs the final steps.
+
+    :param ctx: run state.
+    :param artifact: saved provider subtitle.
+    :return: the result to yield, or ``None`` if the media is not in the database.
+    """
+    # Imported here: subtitles.processing imports this module.
+    from subtitles.processing import process_subtitle
+    return process_subtitle(subtitle=artifact.subtitle, media_type=ctx.media_type,
+                            audio_language=ctx.audio_language, is_upgrade=ctx.is_upgrade, is_manual=False,
+                            path=ctx.path, max_score=ctx.max_score, job_id=ctx.job_id)
+
+
+def final_steps_context(origin: Origin, media_type: MediaType, path: str, audio_language: str | None,
+                        job_id: int | None = None) -> RunContext:
+    """Build the run state of a subtitle that only goes through the final steps of the default workflow.
+
+    :param origin: what produced the subtitle: a download origin, ``manual_pick`` or ``upload``.
+    :param media_type: series, movie or sports.
+    :param path: local path of the video file.
+    :param audio_language: audio language of the media.
+    :param job_id: id of the running job.
+    :return: the run state, with the save time mods of the settings and no media id yet.
+    """
+    return RunContext(workflow=build_default_workflow(origin, media_type, fallback_allowed=False),
+                      origin=origin,
+                      media_type=media_type,
+                      path=path,
+                      job_id=job_id,
+                      audio_language=audio_language,
+                      save_mods=tuple(get_array_from(settings.general.subzero_mods)))
+
+
+def subtitle_artifact(subtitle: Subtitle, max_score: int, source: str = "providers") -> Artifact:
+    """Describe a saved provider subtitle.
+
+    :param subtitle: saved subtitle, with its ``storage_path`` and ``score``.
+    :param max_score: highest possible score for the media type.
+    :param source: source type that obtained it.
+    :return: the artifact of the saved file.
+    """
+    return Artifact(path=subtitle.storage_path,
+                    language=subtitle.language,
+                    source=source,
+                    provider=getattr(subtitle, 'provider_name', None),
+                    score=getattr(subtitle, 'score', None),
+                    max_score=max_score,
+                    subtitle=subtitle)
+
+
+def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesResult | None":
+    """Run the final steps of a saved provider subtitle, announce it and build its result.
+
+    The media ids are read from the database by the video path. The publication (Sonarr or Radarr, media servers,
+    external webhook) happens after the final steps, in the synchronization job when one is queued. Indexing,
+    history and notifications are left to the caller.
+
+    :param ctx: run state; its media ids are filled here.
+    :param artifact: saved subtitle; ``artifact.subtitle`` is required.
+    :return: the result, or ``None`` if the media is not in the database.
+    """
+    # Imported here: subtitles.processing imports this module.
+    from subtitles.processing import ProcessSubtitlesResult
+
+    subtitle = artifact.subtitle
+    downloaded_provider = subtitle.provider_name
+    downloaded_language_code3 = _get_download_code3(subtitle)
+    downloaded_language = language_from_alpha3(downloaded_language_code3)
+    downloaded_language_code2 = alpha2_from_alpha3(downloaded_language_code3)
+    downloaded_path = subtitle.storage_path
+    language_forced = subtitle.language.forced if subtitle.language else False
+    language_hi = subtitle.language.hi if subtitle.language else False
+    if language_hi:
+        modifier_string = " HI"
+    elif language_forced:
+        modifier_string = " forced"
+    else:
+        modifier_string = ""
+    logging.debug(f'BAZARR Subtitles file saved to disk: {downloaded_path}')
+    if ctx.is_upgrade:
+        action = "upgraded"
+    elif ctx.origin == "manual_pick":
+        action = "manually downloaded"
+    else:
+        action = "downloaded"
+
+    score = percent_score(subtitle.score, artifact.max_score)
+    message = (f"{downloaded_language}{modifier_string} subtitles {action} from {downloaded_provider} with a score of "
+               f"{score}%.")
+
+    if not any(step.type == "sync" for step in ctx.workflow.final_steps):
+        # Logged by the synchronization step otherwise.
+        logging.debug("Sync checker: %s", sync_checker)
+
+    metadata = _media_metadata(ctx)
+    if not metadata:
+        return None
+
+    def _publish(final: Artifact) -> None:
+        """Publish the subtitle once its final steps are done.
+
+        :param final: the subtitle after the final steps.
+        :return: None
+        """
+        finalize.publish(ctx.media_type, ctx.path, metadata, subtitle_path=final.path, language=downloaded_language)
+
+    run_final_steps(ctx, artifact, _publish)
+
+    if ctx.media_type == 'series':
+        reversed_path = path_mappings.path_replace_reverse(ctx.path)
+        reversed_subtitles_path = path_mappings.path_replace_reverse(downloaded_path)
+        finalize.announce('series', ctx.sonarr_episode_id, ctx.sonarr_series_id)
+    elif ctx.media_type == 'sports':
+        reversed_path = path_mappings.path_replace_reverse_sports(ctx.path)
+        reversed_subtitles_path = path_mappings.path_replace_reverse_sports(downloaded_path)
+        finalize.announce('sports', ctx.sports_event_id, ctx.sportarr_league_id)
+    else:
+        reversed_path = path_mappings.path_replace_reverse_movie(ctx.path)
+        reversed_subtitles_path = path_mappings.path_replace_reverse_movie(downloaded_path)
+        finalize.announce('movie', ctx.radarr_id)
+
+    event_tracker.track_subtitles(provider=downloaded_provider, action=action, language=downloaded_language)
+
+    return ProcessSubtitlesResult(message=message,
+                                  reversed_path=reversed_path,
+                                  downloaded_language_code2=downloaded_language_code2,
+                                  downloaded_provider=downloaded_provider,
+                                  score=subtitle.score,
+                                  forced=language_forced,
+                                  subtitle_id=subtitle.id,
+                                  reversed_subtitles_path=reversed_subtitles_path,
+                                  hearing_impaired=language_hi,
+                                  matched=list(subtitle.matches or []),
+                                  not_matched=_not_matched(subtitle, ctx.media_type))
+
+
+def _media_metadata(ctx: RunContext) -> Any:
+    """Read the media row of the video path and fill the media ids of the run state.
+
+    :param ctx: run state.
+    :return: the database row, with what :func:`finalize.publish` reads; ``None`` if the media is unknown.
+    """
+    if ctx.media_type == 'series':
+        metadata = database.execute(
+            select(TableShows.imdbId, TableShows.tvdbId, TableEpisodes.sonarrSeriesId,
+                   TableEpisodes.sonarrEpisodeId, TableEpisodes.season, TableEpisodes.episode)
+            .join(TableShows)
+            .where(TableEpisodes.path == path_mappings.path_replace_reverse(ctx.path))) \
+            .first()
+        if metadata:
+            ctx.sonarr_series_id = metadata.sonarrSeriesId
+            ctx.sonarr_episode_id = metadata.sonarrEpisodeId
+    elif ctx.media_type == 'sports':
+        metadata = database.execute(
+            select(TableSportsEvents.id, TableSportsEvents.sportarrLeagueId, TableSportsEvents.season,
+                   TableSportsEvents.episode)
+            .where(TableSportsEvents.path == path_mappings.path_replace_reverse_sports(ctx.path))) \
+            .first()
+        if metadata:
+            ctx.sportarr_league_id = metadata.sportarrLeagueId
+            ctx.sports_event_id = metadata.id
+    else:
+        metadata = database.execute(
+            select(TableMovies.radarrId, TableMovies.imdbId, TableMovies.tmdbId)
+            .where(TableMovies.path == path_mappings.path_replace_reverse_movie(ctx.path))) \
+            .first()
+        if metadata:
+            ctx.radarr_id = metadata.radarrId
+    return metadata
+
+
+def _not_matched(subtitle: Subtitle, media_type: MediaType) -> list[str]:
+    """List the score criteria a subtitle did not match, for the history.
+
+    :param subtitle: processed subtitle.
+    :param media_type: series, movie or sports.
+    :return: the unmatched criteria; empty for a hash match.
+    """
+    _, _, scores = _get_scores(media_type)
+
+    if subtitle.matches and isinstance(subtitle.matches, set) and 'hash' not in subtitle.matches:
+        return list(set(scores) - set(subtitle.matches))
+    else:
+        return []
+
+
+def run_final_steps(ctx: RunContext, artifact: Artifact, publish: Publisher,
+                    overrides: Mapping[str, StepRunner] | None = None) -> bool:
+    """Run the final steps of the workflow on a subtitle, then publish it.
+
+    Steps up to the last ``required`` one run inline, a synchronization included. In the remaining steps, the first
+    synchronization is handed off to its own job, which runs the steps after it and then ``publish``; without one,
+    the remaining steps and ``publish`` run inline. ``publish`` runs even if one of these steps raises.
+
+    The default workflow has no score condition of its own: its steps apply the thresholds of the settings, and
+    the queued synchronization applies its threshold inside the job.
+
+    :param ctx: run state, with the media ids filled.
+    :param artifact: subtitle to process.
+    :param publish: called once with the subtitle after the steps (Sonarr or Radarr, media servers, webhook).
+    :param overrides: step runners replacing the default one of a step type (for example the upload command).
+    :return: ``False`` if a required step failed; nothing is published then.
+    """
+    steps = ctx.workflow.final_steps
+    required = [index for index, step in enumerate(steps) if step.required]
+    head_length = required[-1] + 1 if required else 0
+
+    for step in steps[:head_length]:
+        outcome = _apply_step(ctx, artifact, step, overrides)
+        if outcome.status == "failed" and step.required:
+            return False
+        artifact = outcome.artifact
+
+    tail = steps[head_length:]
+    sync_index = next((index for index, step in enumerate(tail)
+                       if step.type == "sync" and "sync" not in (overrides or {})
+                       and _score_allowed(ctx, artifact, step)), None)
+    if sync_index is None:
+        _run_then_publish(ctx, artifact, tail, publish, overrides)
+        return True
+
+    for step in tail[:sync_index]:
+        artifact = _apply_step(ctx, artifact, step, overrides).artifact
+    synced = artifact
+    remaining = tail[sync_index + 1:]
+
+    def _after_sync() -> None:
+        """Run the steps that follow the synchronization, then publish.
+
+        :return: None
+        """
+        _run_then_publish(ctx, synced, remaining, publish, overrides)
+
+    sync_step.hand_off(ctx, synced, _after_sync)
+    return True
+
+
+def _run_then_publish(ctx: RunContext, artifact: Artifact, steps: tuple[Transform, ...], publish: Publisher,
+                      overrides: Mapping[str, StepRunner] | None) -> None:
+    """Run steps inline, then publish even if a step raised.
+
+    :param ctx: run state.
+    :param artifact: subtitle to process.
+    :param steps: steps to run, in order.
+    :param publish: publication of the subtitle.
+    :param overrides: step runners replacing the default ones.
+    :return: None
+    """
+    current = artifact
+    try:
+        for step in steps:
+            current = _apply_step(ctx, current, step, overrides).artifact
+    finally:
+        publish(current)
+
+
+def _score_allowed(ctx: RunContext, artifact: Artifact, step: Transform) -> bool:
+    """Tell whether the score condition of a step lets it run.
+
+    :param ctx: run state.
+    :param artifact: subtitle the step applies to.
+    :param step: step to check.
+    :return: always ``True`` for the default workflow, whose steps apply the thresholds of the settings.
+    """
+    if ctx.workflow.is_default:
+        return True
+    return is_score_allowed(step.max_score, percent_score(artifact.score, artifact.max_score), ctx.media_type)
+
+
+def _apply_step(ctx: RunContext, artifact: Artifact, step: Transform,
+                overrides: Mapping[str, StepRunner] | None = None) -> StepOutcome:
+    """Run one step inline, unless its score condition skips it.
+
+    :param ctx: run state.
+    :param artifact: subtitle the step applies to.
+    :param step: step to run; never a translation.
+    :param overrides: step runners replacing the default ones.
+    :return: the outcome of the step.
+    """
+    if not _score_allowed(ctx, artifact, step):
+        return StepOutcome("skipped", artifact)
+    runner = (overrides or {}).get(step.type) or _TRANSFORMS[step.type]
+    if step.type == "sync":
+        with _preserved_job_state(ctx.job_id):
+            return runner(ctx, artifact, step)
+    return runner(ctx, artifact, step)
+
+
+@contextmanager
+def _preserved_job_state(job_id: int | None) -> Iterator[None]:
+    """Restore the name and progress of a job after a step that changes them (inline synchronization).
+
+    :param job_id: id of the running job; nothing is done without one.
+    :return: context manager.
+    """
+    job = jobs_queue.get_job(job_id) if job_id else None
+    if job is None:
+        yield
+        return
+    name, value, maximum, message = job.job_name, job.progress_value, job.progress_max, job.progress_message
+    try:
+        yield
+    finally:
+        jobs_queue.update_job_name(job_id=job_id, new_job_name=name)
+        jobs_queue.update_job_progress(job_id=job_id, progress_value=value, progress_max=maximum,
+                                       progress_message=message)
