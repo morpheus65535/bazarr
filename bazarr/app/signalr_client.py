@@ -27,8 +27,31 @@ from .config import settings
 from .scheduler import scheduler
 from .get_args import args
 
-sonarr_queue = deque()
-radarr_queue = deque()
+
+class _EventQueue:
+    """A blocking FIFO that can discard pending events on disconnect."""
+
+    def __init__(self):
+        self._pending = deque()
+        self._ready = threading.Condition()
+
+    def append(self, data):
+        with self._ready:
+            self._pending.append(data)
+            self._ready.notify()
+
+    def get(self):
+        with self._ready:
+            self._ready.wait_for(lambda: self._pending)
+            return self._pending.popleft()
+
+    def clear(self):
+        with self._ready:
+            self._pending.clear()
+
+
+sonarr_queue = _EventQueue()
+radarr_queue = _EventQueue()
 
 last_series_event_data = None
 last_episode_event_data = None
@@ -426,9 +449,7 @@ def consume_queue(queue):
     # get events data from queues one at a time and dispatch it
     while True:
         try:
-            data = queue.popleft()
-        except IndexError:
-            pass
+            data = queue.get()
         except (KeyboardInterrupt, SystemExit):
             break
         else:
