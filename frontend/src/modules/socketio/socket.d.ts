@@ -9,7 +9,8 @@ declare namespace SocketIO {
     | "movie-wanted"
     | "sports-league"
     | "sports-event"
-    | "sports-event-wanted";
+    | "sports-event-wanted"
+    | "workflows";
 
   type NullEventType =
     | "connect"

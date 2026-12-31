@@ -58,10 +58,13 @@ declare namespace Settings {
     minimum_score_sports: number;
     movie_default_enabled: boolean;
     movie_default_profile?: number;
+    movie_default_workflow: number;
     league_default_enabled: boolean;
     league_default_profile?: number;
+    league_default_workflow: number;
     serie_default_enabled: boolean;
     serie_default_profile?: number;
+    serie_default_workflow: number;
     path_mappings: [string, string][];
     path_mappings_movie: [string, string][];
     path_mappings_sports: [string, string][];

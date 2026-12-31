@@ -80,6 +80,7 @@ const movie = {
   monitored: true,
   audioLanguage: [],
   profileId: 1,
+  workflowId: 65535,
   fanart: "",
   overview: "",
   imdbId: "tt123",

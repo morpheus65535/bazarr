@@ -3,6 +3,7 @@ import { vi, vitest } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import queryClient from "@/apis/queries";
 import server from "./mocks/node";
+import { workflowHandlers } from "./mocks/workflows";
 
 vi.mock("recharts", () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => (
@@ -114,6 +115,7 @@ beforeEach(() => {
     http.get("/api/system/languages/profiles", () => {
       return HttpResponse.json([]);
     }),
+    ...workflowHandlers,
   );
 });
 

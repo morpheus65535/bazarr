@@ -14,6 +14,8 @@ export enum QueryKeys {
   Languages = "languages",
   LanguagesProfiles = "languages-profiles",
   Tags = "tags",
+  Workflows = "workflows",
+  Capabilities = "capabilities",
   Blacklist = "blacklist",
   Search = "search",
   Actions = "actions",
