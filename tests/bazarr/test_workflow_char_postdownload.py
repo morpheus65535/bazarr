@@ -548,9 +548,9 @@ def _apprise_body(media_type: str, message: str) -> str:
     return f"{title[media_type]} : {message}"
 
 
-def _refresh_calls(harness: Harness, media_type: str) -> list[tuple]:
+def _refresh_calls(harness: Harness, media_type: str, code2: str = "en") -> list[tuple]:
     """Arr rescan, media servers and external webhook calls that follow a downloaded subtitle."""
-    subtitle = _subtitle_name(harness, media_type, "en")
+    subtitle = _subtitle_name(harness, media_type, code2)
     if media_type == "series":
         return [("arr", "RescanSeries", SERIES_ID), ("plex", "tt1", False), ("jellyfin", "tt1", False),
                 ("webhook", "series", subtitle)]
@@ -739,32 +739,83 @@ def _enable_everything_for_translation(harness: Harness) -> None:
     })
 
 
+def _translation_recorded_calls(harness: Harness, media_type: str) -> list[tuple]:
+    """Indexing, history and Apprise calls that follow a translation into French."""
+    media_id = {"series": EPISODE_ID, "movie": RADARR_ID, "sports": EVENT_ID}[media_type]
+    return [("index", media_type, media_id), ("history", HISTORY_TABLE[media_type]),
+            ("apprise", _apprise_body(media_type, "English subtitles translated to French."))]
+
+
 @pytest.mark.parametrize("caller", CALLERS)
 @pytest.mark.parametrize("media_type", MEDIA_TYPES)
-def test_translated_provider_result_gets_no_post_download_step(
+def test_translated_provider_result_runs_the_final_steps_and_its_source_is_recorded_and_published(
         harness: Harness, media_type: str, caller: str) -> None:
-    # The English source is downloaded and saved, then translated. Neither the source nor the translation is
-    # yielded: no sync job, no command, no arr / media server / webhook refresh, no Apprise and no action 1
-    # history. The translator writes its own action 6 history row, then the item is indexed.
+    # Gap fix G2 (decision 16): the English source is downloaded and saved, then recorded (index, action 1 history,
+    # Apprise) and published (arr, media servers, webhook) with no final step, before it is translated. The
+    # translation runs the final steps: it is recorded (index, action 6 history, Apprise), then the sync job is
+    # queued; the job runs the sync, the command (score 50%) and the publication of the translation.
     _enable_everything_for_translation(harness)
-    harness.offer("eng", MAX_SCORE[media_type] * 90 // 100)
+    score = MAX_SCORE[media_type] * 90 // 100
+    harness.offer("eng", score)
 
     _search(harness, caller, media_type, language="fr")
 
-    media_id = {"series": EPISODE_ID, "movie": RADARR_ID, "sports": EVENT_ID}[media_type]
-    assert harness.events == [
-        ("provider", "fra"),
-        ("provider", "eng"),
-        ("save", _subtitle_name(harness, media_type, "en")),
-        ("history", HISTORY_TABLE[media_type]),
-        ("index", media_type, media_id),
-    ]
+    assert harness.events == (
+        [("provider", "fra"), ("provider", "eng"), ("save", _subtitle_name(harness, media_type, "en"))]
+        + _recorded_calls(harness, media_type, score)
+        + _refresh_calls(harness, media_type)
+        + _translation_recorded_calls(harness, media_type)
+    )
     assert harness.translated_lines == 2
-    assert harness.pending_jobs() == []
-    assert Path(os.path.dirname(harness.videos[media_type]), _subtitle_name(harness, media_type, "fr")).is_file()
     expected_actions = {key: [] for key in MAX_SCORE}
-    expected_actions[media_type] = [6]
+    expected_actions[media_type] = [1, 6]
     assert harness.all_history_actions() == expected_actions
+
+    translated = _subtitle_name(harness, media_type, "fr")
+    pending = harness.pending_jobs()
+    assert [job.job_name for job in pending] == [
+        f"Syncing {os.path.join(os.path.dirname(harness.videos[media_type]), translated)}"]
+    harness.events.clear()
+    ran = harness.run_pending_jobs()
+
+    assert [job.status for job in ran] == ["completed"]
+    assert harness.events == ([("sync", translated), ("command", translated, "50.0")]
+                              + _refresh_calls(harness, media_type, "fr"))
+
+
+@pytest.mark.parametrize("canceled", [False, True], ids=["failed", "canceled"])
+@pytest.mark.parametrize("caller", CALLERS)
+@pytest.mark.parametrize("media_type", MEDIA_TYPES)
+def test_translated_provider_source_is_recorded_when_the_translation_fails(harness: Harness, media_type: str,
+                                                                           caller: str, canceled: bool,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    # Decision 16: the kept source is recorded and published even if its translation then fails or is canceled.
+    from deep_translator import GoogleTranslator
+
+    from app.jobs_queue import JobCanceled
+
+    _enable_everything_for_translation(harness)
+    score = MAX_SCORE[media_type] * 90 // 100
+    harness.offer("eng", score)
+
+    def failing_translate(self: Any, text: str, **unused_kwargs: Any) -> str:
+        raise JobCanceled() if canceled else ValueError("translator down")
+
+    monkeypatch.setattr(GoogleTranslator, "translate", failing_translate)
+
+    if canceled:
+        with pytest.raises(JobCanceled):
+            _search(harness, caller, media_type, language="fr")
+    else:
+        _search(harness, caller, media_type, language="fr")
+
+    assert harness.events == (
+        [("provider", "fra"), ("provider", "eng"), ("save", _subtitle_name(harness, media_type, "en"))]
+        + _recorded_calls(harness, media_type, score)
+        + _refresh_calls(harness, media_type)
+    )
+    assert [row.action for row in harness.history_rows(media_type)] == [1]
+    assert harness.pending_jobs() == []
 
 
 @pytest.mark.parametrize("media_type", MEDIA_TYPES)
@@ -774,17 +825,17 @@ def test_translator_history_row(harness: Harness, media_type: str) -> None:
 
     result = _manual_item_search(media_type, language="fr")
 
-    # Nothing was yielded, so the per-item search reports nothing found and refreshes the item in the UI.
+    # Gap fix G2: both results are recorded by the per-item search, which reports them as found.
     assert result == ("", 204)
-    item_event = {"series": ("episode", "update", EPISODE_ID), "movie": ("movie", "update", RADARR_ID),
-                  "sports": ("sports-event", "update", EVENT_ID)}[media_type]
     history_event = {"series": "episode-history", "movie": "movie-history",
                      "sports": "sports-event-history"}[media_type]
-    assert Counter(harness.ui_events) == Counter([(history_event, "update", None), item_event])
+    assert history_event in [event[0] for event in harness.ui_events]
 
     rows = harness.history_rows(media_type)
-    assert len(rows) == 1
-    row = rows[0]
+    assert [row.action for row in rows] == [1, 6]
+    source, row = rows
+    assert (source.provider, source.language, source.workflowId, source.workflowAttempt) == (PROVIDER, "en", None,
+                                                                                             None)
     assert row.action == 6
     assert row.provider is None
     assert row.subs_id is None
@@ -796,6 +847,8 @@ def test_translator_history_row(harness: Harness, media_type: str) -> None:
     assert row.video_path == harness.videos[media_type]
     assert row.subtitles_path == os.path.join(os.path.dirname(harness.videos[media_type]),
                                               _subtitle_name(harness, media_type, "fr"))
+    assert row.workflowId == 65535
+    assert json.loads(row.workflowAttempt) == {"id": "providers-translate", "source": "providers"}
     if media_type == "series":
         assert (row.sonarrSeriesId, row.sonarrEpisodeId) == (SERIES_ID, EPISODE_ID)
     elif media_type == "sports":
@@ -804,12 +857,13 @@ def test_translator_history_row(harness: Harness, media_type: str) -> None:
         assert row.radarrId == RADARR_ID
 
 
-def test_translated_embedded_result_gets_no_post_download_step_and_the_extraction_none_at_all(
+def test_translated_embedded_result_runs_the_final_steps_and_the_extraction_none_at_all(
         harness: Harness) -> None:
     # When no source is found online, the indexed embedded English track is extracted (ffprobe then ffmpeg) under
     # its normal name into a temporary folder and translated. The default workflow does not keep it (gap fix G9):
     # it is removed, with no indexing, history, Apprise, Sonarr, Plex, Jellyfin or webhook. The translated
-    # result only gets its action 6 history row and indexing: no sync, no command.
+    # result runs the final steps (gap fix G2): recorded (index, action 6 history, Apprise), then synced in its own
+    # job, which runs the command and the publication.
     from app.database import TableEpisodesSubtitles
 
     _enable_everything_for_translation(harness)
@@ -827,16 +881,20 @@ def test_translated_embedded_result_gets_no_post_download_step_and_the_extractio
         ("provider", "eng"),
         ("ffprobe",),
         ("ffmpeg", extracted),
-        ("history", "table_history"),
-        ("index", "series", EPISODE_ID),
-    ]
-    assert harness.pending_jobs() == []
+    ] + _translation_recorded_calls(harness, "series")
     rows = harness.history_rows("series")
-    assert [(row.action, row.language, row.score) for row in rows] == [(6, "fr", 180)]
-    assert os.path.basename(rows[0].subtitles_path) == _subtitle_name(harness, "series", "fr")
+    assert [(row.action, row.language, row.score, row.workflowId) for row in rows] == [(6, "fr", 180, 65535)]
+    assert json.loads(rows[0].workflowAttempt) == {"id": "embedded-translate", "source": "embedded"}
+    translated = _subtitle_name(harness, "series", "fr")
+    assert os.path.basename(rows[0].subtitles_path) == translated
     folder = os.path.dirname(harness.videos["series"])
     assert not os.path.exists(os.path.join(folder, extracted))
     assert not [name for name in os.listdir(folder) if ".extracted." in name]
+
+    harness.events.clear()
+    harness.run_pending_jobs()
+    assert harness.events == ([("sync", translated), ("command", translated, "50.0")]
+                              + _refresh_calls(harness, "series", "fr"))
 
 
 def _keep_embedded_source(harness: Harness) -> None:
@@ -881,9 +939,7 @@ def test_kept_embedded_source_gets_its_normal_name_then_is_recorded_and_publishe
         ("plex", "tt1", False),
         ("jellyfin", "tt1", False),
         ("webhook", "episode", kept),
-        ("history", "table_history"),
-        ("index", "series", EPISODE_ID),
-    ]
+    ] + _translation_recorded_calls(harness, "series")
     rows = harness.history_rows("series")
     assert [(row.action, row.language, row.score) for row in rows] == [(7, "en", 360), (6, "fr", 180)]
     folder = os.path.dirname(harness.videos["series"])
@@ -904,6 +960,7 @@ def test_kept_embedded_source_never_replaces_an_existing_file(harness: Harness) 
     _manual_item_search("series", language="fr")
 
     assert existing.read_text(encoding="utf-8") == "existing"
-    assert harness.events[-2:] == [("history", "table_history"), ("index", "series", EPISODE_ID)]
-    assert not any(event[0] in ("apprise", "arr", "plex", "jellyfin", "webhook") for event in harness.events)
+    # Only the translation is recorded (gap fix G2); its publication waits for the sync job.
+    assert harness.events[-3:] == _translation_recorded_calls(harness, "series")
+    assert not any(event[0] in ("arr", "plex", "jellyfin", "webhook") for event in harness.events)
     assert [row.action for row in harness.history_rows("series")] == [6]

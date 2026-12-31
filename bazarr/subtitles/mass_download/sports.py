@@ -6,6 +6,7 @@ import operator
 import os
 
 from functools import reduce
+from typing import Any
 
 from utilities.path_mappings import path_mappings
 from subtitles.indexer.sports import store_subtitles_sports, list_missing_subtitles_sports
@@ -241,7 +242,7 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
                 if result:
                     try:
                         store_subtitles_sports(event.id)
-                        history_log_sports(1, event.sportarrLeagueId, event.id, result)
+                        history_log_sports(finalize.history_action(result, 1), event.sportarrLeagueId, event.id, result)
                         if hasattr(result, 'message'):
                             send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
                         downloaded_count += 1
@@ -264,7 +265,21 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
         jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Downloaded missing subtitles for {event.title}")
 
 
-def sports_event_download_specific_subtitles(sportarr_league_id, sports_event_id, language, hi, forced, job_id=None):
+def sports_event_download_specific_subtitles(sportarr_league_id: int, sports_event_id: int, language: str, hi: str,
+                                             forced: str, job_id: int | None = None) -> Any:
+    """Search one language of a sports event, as a job, and record every subtitle the search yields.
+
+    Each result is recorded (indexing, history, Apprise) as soon as it is yielded, then published: a subtitle kept as
+    a translation source is recorded before its translation starts, so a failed or canceled translation keeps it.
+
+    :param sportarr_league_id: Sportarr league id.
+    :param sports_event_id: Sportarr event id.
+    :param language: code2 of the language to search.
+    :param hi: ``"True"`` for hearing impaired subtitles.
+    :param forced: ``"True"`` for forced subtitles.
+    :param job_id: id of the running job; without one, the search is queued.
+    :return: the queued job without ``job_id``, else an API response tuple.
+    """
     if not job_id:
         return jobs_queue.add_job_from_function("Searching subtitles", progress_max=1, is_progress=False)
 
@@ -311,21 +326,22 @@ def sports_event_download_specific_subtitles(sportarr_league_id, sports_event_id
         audio_language = None
 
     try:
-        results = list(generate_subtitles(eventPath, [(language, hi, forced)], audio_language, sceneName,
-                                          title, 'sports',
-                                          profile_id=get_profile_id(sports_event_id=sports_event_id),
-                                          job_id=job_id, media_id=sports_event_id))
-        if isinstance(results, list) and len(results):
-            result = results[0]
+        recorded = 0
+        for result in generate_subtitles(eventPath, [(language, hi, forced)], audio_language, sceneName,
+                                         title, 'sports',
+                                         profile_id=get_profile_id(sports_event_id=sports_event_id),
+                                         job_id=job_id, media_id=sports_event_id):
+            recorded += 1
             try:
                 store_subtitles_sports(sports_event_id)
-                history_log_sports(1, sportarr_league_id, sports_event_id, result)
+                history_log_sports(finalize.history_action(result, 1), sportarr_league_id, sports_event_id, result)
                 if hasattr(result, 'message'):
                     send_notifications_sports(sportarr_league_id, sports_event_id, result.message)
             finally:
-                # Only the first result is recorded; every result is published once.
-                finalize.complete(*results)
-        else:
+                # Recorded above, before the search goes on (a translation source is yielded before it is
+                # translated): run the synchronization job or the publication.
+                finalize.complete(result)
+        if not recorded:
             event_stream(type='sports-event', payload=sports_event_id)
             return '', 204
     except OSError:

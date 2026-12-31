@@ -9,7 +9,7 @@ from app.config import settings
 from app.jobs_queue import JobCanceled
 from languages.custom_lang import CustomLanguage
 from languages.get_languages import alpha2_from_alpha3
-from subtitles.tools.translate.main import translate_subtitles_file
+from subtitles.tools.translate.main import TranslatedFile, translate_to_file
 from subtitles.workflows.model import Artifact, MediaType, RunContext, StepOutcome, Transform
 
 #: History action of a translated subtitle.
@@ -51,8 +51,11 @@ def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: 
                               hi: bool, media_type: str, sonarr_series_id: int | None,
                               sonarr_episode_id: int | None, radarr_id: int | None, original_format: bool,
                               job_id: int | None, sportarr_league_id: int | None = None,
-                              sports_event_id: int | None = None) -> str | None:
-    """Translate a source subtitle and index the media if a translation was written.
+                              sports_event_id: int | None = None) -> TranslatedFile | None:
+    """Translate a source subtitle inline, in the running job, without recording it.
+
+    The job is not renamed and no history is written: the engine records the translation as a result of its own
+    (indexing, history, notification) once its final steps ran.
 
     :param video_path: path of the video file.
     :param source_srt_file: path of the subtitle to translate.
@@ -68,9 +71,10 @@ def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: 
     :param job_id: id of the running job.
     :param sportarr_league_id: Sportarr league id, for a sports event.
     :param sports_event_id: Sportarr event id, for a sports event.
-    :return: path of the translated subtitle, or a false value if the translator wrote none.
+    :return: the translated file with its history description; ``None`` if the translator wrote nothing.
+    :raises JobCanceled: if the job is canceled during the translation.
     """
-    translated_path = translate_subtitles_file(
+    translated = translate_to_file(
         video_path=video_path,
         source_srt_file=source_srt_file,
         from_lang=from_lang,
@@ -81,44 +85,47 @@ def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: 
         sonarr_series_id=sonarr_series_id,
         sonarr_episode_id=sonarr_episode_id,
         radarr_id=radarr_id,
-        metadata=None,
         original_format=original_format,
         job_id=job_id,
         sportarr_league_id=sportarr_league_id,
         sports_event_id=sports_event_id)
-    if translated_path:
-        from subtitles.indexer.series import store_subtitles
-        from subtitles.indexer.movies import store_subtitles_movie
-        from subtitles.indexer.sports import store_subtitles_sports
-        if media_type == 'episode':
-            store_subtitles(sonarr_episode_id)
-        elif media_type == 'sports':
-            store_subtitles_sports(sports_event_id)
-        else:
-            store_subtitles_movie(radarr_id)
-    return translated_path
+    if not translated or not translated.path or translated.history is None:
+        return None
+    return translated
 
 
-def translated_artifact(ctx: RunContext, path: str, source: str) -> Artifact:
-    """Describe a translation into the wanted language.
+def translated_artifact(ctx: RunContext, translated: TranslatedFile, source: str) -> Artifact:
+    """Describe a translation into the wanted language, scored ``translator.default_score``.
 
     :param ctx: run state.
-    :param path: path of the translated subtitle.
+    :param translated: the translated file, with its history description.
     :param source: source type of the attempt.
     :return: the artifact of the translated file.
     """
-    return Artifact(path=path,
+    return Artifact(path=translated.path,
                     language=ctx.language.language,
                     source=source,
                     provider=None,
                     score=int((ctx.translation_score / 100) * ctx.max_score),
                     max_score=ctx.max_score,
                     subtitle=None,
-                    history_action=TRANSLATED_ACTION)
+                    history_action=TRANSLATED_ACTION,
+                    description=translated.history.message if translated.history is not None else None)
 
 
 class TranslateStep:
     """Translate the file of a source into the wanted language. The source file is kept."""
+
+    def applies(self, ctx: RunContext, artifact: Artifact, transform: Transform) -> bool:
+        """Tell whether the step translates an artifact: it is in the source language, the wanted one is not.
+
+        :param ctx: run state.
+        :param artifact: file to translate.
+        :param transform: translate step settings.
+        :return: ``True`` if :meth:`apply` would translate the artifact.
+        """
+        source_language = translation_source_language(transform)
+        return ctx.language.code2 != source_language and profile_code2(artifact.language) == source_language
 
     def apply(self, ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutcome:
         """Translate an artifact that is in the source language of the step.
@@ -131,14 +138,14 @@ class TranslateStep:
         :return: ``ok`` with the translated artifact, else ``skipped`` or ``failed`` with the input one.
         :raises JobCanceled: if the job is canceled during the translation.
         """
+        if not self.applies(ctx, artifact, transform):
+            return StepOutcome("skipped", artifact)
         source_language = translation_source_language(transform)
         to_language = ctx.language.code2
-        if to_language == source_language or profile_code2(artifact.language) != source_language:
-            return StepOutcome("skipped", artifact)
 
         video = ctx.video
         try:
-            translated_path = translate_fallback_source(
+            translated = translate_fallback_source(
                 video_path=ctx.path,
                 source_srt_file=artifact.path,
                 from_lang=source_language,
@@ -159,6 +166,6 @@ class TranslateStep:
             logging.exception('BAZARR failed translating fallback subtitle; keeping downloaded source subtitle')
             return StepOutcome("failed", artifact, str(e))
 
-        if not translated_path:
+        if not translated:
             return StepOutcome("failed", artifact, "No translation was written")
-        return StepOutcome("ok", translated_artifact(ctx, translated_path, artifact.source))
+        return StepOutcome("ok", translated_artifact(ctx, translated, artifact.source))

@@ -12,6 +12,12 @@ class ProcessSubtitlesResult:
     #: What the workflow does once the result is recorded (synchronization job, later steps, publication). Set by
     #: the workflow engine; run by ``finalize.record`` or ``finalize.complete``.
     pending_publication: "PendingPublication | None" = None
+    #: History action the result is recorded with, replacing the one of the caller: 6 for a translation, 1 for a
+    #: subtitle downloaded to be translated. ``None`` keeps the action of the caller.
+    history_action: int | None = None
+    #: ``workflowId`` and attempt snapshot (JSON with its id and source) stored in the history row, if any.
+    workflow_id: int | None = None
+    workflow_attempt: str | None = None
 
     def __init__(self, message, reversed_path, downloaded_language_code2, downloaded_provider, score, forced,
                  subtitle_id, reversed_subtitles_path, hearing_impaired, matched=None, not_matched=None):

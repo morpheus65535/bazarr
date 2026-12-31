@@ -20,6 +20,7 @@ from subtitles.workflows.steps.translate import (translate_fallback_source, tran
 
 if TYPE_CHECKING:
     from subtitles.embedded import ExtractedTrack
+    from subtitles.tools.translate.main import TranslatedFile
 
 
 def find_embedded_fallback_source(video: Any, source_language: str, media_type: MediaType) -> dict | None:
@@ -60,7 +61,7 @@ def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, 
                                             radarr_id: int | None, original_format: bool,
                                             job_id: int | None = None, sportarr_league_id: int | None = None,
                                             sports_event_id: int | None = None,
-                                            keep_source: bool = True) -> str | bool | None:
+                                            keep_source: bool = True) -> "TranslatedFile | bool | None":
     """Extract an indexed embedded track into a temporary folder, then translate it.
 
     The temporary folder is removed afterwards, also when the translation fails or the job is canceled, so no
@@ -85,7 +86,8 @@ def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, 
     :param sportarr_league_id: Sportarr league id, for a sports event.
     :param sports_event_id: Sportarr event id, for a sports event.
     :param keep_source: keep the extracted track as a subtitle of its own.
-    :return: path of the translated subtitle, ``True`` if queued, or a false value if nothing was written.
+    :return: the translated subtitle with its history description, ``True`` if queued, or a false value if
+        nothing was written. The translation is not recorded here.
     :raises JobCanceled: if the job is canceled.
     """
     # add_job_from_function rebuilds the call from the locals: it must stay the first statement.
@@ -196,7 +198,7 @@ class EmbeddedSource:
         ctx.found_sources.add(attempt.id)
         to_language = ctx.language.code2
         try:
-            translated_path = extract_and_translate_embedded_fallback(
+            translated = extract_and_translate_embedded_fallback(
                 subtitles_id=embedded_source['id'],
                 video_path=ctx.path,
                 from_lang=source_language,
@@ -212,9 +214,9 @@ class EmbeddedSource:
                 original_format=ctx.original_format,
                 job_id=ctx.job_id,
                 keep_source=transform.keep_source)
-            if translated_path:
+            if translated and translated is not True:
                 logging.info(f'BAZARR translating embedded fallback subtitle {source_language} to {to_language}')
-                return [translated_artifact(ctx, translated_path, attempt.source)]
+                return [translated_artifact(ctx, translated, attempt.source)]
         except JobCanceled:
             raise
         except Exception:

@@ -11,6 +11,7 @@ from subzero.language import Language
 from app.config import settings
 from app.jobs_queue import JobCanceled
 from constants import HI_EXCLUDED
+from subtitles.tools.translate.main import TranslatedFile
 from subtitles.workflows import engine, finalize
 from subtitles.workflows.model import (DEFAULT_WORKFLOW_ID, Artifact, RunContext, ScoreCondition, Transform,
                                        Workflow)
@@ -33,6 +34,11 @@ class _Video:
     sonarrEpisodeId = None
     sportarrLeagueId = None
     sportsEventId = None
+
+
+def _translated(path: str = "/media/Movie.fr.srt") -> TranslatedFile:
+    """Build what the translator returns: the file and its history description."""
+    return TranslatedFile(path=path, history=SimpleNamespace(message="English subtitles translated to French."))
 
 
 def _subtitle(alpha3: str = "fra") -> SimpleNamespace:
@@ -85,12 +91,18 @@ def run(mocker, monkeypatch):
         download=mocker.patch(f"{PROVIDERS}.download_best_subtitles", return_value={video: []}),
         save=mocker.patch(f"{PROVIDERS}.save_subtitles", side_effect=save),
         blacklist=mocker.patch(f"{PROVIDERS}.blacklist_subtitle"),
-        translate=mocker.patch(f"{TRANSLATE}.translate_subtitles_file", return_value="/media/Movie.fr.srt"),
+        translate=mocker.patch(f"{TRANSLATE}.translate_to_file", return_value=_translated()),
         find_source=mocker.patch(f"{EMBEDDED}.find_embedded_fallback_source", return_value=None),
-        extract=mocker.patch(f"{EMBEDDED}.extract_and_translate_embedded_fallback",
-                             return_value="/media/Movie.fr.srt"),
+        extract=mocker.patch(f"{EMBEDDED}.extract_and_translate_embedded_fallback", return_value=_translated()),
         process=mocker.patch("subtitles.processing.process_subtitle",
                              side_effect=lambda subtitle, **kwargs: f"result:{subtitle.id}"),
+        # A translation source and a translation are processed without process_subtitle (gap fix G2).
+        process_source=mocker.patch(f"{ENGINE}.process_artifact",
+                                    side_effect=lambda ctx, artifact, final_steps=True: SimpleNamespace(
+                                        name=f"source:{artifact.path}", final_steps=final_steps)),
+        process_translation=mocker.patch(f"{ENGINE}._process_translation",
+                                         side_effect=lambda ctx, attempt, artifact: f"translation:{artifact.path}"
+                                         f":{attempt.id}:{artifact.score}"),
     )
     return harness
 
@@ -253,11 +265,22 @@ def test_blacklist_error_is_not_caught(run):
         _run()
 
 
-def test_downloaded_translation_source_is_translated_and_not_yielded(run, caplog):
+def _names(results: list) -> list:
+    """Name each yielded result: a processed translation source is a namespace, the others are strings."""
+    return [getattr(result, "name", result) for result in results]
+
+
+def test_downloaded_translation_source_is_yielded_then_its_translation(run, caplog):
+    # Gap fix G2: the kept source is yielded first (history action 1, no final steps), then the translation
+    # (final steps, history action 6), scored translator.default_score.
     run.download.side_effect = [{run.video: []}, {run.video: [_subtitle("eng")]}]
 
     with caplog.at_level(logging.INFO):
-        assert _run() == []
+        results = _run()
+
+    assert _names(results) == ["source:/media/Movie.en.srt", "translation:/media/Movie.fr.srt:providers-translate:60"]
+    assert results[0].final_steps is False
+    assert results[0].history_action == 1
 
     assert _searched(run) == [(run.pool, "fra"), (run.pool, "eng")]
     run.translate.assert_called_once()
@@ -270,17 +293,37 @@ def test_downloaded_translation_source_is_translated_and_not_yielded(run, caplog
     run.region.region.backend.sync.assert_called_once()
 
 
-def test_failed_translation_keeps_the_source_and_does_not_try_the_embedded_source(run, caplog):
+@pytest.mark.parametrize("error", [RuntimeError("quota"), None], ids=["raised", "nothing written"])
+def test_failed_translation_keeps_the_source_and_does_not_try_the_embedded_source(run, caplog, error):
+    # Gap fix G2: the kept source is still yielded, to be recorded and published.
     run.download.side_effect = [{run.video: []}, {run.video: [_subtitle("eng")]}]
-    run.translate.side_effect = RuntimeError("quota")
+    if error is None:
+        run.translate.return_value = TranslatedFile(path="/media/Movie.fr.srt", history=None)
+    else:
+        run.translate.side_effect = error
 
     with caplog.at_level(logging.ERROR):
-        assert _run() == []
+        assert _names(_run()) == ["source:/media/Movie.en.srt"]
 
     assert len(run.saved) == 1
     run.process.assert_not_called()
     run.find_source.assert_not_called()
-    assert "failed translating fallback subtitle; keeping downloaded source subtitle" in caplog.text
+    assert ("failed translating fallback subtitle; keeping downloaded source subtitle" in caplog.text) == \
+        (error is not None)
+    run.process_translation.assert_not_called()
+
+
+def test_canceled_translation_keeps_the_yielded_source(run):
+    run.download.side_effect = [{run.video: []}, {run.video: [_subtitle("eng")]}]
+    run.translate.side_effect = JobCanceled()
+    generator = engine.run_download("/media/Movie.mkv", [("x", "False", "False")], "English", "scene", "Movie",
+                                    "movie", 1, origin="scheduled", language_parser=_languages("fra"), job_id=7)
+
+    # The source is yielded before the translation starts, so the caller records it before the cancellation.
+    assert next(generator).name == "source:/media/Movie.en.srt"
+    run.translate.assert_not_called()
+    with pytest.raises(JobCanceled):
+        next(generator)
 
 
 def test_source_in_another_language_is_processed_as_a_download(run):
@@ -296,7 +339,8 @@ def test_embedded_translation_runs_when_no_source_was_found_online(run, caplog):
     run.find_source.return_value = {"id": 5}
 
     with caplog.at_level(logging.DEBUG):
-        assert _run() == []
+        # Gap fix G2: the translation is yielded; the extracted track is not a result.
+        assert _run() == ["translation:/media/Movie.fr.srt:embedded-translate:60"]
 
     run.find_source.assert_called_once_with(run.video, "en", "movie")
     assert run.extract.call_args.kwargs["subtitles_id"] == 5
@@ -346,7 +390,8 @@ def test_upgrade_still_translates_a_saved_subtitle_in_the_source_language(run):
     # As before the workflows: the translation of a saved source language subtitle does not check the upgrade.
     run.download.return_value = {run.video: [_subtitle("eng")]}
 
-    assert _run(origin="upgrade") == []
+    assert _names(_run(origin="upgrade")) == ["source:/media/Movie.en.srt",
+                                              "translation:/media/Movie.fr.srt:providers:60"]
 
     run.translate.assert_called_once()
     run.process.assert_not_called()
@@ -394,7 +439,9 @@ def test_without_providers_only_the_embedded_translation_runs(run, monkeypatch, 
     attempted: set = set()
 
     with caplog.at_level(logging.DEBUG):
-        assert _run(fallback_allowed=True, attempted_languages=attempted) == []
+        # Gap fix G2: the translation is yielded.
+        assert _run(fallback_allowed=True, attempted_languages=attempted) == [
+            "translation:/media/Movie.fr.srt:embedded-translate:60"]
 
     run.download.assert_not_called()
     run.embedded_pool.assert_not_called()

@@ -15,6 +15,7 @@ module, so moving code to new modules keeps these tests valid.
 """
 import importlib
 import inspect
+import json
 import os
 import subprocess
 import sys
@@ -127,7 +128,13 @@ class _InlineJobs:
         self.queued: list[str] = []
 
     def get_job(self, job_id: int) -> Any:
-        return self._base.get_job(job_id)
+        # The engine saves and restores the name and progress of the job around a translation (gap fix G2).
+        job = self._base.get_job(job_id)
+        for attribute, value in (("job_name", "job"), ("progress_value", 0), ("progress_max", 0),
+                                 ("progress_message", "")):
+            if not hasattr(job, attribute):
+                setattr(job, attribute, value)
+        return job
 
     def update_job_progress(self, **kwargs: Any) -> None:
         self._base.update_job_progress(**kwargs)
@@ -677,8 +684,22 @@ def test_translate_fallback_from_a_provider_source(harness, media_type):
     _assert_translation(harness, media_type, source)
     assert os.path.isfile(source)
     assert harness.ffmpeg == []
-    # Today the translated subtitle is not yielded to the caller.
-    assert results == []
+    # Gap fix G2: the kept source is yielded first (history action 1, with its provider and score), then the
+    # translation (history action 6, scored translator.default_score, with the workflow and its attempt).
+    _assert_translation_results(results, media, source)
+
+
+def _assert_translation_results(results: list, media: SimpleNamespace, source: str | None) -> None:
+    translated = os.path.join(media.folder, f"{media.stem}.fr.srt")
+    expected = [(1, PROVIDER, "en", source)] if source else []
+    expected.append((6, None, "fr", translated))
+    assert [(result.history_action, result.provider, result.language_code, result.subs_path)
+            for result in results] == expected
+    translation = results[-1]
+    assert translation.workflow_id == 65535
+    assert json.loads(translation.workflow_attempt) == (
+        {"id": "providers-translate", "source": "providers"} if source else
+        {"id": "embedded-translate", "source": "embedded"})
 
 
 @pytest.mark.parametrize("media_type", MEDIA_TYPES)
@@ -701,7 +722,8 @@ def test_translate_fallback_from_an_embedded_source(harness, media_type):
     assert harness.translation_sources_present == [True]
     _assert_extracted_source_removed(media, extracted)
     assert harness.saved == []
-    assert results == []
+    # Gap fix G2: the translation is yielded; the removed extracted track is not a result.
+    _assert_translation_results(results, media, None)
 
 
 def _assert_extracted_source_removed(media: SimpleNamespace, extracted: str) -> None:
@@ -744,7 +766,9 @@ def test_embedded_source_is_not_tried_when_translating_the_provider_source_fails
     harness.responses[("providers", "eng")] = [harness.subtitle("eng")]
     harness.translation_error = RuntimeError("translator down")
 
-    assert _generate(harness, media_type) == []
+    # Gap fix G2: the kept source is still yielded, to be recorded and published.
+    results = _generate(harness, media_type)
+    assert [(result.history_action, result.language_code) for result in results] == [(1, "en")]
 
     assert len(harness.translations) == 1
     assert harness.ffmpeg == []

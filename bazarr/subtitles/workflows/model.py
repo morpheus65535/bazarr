@@ -1,6 +1,7 @@
 # coding=utf-8
 """Contract of the subtitle workflows: definitions, run state and step interfaces."""
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -99,6 +100,13 @@ class Attempt:
         """
         return next((transform for transform in self.transforms if transform.type == "translate"), None)
 
+    def snapshot(self) -> str:
+        """Describe the attempt for the ``workflowAttempt`` history column, as it was when the result was obtained.
+
+        :return: JSON object with the ``id`` and ``source`` of the attempt.
+        """
+        return json.dumps({"id": self.id, "source": self.source})
+
 
 @dataclass(frozen=True)
 class Workflow:
@@ -140,6 +148,7 @@ class Artifact:
     :ivar created_paths: files the attempt created, removed on rollback.
     :ivar history_action: history action, 6 translated or 7 extracted; ``None`` for a download.
     :ivar backups: files the attempt overwrote, as original path to backup path, restored on rollback.
+    :ivar description: history and notification message of a translation, from the translator.
     """
 
     path: str
@@ -152,6 +161,7 @@ class Artifact:
     created_paths: list[str] = field(default_factory=list)
     history_action: int | None = None
     backups: dict[str, str] = field(default_factory=dict)
+    description: str | None = None
 
 
 @dataclass(frozen=True)

@@ -36,5 +36,8 @@ def history_log_movie(action, radarr_id, result, fake_provider=None, fake_score=
             matched=str(matched) if matched else None,
             not_matched=str(not_matched) if not_matched else None,
             upgradedFromId=upgraded_from_id,
+            # Set by the workflow engine on the results it records with their workflow.
+            workflowId=getattr(result, 'workflow_id', None),
+            workflowAttempt=getattr(result, 'workflow_attempt', None),
         ))
     event_stream(type='movie-history')

@@ -10,7 +10,10 @@ Only the default workflow runs here for now, with the behaviour Bazarr had befor
 - without an enabled and unthrottled provider, only the attempts that need no provider run (the embedded track
   translated by the fallback). When none of them can run, the run ends before reading the video;
 - a downloaded subtitle in the translation source language is translated instead of processed, also during an
-  upgrade. A translated result gets no final step and is not yielded;
+  upgrade. The kept source is yielded first, before the translation starts, to be recorded and published like any
+  download (history action 1) but without final steps, so a failed or canceled translation keeps its record. The
+  translation then runs the final steps and is yielded, to be recorded with history action 6 and the workflow
+  columns;
 - a result is recorded, then published. The final steps that precede the recording run before the result is
   yielded: all of them when no synchronization job is queued. The rest (the synchronization hand-off, the steps
   after it and the publication) travels with the result and runs once the caller recorded it
@@ -57,6 +60,9 @@ from subtitles.workflows.steps.providers import (ProvidersSource, SaveResult, pa
                                                  save_downloaded)
 from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, profile_code2,
                                                  translation_source_language)
+
+#: History action of a downloaded subtitle.
+DOWNLOADED_ACTION = 1
 
 if TYPE_CHECKING:
     from subtitles.processing import ProcessSubtitlesResult
@@ -427,11 +433,15 @@ def _run_language(ctx: RunContext,
 
         succeeded = False
         for artifact in result.artifacts:
-            artifact, status = _apply_attempt_transforms(ctx, attempt, artifact)
-            if status == "translated":
-                succeeded = True
-                continue
+            artifact, status = yield from _apply_attempt_transforms(ctx, attempt, artifact)
             if status == "failed":
+                continue
+            if status == "translated":
+                # A translation succeeds even if the media is gone from the database and nothing is yielded.
+                succeeded = True
+                translated = _process_translation(ctx, attempt, artifact)
+                if translated:
+                    yield translated
                 continue
             processed = _process(ctx, artifact)
             if not processed:
@@ -463,8 +473,9 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
     try:
         if attempt.source == "embedded" and attempt.translate_transform is not None:
             # The extracted track is removed after use, or kept and recorded by the step itself: only the
-            # translation is returned.
-            artifacts = EmbeddedSource().fetch(ctx, attempt)
+            # translation is returned. The extractor and the translator rename the job and change its progress.
+            with _preserved_job_state(ctx.job_id):
+                artifacts = EmbeddedSource().fetch(ctx, attempt)
             return SaveResult(artifacts, bool(artifacts))
         source = EmbeddedSource() if attempt.source == "embedded" else ProvidersSource()
         downloaded = source.search(ctx, attempt)
@@ -477,17 +488,24 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
 
 
 def _apply_attempt_transforms(ctx: RunContext, attempt: Attempt,
-                              artifact: Artifact) -> tuple[Artifact, _ArtifactStatus]:
+                              artifact: Artifact) -> Generator["ProcessSubtitlesResult", None,
+                                                               tuple[Artifact, _ArtifactStatus]]:
     """Apply the transforms of an attempt to one of its files.
 
     An attempt without transforms of the default workflow still translates a file in the translation source
     language, as Bazarr always did when the translation fallback is enabled.
 
+    A downloaded file that a translate step keeps as its source is yielded before it is translated, to be recorded
+    and published like any download, without final steps: a translation that then fails or is canceled leaves it
+    recorded.
+
     :param ctx: run state.
     :param attempt: attempt that obtained the file.
     :param artifact: file obtained.
-    :return: the artifact to continue with, and ``download`` to process it, ``translated`` if it was translated
-        (it gets no final step) or ``failed`` if its translation failed (the source file is kept).
+    :return: generator of the recorded translation sources, returning the artifact to continue with, and
+        ``download`` to process it, ``translated`` if it was translated (then processed as a translation) or
+        ``failed`` if its translation failed (the source file is kept).
+    :raises JobCanceled: if the job is canceled during a translation.
     """
     if artifact.history_action == TRANSLATED_ACTION:
         return artifact, "translated"
@@ -499,7 +517,16 @@ def _apply_attempt_transforms(ctx: RunContext, attempt: Attempt,
     translated = False
     for transform in transforms:
         if transform.type == "translate":
-            outcome = TranslateStep().apply(ctx, artifact, transform)
+            step = TranslateStep()
+            if not step.applies(ctx, artifact, transform):
+                continue
+            if transform.keep_source and artifact.subtitle is not None:
+                source = _process_translation_source(ctx, artifact)
+                if source:
+                    yield source
+            # The translator changes the progress of the job, which is restored afterwards.
+            with _preserved_job_state(ctx.job_id):
+                outcome = step.apply(ctx, artifact, transform)
             if outcome.status == "failed":
                 return artifact, "failed"
             if outcome.status == "ok":
@@ -510,6 +537,22 @@ def _apply_attempt_transforms(ctx: RunContext, attempt: Attempt,
                 return artifact, "failed"
         artifact = outcome.artifact
     return artifact, "translated" if translated else "download"
+
+
+def _process_translation_source(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesResult | None":
+    """Build the result of a downloaded subtitle kept as the source of a translation.
+
+    It is recorded with history action 1 (provider and score) and published like any download, but gets no final
+    step: the translation does.
+
+    :param ctx: run state.
+    :param artifact: saved provider subtitle in the translation source language.
+    :return: the result to yield, or ``None`` if the media is not in the database.
+    """
+    result = process_artifact(ctx, artifact, final_steps=False)
+    if result is not None:
+        result.history_action = DOWNLOADED_ACTION
+    return result
 
 
 def _process(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesResult | None":
@@ -563,7 +606,8 @@ def subtitle_artifact(subtitle: Subtitle, max_score: int, source: str = "provide
                     subtitle=subtitle)
 
 
-def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesResult | None":
+def process_artifact(ctx: RunContext, artifact: Artifact,
+                     final_steps: bool = True) -> "ProcessSubtitlesResult | None":
     """Run the final steps that precede the recording of a saved provider subtitle, announce it and build its result.
 
     The media ids are read from the database by the video path. Indexing, history and notifications are left to the
@@ -573,6 +617,8 @@ def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesRe
 
     :param ctx: run state; its media ids are filled here.
     :param artifact: saved subtitle; ``artifact.subtitle`` is required.
+    :param final_steps: run the final steps; without them, only the publication follows the recording (a subtitle
+        kept as the source of a translation).
     :return: the result, or ``None`` if the media is not in the database.
     """
     # Imported here: subtitles.processing imports this module.
@@ -593,7 +639,10 @@ def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesRe
     else:
         modifier_string = ""
     logging.debug(f'BAZARR Subtitles file saved to disk: {downloaded_path}')
-    if ctx.is_upgrade:
+    if not final_steps:
+        # A translation source is a new download, even when an upgrade found it.
+        action = "downloaded"
+    elif ctx.is_upgrade:
         action = "upgraded"
     elif ctx.origin == "manual_pick":
         action = "manually downloaded"
@@ -604,7 +653,7 @@ def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesRe
     message = (f"{downloaded_language}{modifier_string} subtitles {action} from {downloaded_provider} with a score of "
                f"{score}%.")
 
-    if not any(step.type == "sync" for step in ctx.workflow.final_steps):
+    if not final_steps or not any(step.type == "sync" for step in ctx.workflow.final_steps):
         # Logged by the synchronization step otherwise.
         logging.debug("Sync checker: %s", sync_checker)
 
@@ -620,21 +669,13 @@ def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesRe
         """
         finalize.publish(ctx.media_type, ctx.path, metadata, subtitle_path=final.path, language=downloaded_language)
 
-    pending = run_final_steps(ctx, artifact, _publish)
+    if final_steps:
+        pending = run_final_steps(ctx, artifact, _publish)
+    else:
+        pending = finalize.PendingPublication(lambda: _publish(artifact))
 
     try:
-        if ctx.media_type == 'series':
-            reversed_path = path_mappings.path_replace_reverse(ctx.path)
-            reversed_subtitles_path = path_mappings.path_replace_reverse(downloaded_path)
-            finalize.announce('series', ctx.sonarr_episode_id, ctx.sonarr_series_id)
-        elif ctx.media_type == 'sports':
-            reversed_path = path_mappings.path_replace_reverse_sports(ctx.path)
-            reversed_subtitles_path = path_mappings.path_replace_reverse_sports(downloaded_path)
-            finalize.announce('sports', ctx.sports_event_id, ctx.sportarr_league_id)
-        else:
-            reversed_path = path_mappings.path_replace_reverse_movie(ctx.path)
-            reversed_subtitles_path = path_mappings.path_replace_reverse_movie(downloaded_path)
-            finalize.announce('movie', ctx.radarr_id)
+        reversed_path, reversed_subtitles_path = _announce(ctx, downloaded_path)
 
         event_tracker.track_subtitles(provider=downloaded_provider, action=action, language=downloaded_language)
 
@@ -654,6 +695,84 @@ def process_artifact(ctx: RunContext, artifact: Artifact) -> "ProcessSubtitlesRe
         if pending is not None:
             pending.run()
         raise
+    result.pending_publication = pending
+    return result
+
+
+def _announce(ctx: RunContext, subtitle_path: str) -> tuple[str, str]:
+    """Send the UI events of a new result and return its paths as the history stores them.
+
+    :param ctx: run state, with the media ids filled.
+    :param subtitle_path: local path of the subtitle.
+    :return: the video path and the subtitle path, reverse mapped.
+    """
+    if ctx.media_type == 'series':
+        reversed_path = path_mappings.path_replace_reverse(ctx.path)
+        reversed_subtitles_path = path_mappings.path_replace_reverse(subtitle_path)
+        finalize.announce('series', ctx.sonarr_episode_id, ctx.sonarr_series_id)
+    elif ctx.media_type == 'sports':
+        reversed_path = path_mappings.path_replace_reverse_sports(ctx.path)
+        reversed_subtitles_path = path_mappings.path_replace_reverse_sports(subtitle_path)
+        finalize.announce('sports', ctx.sports_event_id, ctx.sportarr_league_id)
+    else:
+        reversed_path = path_mappings.path_replace_reverse_movie(ctx.path)
+        reversed_subtitles_path = path_mappings.path_replace_reverse_movie(subtitle_path)
+        finalize.announce('movie', ctx.radarr_id)
+    return reversed_path, reversed_subtitles_path
+
+
+def _process_translation(ctx: RunContext, attempt: Attempt, artifact: Artifact) -> "ProcessSubtitlesResult | None":
+    """Run the final steps that precede the recording of a translation, announce it and build its result.
+
+    The result is recorded with history action 6, the workflow and the attempt, whatever the action of the caller.
+    Its score is ``translator.default_score``. The rest of the final steps and the publication follow the
+    recording, as for a download.
+
+    :param ctx: run state; its media ids are filled here.
+    :param attempt: attempt that produced the translation.
+    :param artifact: translated subtitle.
+    :return: the result, or ``None`` if the media is not in the database.
+    """
+    # Imported here: subtitles.processing imports this module.
+    from subtitles.processing import ProcessSubtitlesResult
+
+    metadata = _media_metadata(ctx)
+    if not metadata:
+        return None
+
+    language = ctx.language.language
+    language_name = language_from_alpha3(_get_download_code3(artifact))
+
+    def _publish(final: Artifact) -> None:
+        """Publish the translation once its final steps are done.
+
+        :param final: the translation after the final steps.
+        :return: None
+        """
+        finalize.publish(ctx.media_type, ctx.path, metadata, subtitle_path=final.path, language=language_name)
+
+    pending = run_final_steps(ctx, artifact, _publish)
+
+    try:
+        reversed_path, reversed_subtitles_path = _announce(ctx, artifact.path)
+        message = artifact.description or f"Subtitles translated to {language_name}."
+        result = ProcessSubtitlesResult(message=message,
+                                        reversed_path=reversed_path,
+                                        downloaded_language_code2=ctx.language.code2,
+                                        downloaded_provider=None,
+                                        score=artifact.score,
+                                        forced=language.forced,
+                                        subtitle_id=None,
+                                        reversed_subtitles_path=reversed_subtitles_path,
+                                        hearing_impaired=language.hi)
+    except BaseException:
+        # No result reaches the caller, so nothing will record it: publish what was saved anyway.
+        if pending is not None:
+            pending.run()
+        raise
+    result.history_action = TRANSLATED_ACTION
+    result.workflow_id = ctx.workflow.id
+    result.workflow_attempt = attempt.snapshot()
     result.pending_publication = pending
     return result
 

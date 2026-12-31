@@ -28,7 +28,6 @@ def test_get_batch_size_uses_configured_value(mocker):
         gemini_translator.settings.translator,
         "gemini_batch_size",
         450,
-        create=True,
     )
     assert service._get_batch_size() == 450
 
@@ -39,7 +38,6 @@ def test_get_batch_size_falls_back_to_default_for_invalid_value(mocker):
         gemini_translator.settings.translator,
         "gemini_batch_size",
         "invalid",
-        create=True,
     )
     assert service._get_batch_size() == gemini_translator.DEFAULT_GEMINI_BATCH_SIZE
 
@@ -50,7 +48,6 @@ def test_get_batch_size_is_clamped_to_minimum_of_one(mocker):
         gemini_translator.settings.translator,
         "gemini_batch_size",
         0,
-        create=True,
     )
     assert service._get_batch_size() == 1
 
@@ -72,7 +69,6 @@ def test_get_configured_api_keys_trims_and_deduplicates(mocker):
         gemini_translator.settings.translator,
         "gemini_keys",
         [" key-1 ", "", "key-2", "key-1"],
-        create=True,
     )
 
     assert service._get_configured_api_keys() == ["key-1", "key-2"]
@@ -84,7 +80,6 @@ def test_get_configured_api_keys_returns_empty_when_no_keys(mocker):
         gemini_translator.settings.translator,
         "gemini_keys",
         [],
-        create=True,
     )
 
     assert service._get_configured_api_keys() == []
@@ -277,7 +272,6 @@ def test_translate_does_not_record_success_when_all_keys_rate_limited(tmp_path, 
     progress_mock = mocker.patch.object(gemini_translator.jobs_queue, "update_job_progress")
     mocker.patch.object(gemini_translator, "language_from_alpha3", return_value="English")
     add_info_mock = mocker.patch.object(gemini_translator, "add_translator_info")
-    history_mock = mocker.patch.object(gemini_translator, "history_log")
 
     with pytest.raises(RuntimeError, match="rate limited"):
         service.translate(job_id="job-1")
@@ -285,7 +279,6 @@ def test_translate_does_not_record_success_when_all_keys_rate_limited(tmp_path, 
     progress_messages = [c.kwargs.get("progress_message") for c in progress_mock.call_args_list]
     assert any("rate limited" in (m or "") for m in progress_messages)
     add_info_mock.assert_not_called()
-    history_mock.assert_not_called()
     assert (tmp_path / "output.srt").read_text(encoding="utf-8").startswith("1\n00:00:00,000")
 
 

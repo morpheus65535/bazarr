@@ -154,7 +154,7 @@ def _wanted_event(event: WantedSportsEvent, providers_list: list[str] | None, du
             found_any = True
             try:
                 store_subtitles_sports(event.id)
-                history_log_sports(1, event.sportarrLeagueId, event.id, result)
+                history_log_sports(finalize.history_action(result, 1), event.sportarrLeagueId, event.id, result)
                 if hasattr(result, 'message'):
                     send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
                 event_stream(type='sports-league', action='update', payload=event.sportarrLeagueId)

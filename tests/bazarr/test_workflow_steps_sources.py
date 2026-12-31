@@ -12,6 +12,7 @@ from subtitles.workflows.model import (Artifact, Attempt, RunContext, ScoreCondi
                                        Workflow)
 from subtitles.workflows.steps.embedded import EmbeddedSource
 from subtitles.workflows.steps.providers import ProvidersSource, save_downloaded
+from subtitles.tools.translate.main import TranslatedFile
 from subtitles.workflows.steps.translate import TranslateStep
 
 PROVIDERS = "subtitles.workflows.steps.providers"
@@ -38,6 +39,11 @@ def _context(**values):
     return RunContext(**context)
 
 
+def _translated(path="/media/Movie.fr.srt"):
+    """Build what the translator returns: the file and its history description."""
+    return TranslatedFile(path=path, history=SimpleNamespace(message="English subtitles translated to French."))
+
+
 def _subtitle(alpha3="fra", path="/media/Movie.fr.srt", matches=()):
     return SimpleNamespace(language=Language(alpha3), storage_path=path, matches=set(matches), format="srt",
                            mods=None, score=90, provider_name="prov", id="1")
@@ -50,7 +56,7 @@ def boundaries(mocker):
         download=mocker.patch(f"{PROVIDERS}.download_best_subtitles"),
         save=mocker.patch(f"{PROVIDERS}.save_subtitles", side_effect=lambda path, subtitles, **kwargs: subtitles),
         blacklist=mocker.patch(f"{PROVIDERS}.blacklist_subtitle"),
-        translate=mocker.patch(f"{TRANSLATE}.translate_subtitles_file", return_value="/media/Movie.fr.srt"),
+        translate=mocker.patch(f"{TRANSLATE}.translate_to_file", return_value=_translated()),
         index=mocker.patch("subtitles.indexer.movies.store_subtitles_movie"),
     )
 
@@ -163,7 +169,7 @@ def test_embedded_translating_attempt_extracts_then_translates(boundaries, mocke
         present.append(os.path.isfile(kwargs["source_srt_file"]))
         if translator_error:
             raise translator_error
-        return "/media/Movie.fr.srt"
+        return _translated()
 
     boundaries.translate.side_effect = translate
     ctx = _context()
@@ -186,7 +192,8 @@ def test_embedded_translating_attempt_extracts_then_translates(boundaries, mocke
     if translator_error:
         assert artifacts == []
     else:
-        assert [(a.path, a.history_action, a.score) for a in artifacts] == [("/media/Movie.fr.srt", 6, 60)]
+        assert [(a.path, a.history_action, a.score, a.description) for a in artifacts] == [
+            ("/media/Movie.fr.srt", 6, 60, "English subtitles translated to French.")]
         # The translate step of the attempt leaves the translated file alone.
         assert TranslateStep().apply(ctx, artifacts[0], TRANSLATION).status == "skipped"
         boundaries.translate.assert_called_once()
@@ -229,17 +236,26 @@ def _source_artifact(alpha3="eng"):
                     score=90, max_score=120, subtitle=None)
 
 
-def test_translate_step_translates_and_indexes(boundaries):
+def test_translate_step_translates_without_recording(boundaries):
+    # Gap fix G2: the translation is indexed and recorded by the caller of the engine, as a result of its own.
     outcome = TranslateStep().apply(_context(), _source_artifact(), TRANSLATION)
 
     assert outcome.status == "ok"
-    assert (outcome.artifact.path, outcome.artifact.history_action, outcome.artifact.provider) == \
-        ("/media/Movie.fr.srt", 6, None)
+    assert (outcome.artifact.path, outcome.artifact.history_action, outcome.artifact.provider,
+            outcome.artifact.score, outcome.artifact.description) == \
+        ("/media/Movie.fr.srt", 6, None, 60, "English subtitles translated to French.")
     boundaries.translate.assert_called_once_with(
         video_path="/media/Movie.mkv", source_srt_file="/media/Movie.en.srt", from_lang="en", to_lang="fr",
         forced=False, hi=False, media_type="movie", sonarr_series_id=None, sonarr_episode_id=None, radarr_id=42,
-        metadata=None, original_format=False, job_id=9, sportarr_league_id=None, sports_event_id=None)
-    boundaries.index.assert_called_once_with(42)
+        original_format=False, job_id=9, sportarr_league_id=None, sports_event_id=None)
+    boundaries.index.assert_not_called()
+
+
+def test_translate_step_fails_when_the_translator_wrote_nothing(boundaries):
+    boundaries.translate.return_value = TranslatedFile(path="/media/Movie.fr.srt", history=None)
+    artifact = _source_artifact()
+
+    assert TranslateStep().apply(_context(), artifact, TRANSLATION).status == "failed"
 
 
 @pytest.mark.parametrize("result", [None, RuntimeError("down")])

@@ -27,13 +27,11 @@ def _patch_lingarr(mocker, response_json):
         lingarr_translator.settings.translator,
         "lingarr_url",
         "http://lingarr:9876",
-        create=True,
     )
     mocker.patch.object(
         lingarr_translator.settings.translator,
         "lingarr_token",
         "",
-        create=True,
     )
 
     response = mocker.Mock()
@@ -83,8 +81,8 @@ def test_lingarr_request_sends_sonarr_episode_id_for_episodes(mocker, tmp_path):
 def _patch_lingarr_responses(mocker, responses):
     """Patch the Lingarr POST to return or raise each item in order and disable retry sleeps."""
     mocker.patch.object(lingarr_translator, "get_title", return_value="Synthetic title")
-    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_url", "http://lingarr:9876", create=True)
-    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_token", "", create=True)
+    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_url", "http://lingarr:9876")
+    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_token", "")
     mocker.patch("time.sleep")
     return mocker.patch.object(lingarr_translator.requests, "post", side_effect=responses)
 
@@ -150,7 +148,7 @@ def test_lingarr_request_uses_configured_timeout(mocker, tmp_path):
     """The content POST must use the timeout from settings instead of a hard-coded value."""
     service = _build_service(tmp_path)
     post = _patch_lingarr_responses(mocker, [_response(200, [{"position": 0, "line": "Bonjour"}])])
-    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_timeout", 600, create=True)
+    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_timeout", 600)
 
     service._translate_content(["Hello"], job_id="job-1")
 
@@ -163,11 +161,9 @@ def test_lingarr_translate_keeps_srt_position_tag(mocker, tmp_path):
         "1\n00:00:00,000 --> 00:00:02,000\n{\\an8}Hello\n\n", encoding="utf-8")
     service = _build_service(tmp_path)
     post = _patch_lingarr(mocker, [{"position": 0, "line": "Bonjour"}])
-    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_timeout", 600, create=True)
+    mocker.patch.object(lingarr_translator.settings.translator, "lingarr_timeout", 600)
     mocker.patch.object(lingarr_translator, "jobs_queue")
     mocker.patch.object(lingarr_translator, "add_translator_info")
-    mocker.patch.object(lingarr_translator, "create_process_result")
-    mocker.patch.object(lingarr_translator, "history_log_movie")
 
     service.translate(job_id="job-1")
 

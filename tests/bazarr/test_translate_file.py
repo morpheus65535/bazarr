@@ -74,3 +74,73 @@ def test_translate_subtitles_file_still_renames_the_job(source, boundaries, fail
 
     queue.update_job_name.assert_called_once()
     assert queue.update_job_name.call_args.kwargs["job_id"] == 99
+
+
+def _write_translation(path):
+    """Make the translator write its output file."""
+    def translate(job_id=None):
+        with open(path, "w") as handle:
+            handle.write("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n")
+        return str(path)
+    return translate
+
+
+@pytest.mark.parametrize("media_type, logger, ids", [
+    ("episode", "history_log", {"sonarr_series_id": 3, "sonarr_episode_id": 12}),
+    ("movie", "history_log_movie", {"radarr_id": 12}),
+    ("sports", "history_log_sports", {"sportarr_league_id": 5, "sports_event_id": 12}),
+])
+def test_translate_subtitles_file_writes_one_history_row(source, boundaries, mocker, tmp_path, media_type, logger,
+                                                         ids):
+    # Gap fix G2: the translator services no longer write history; the manual translation job writes the action 6
+    # row, with the content the services wrote before.
+    from bazarr.subtitles.tools.translate.main import translate_subtitles_file
+
+    translator, _ = boundaries
+    mocker.patch(f"{MODULE}.get_target_folder", return_value=str(tmp_path))
+    translator.translate.side_effect = _write_translation(tmp_path / "Foo.fr.srt")
+    loggers = {name: mocker.patch(f"{MODULE}.{name}") for name in ("history_log", "history_log_movie",
+                                                                  "history_log_sports")}
+    mocker.patch(f"{MODULE}.settings.translator.default_score", 50)
+    mocker.patch(f"{MODULE}.settings.translator.translator_type", "lingarr")
+
+    translate_subtitles_file(**_arguments(source, media_type=media_type, sonarr_series_id=3, sonarr_episode_id=12,
+                                          radarr_id=12, sportarr_league_id=5, sports_event_id=12))
+
+    assert [name for name, mock in loggers.items() if mock.called] == [logger]
+    call = loggers[logger].call_args.kwargs
+    assert call["action"] == 6
+    assert {key: call[key] for key in ids} == ids
+    result = call["result"]
+    assert result.message == "English subtitles translated to French using Lingarr."
+    assert (result.provider, result.subs_id, result.language_code) == (None, None, "fr")
+    assert result.score == (180 if media_type in ("episode", "sports") else 90)
+    assert result.subs_path == str(tmp_path / "Foo.fr.srt")
+
+
+def test_translate_to_file_writes_no_history(source, boundaries, mocker, tmp_path):
+    from bazarr.subtitles.tools.translate.main import translate_to_file
+
+    translator, _ = boundaries
+    mocker.patch(f"{MODULE}.get_target_folder", return_value=str(tmp_path))
+    translator.translate.side_effect = _write_translation(tmp_path / "Foo.fr.srt")
+    loggers = [mocker.patch(f"{MODULE}.{name}") for name in ("history_log", "history_log_movie",
+                                                            "history_log_sports")]
+    arguments = _arguments(source)
+    del arguments["metadata"]
+
+    translated = translate_to_file(**arguments)
+
+    assert translated.path == str(tmp_path / "Foo.fr.srt")
+    assert translated.history.message == "English subtitles translated to French."
+    assert not any(logger.called for logger in loggers)
+
+
+def test_nothing_written_means_no_history(source, boundaries, mocker):
+    from bazarr.subtitles.tools.translate.main import translate_subtitles_file
+
+    logger = mocker.patch(f"{MODULE}.history_log_movie")
+
+    translate_subtitles_file(**_arguments(source))
+
+    logger.assert_not_called()

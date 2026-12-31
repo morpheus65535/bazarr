@@ -172,7 +172,7 @@ def _wanted_movie(movie: WantedMovie, providers_list: list[str] | None, due_lang
             found_any = True
             try:
                 store_subtitles_movie(movie.radarrId)
-                history_log_movie(1, movie.radarrId, result)
+                history_log_movie(finalize.history_action(result, 1), movie.radarrId, result)
                 if hasattr(result, 'message'):
                     send_notifications_movie(movie.radarrId, result.message)
                 event_stream(type='movie-wanted', action='delete', payload=movie.radarrId)

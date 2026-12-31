@@ -27,7 +27,7 @@ def _service():
 def _settings(mocker):
     for name, value in {'openai_base_url': 'http://127.0.0.1/v1', 'openai_model': 'local-model',
                         'openai_api_key': '', 'openai_timeout': 30}.items():
-        mocker.patch.object(openai_compatible_translator.settings.translator, name, value, create=True)
+        mocker.patch.object(openai_compatible_translator.settings.translator, name, value)
 
 
 def _response(mocker, content, finish_reason='stop'):
@@ -53,8 +53,6 @@ def test_corrupted_ass_response_is_retried_before_srt_save(mocker, tmp_path, sou
     ])
     mocker.patch.object(openai_compatible_translator, 'jobs_queue')
     mocker.patch.object(openai_compatible_translator, 'add_translator_info')
-    mocker.patch.object(openai_compatible_translator, 'create_process_result')
-    mocker.patch.object(openai_compatible_translator, 'history_log')
 
     service.translate()
 
@@ -77,7 +75,7 @@ def test_position_tag_is_kept_in_saved_srt(mocker, tmp_path, translated):
         '1\n00:00:01,000 --> 00:00:03,000\n{\\an8}<i>Radio: storm warning.</i>\n', encoding='utf-8')
     mocker.patch.object(openai_compatible_translator.requests, 'post', return_value=_response(
         mocker, json.dumps([{'id': 1, 'text': translated}])))
-    for name in ('jobs_queue', 'add_translator_info', 'create_process_result', 'history_log'):
+    for name in ('jobs_queue', 'add_translator_info'):
         mocker.patch.object(openai_compatible_translator, name)
 
     service.translate()

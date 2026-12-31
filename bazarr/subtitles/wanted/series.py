@@ -156,7 +156,7 @@ def _wanted_episode(episode: WantedEpisode, providers_list: list[str] | None, du
             found_any = True
             try:
                 store_subtitles(episode.sonarrEpisodeId)
-                history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
+                history_log(finalize.history_action(result, 1), episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
                 if hasattr(result, 'message'):
                     send_notifications(episode.sonarrSeriesId, episode.sonarrEpisodeId, result.message)
                 event_stream(type='series', action='update', payload=episode.sonarrSeriesId)

@@ -102,6 +102,20 @@ def complete(*results: Any) -> None:
         raise error
 
 
+def history_action(result: Any, default: int) -> int:
+    """Return the history action a result is recorded with.
+
+    A result of the workflow engine can carry its own action (6 for a translation, 1 for a subtitle downloaded to
+    be translated), which replaces the action of the caller.
+
+    :param result: processed result.
+    :param default: action of the caller (1 downloaded, 2 manually downloaded, 3 upgraded, 4 uploaded).
+    :return: the action of the result, else ``default``.
+    """
+    action = getattr(result, 'history_action', None)
+    return action if isinstance(action, int) else default
+
+
 def announce(media_type: MediaType, media_id: int, parent_id: int | None = None, upload: bool = False) -> None:
     """Send the UI events of a new subtitle, before it is indexed and recorded.
 
@@ -139,19 +153,24 @@ def record(media_type: MediaType, result: "ProcessSubtitlesResult", action: int,
 
     :param media_type: series, movie or sports.
     :param result: result of the download, pick, upgrade or upload.
-    :param action: history action: 1 downloaded, 2 manually downloaded, 3 upgraded, 4 uploaded.
+    :param action: history action: 1 downloaded, 2 manually downloaded, 3 upgraded, 4 uploaded. A result carrying
+        its own action (see :func:`history_action`) is recorded with it instead.
     :param media_id: Sonarr episode id, Radarr movie id or sports event id.
     :param parent_id: Sonarr series id or Sportarr league id; ``None`` for a movie.
-    :param upgraded_from_id: history id of the subtitle an upgrade replaced.
+    :param upgraded_from_id: history id of the subtitle an upgrade replaced; ignored for a result carrying its own
+        action, which replaced nothing.
     :param fake_provider: provider name stored instead of the one of the result (upload).
     :param fake_score: score stored instead of the one of the result (upload).
     :param follow_up: extra UI events of the caller: ``wanted`` for the wanted search, ``upgrade`` for the
         upgrade job, ``none`` for every other caller.
     :return: None
     """
+    recorded_action = history_action(result, action)
+    if recorded_action != action:
+        upgraded_from_id = None
     try:
-        _record(media_type, result, action, media_id, parent_id, upgraded_from_id, fake_provider, fake_score,
-                follow_up)
+        _record(media_type, result, recorded_action, media_id, parent_id, upgraded_from_id, fake_provider,
+                fake_score, follow_up)
     finally:
         complete(result)
 

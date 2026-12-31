@@ -7,6 +7,7 @@ import operator
 import os
 
 from functools import reduce
+from typing import Any
 
 from utilities.path_mappings import path_mappings
 from subtitles.indexer.movies import store_subtitles_movie, list_missing_subtitles_movies
@@ -125,7 +126,7 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
                 if result:
                     try:
                         store_subtitles_movie(no)
-                        history_log_movie(1, no, result)
+                        history_log_movie(finalize.history_action(result, 1), no, result)
                         if hasattr(result, 'message'):
                             send_notifications_movie(no, result.message)
                         downloaded_count += 1
@@ -147,7 +148,20 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
     jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Downloaded missing subtitles for {movie.title} ({movie.year})")
 
 
-def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=None):
+def movie_download_specific_subtitles(radarr_id: int, language: str, hi: str, forced: str,
+                                      job_id: int | None = None) -> Any:
+    """Search one language of a movie, as a job, and record every subtitle the search yields.
+
+    Each result is recorded (indexing, history, Apprise) as soon as it is yielded, then published: a subtitle kept as
+    a translation source is recorded before its translation starts, so a failed or canceled translation keeps it.
+
+    :param radarr_id: Radarr movie id.
+    :param language: code2 of the language to search.
+    :param hi: ``"True"`` for hearing impaired subtitles.
+    :param forced: ``"True"`` for forced subtitles.
+    :param job_id: id of the running job; without one, the search is queued.
+    :return: the queued job without ``job_id``, else an API response tuple.
+    """
     if not job_id:
         return jobs_queue.add_job_from_function("Searching subtitles", progress_max=1, is_progress=False)
 
@@ -184,20 +198,21 @@ def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=No
     audio_language = resolve_audio_language(get_audio_profile_languages(movieInfo.audio_language), fallback=None)
 
     try:
-        results = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
-                                          sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
-                                          job_id=job_id, media_id=radarr_id))
-        if isinstance(results, list) and len(results):
-            result = results[0]
+        recorded = 0
+        for result in generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
+                                         sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
+                                         job_id=job_id, media_id=radarr_id):
+            recorded += 1
             try:
                 store_subtitles_movie(radarr_id)
-                history_log_movie(1, radarr_id, result)
+                history_log_movie(finalize.history_action(result, 1), radarr_id, result)
                 if hasattr(result, 'message'):
                     send_notifications_movie(radarr_id, result.message)
             finally:
-                # Only the first result is recorded; every result is published once.
-                finalize.complete(*results)
-        else:
+                # Recorded above, before the search goes on (a translation source is yielded before it is
+                # translated): run the synchronization job or the publication.
+                finalize.complete(result)
+        if not recorded:
             event_stream(type='movie', payload=radarr_id)
             return '', 204
     except OSError:

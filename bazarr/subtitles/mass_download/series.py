@@ -7,6 +7,7 @@ import operator
 import os
 
 from functools import reduce
+from typing import Any
 
 from utilities.path_mappings import path_mappings
 from subtitles.indexer.series import store_subtitles, list_missing_subtitles
@@ -238,7 +239,7 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
                 if result:
                     try:
                         store_subtitles(episode.sonarrEpisodeId)
-                        history_log(1, episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
+                        history_log(finalize.history_action(result, 1), episode.sonarrSeriesId, episode.sonarrEpisodeId, result)
                         if hasattr(result, 'message'):
                             send_notifications(episode.sonarrSeriesId, episode.sonarrEpisodeId, result.message)
                         downloaded_count += 1
@@ -261,7 +262,21 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
         jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Downloaded missing subtitles for {episode.title}")
 
 
-def episode_download_specific_subtitles(sonarr_series_id, sonarr_episode_id, language, hi, forced, job_id=None):
+def episode_download_specific_subtitles(sonarr_series_id: int, sonarr_episode_id: int, language: str, hi: str,
+                                        forced: str, job_id: int | None = None) -> Any:
+    """Search one language of an episode, as a job, and record every subtitle the search yields.
+
+    Each result is recorded (indexing, history, Apprise) as soon as it is yielded, then published: a subtitle kept as
+    a translation source is recorded before its translation starts, so a failed or canceled translation keeps it.
+
+    :param sonarr_series_id: Sonarr series id.
+    :param sonarr_episode_id: Sonarr episode id.
+    :param language: code2 of the language to search.
+    :param hi: ``"True"`` for hearing impaired subtitles.
+    :param forced: ``"True"`` for forced subtitles.
+    :param job_id: id of the running job; without one, the search is queued.
+    :return: the queued job without ``job_id``, else an API response tuple.
+    """
     if not job_id:
         return jobs_queue.add_job_from_function("Searching subtitles", progress_max=1, is_progress=False)
 
@@ -307,20 +322,21 @@ def episode_download_specific_subtitles(sonarr_series_id, sonarr_episode_id, lan
     audio_language = resolve_audio_language(get_audio_profile_languages(episodeInfo.audio_language), fallback=None)
 
     try:
-        results = list(generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
-                                          title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
-                                          job_id=job_id, media_id=sonarr_episode_id))
-        if isinstance(results, list) and len(results):
-            result = results[0]
+        recorded = 0
+        for result in generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
+                                         title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
+                                         job_id=job_id, media_id=sonarr_episode_id):
+            recorded += 1
             try:
                 store_subtitles(sonarr_episode_id)
-                history_log(1, sonarr_series_id, sonarr_episode_id, result)
+                history_log(finalize.history_action(result, 1), sonarr_series_id, sonarr_episode_id, result)
                 if hasattr(result, 'message'):
                     send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
             finally:
-                # Only the first result is recorded; every result is published once.
-                finalize.complete(*results)
-        else:
+                # Recorded above, before the search goes on (a translation source is yielded before it is
+                # translated): run the synchronization job or the publication.
+                finalize.complete(result)
+        if not recorded:
             event_stream(type='episode', payload=sonarr_episode_id)
             return '', 204
     except OSError:

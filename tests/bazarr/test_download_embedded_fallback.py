@@ -173,6 +173,12 @@ def _fallback_search(mocker):
     translate = mocker.patch("subtitles.workflows.steps.translate.translate_fallback_source")
     save = mocker.patch("subtitles.workflows.steps.providers.save_subtitles", return_value=[])
     process = mocker.patch("subtitles.processing.process_subtitle")
+    # Gap fix G2: a translation source and a translation are processed and yielded without process_subtitle.
+    process_source = mocker.patch("subtitles.workflows.engine.process_artifact",
+                                  side_effect=lambda ctx, artifact, final_steps=True: SimpleNamespace(
+                                      name=f"source:{artifact.path}"))
+    process_translation = mocker.patch("subtitles.workflows.engine._process_translation",
+                                       side_effect=lambda ctx, attempt, artifact: f"translation:{artifact.path}")
     mocker.patch("subtitles.workflows.engine.subliminal")
 
     return SimpleNamespace(
@@ -184,7 +190,15 @@ def _fallback_search(mocker):
         translate=translate,
         save=save,
         process=process,
+        process_source=process_source,
+        process_translation=process_translation,
     )
+
+
+def _translated(path):
+    """Build what the translator returns: the file and its history description."""
+    from subtitles.tools.translate.main import TranslatedFile
+    return TranslatedFile(path=path, history=SimpleNamespace(message="translated"))
 
 
 def _run_fallback_search(job_id=99, target="fr", **kwargs):
@@ -205,7 +219,7 @@ def test_generate_subtitles_uses_embedded_fallback_when_providers_miss(mocker):
     ctx = _fallback_search(mocker)
     ctx.download.side_effect = [{ctx.video: []}, {ctx.video: []}]
     ctx.find_source.return_value = {"id": 7, "code3": "eng", "embedded_track_id": 3}
-    ctx.extract.return_value = "/media/Movie.fr.srt"
+    ctx.extract.return_value = _translated("/media/Movie.fr.srt")
 
     _run_fallback_search()
 
@@ -239,7 +253,7 @@ def test_generate_subtitles_translates_downloaded_source_fallback(mocker):
     ctx.save.return_value = [
         SimpleNamespace(language=Language("eng"), storage_path="/media/Movie.en.srt", matches=set()),
     ]
-    ctx.translate.return_value = "/media/Movie.fr.srt"
+    ctx.translate.return_value = _translated("/media/Movie.fr.srt")
 
     _run_fallback_search()
 
@@ -424,10 +438,13 @@ def test_generate_subtitles_keeps_downloaded_source_when_translation_fails(mocke
     ctx.translate.side_effect = RuntimeError("translation failed")
 
     with caplog.at_level(logging.ERROR):
-        assert _run_fallback_search() == []
+        results = _run_fallback_search()
 
+    # Gap fix G2: the kept source is still yielded, to be recorded and published.
+    assert [result.name for result in results] == ["source:/media/Movie.en.srt"]
     ctx.translate.assert_called_once()
     ctx.process.assert_not_called()
+    ctx.process_translation.assert_not_called()
     assert "failed translating fallback subtitle" in caplog.text
 
 
@@ -515,7 +532,7 @@ def test_generate_subtitles_translates_embedded_source_to_custom_language(mocker
     mocker.patch("subtitles.download._get_language_obj", return_value=[Language("por", "BR")])
     ctx.download.side_effect = [{ctx.video: []}, {ctx.video: []}]
     ctx.find_source.return_value = {"id": 7, "code3": "eng", "embedded_track_id": 3}
-    ctx.extract.return_value = "/media/Movie.pt-BR.srt"
+    ctx.extract.return_value = _translated("/media/Movie.pt-BR.srt")
 
     _run_fallback_search(target="pb")
 

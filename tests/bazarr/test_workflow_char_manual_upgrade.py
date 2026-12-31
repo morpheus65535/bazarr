@@ -258,6 +258,8 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_World]:
         core_persistent.download_subtitles: fake_download_subtitles,
         core_persistent.download_best_subtitles: fake_download_best_subtitles,
         translate_main.translate_subtitles_file: lambda **kwargs: record(("translate", kwargs.get("to_lang"))),
+        # The workflow engine translates inline (gap fix G2).
+        translate_main.translate_to_file: lambda **kwargs: record(("translate", kwargs.get("to_lang"))),
         embedded.extract_embedded_subtitle: lambda **kwargs: record(("extract", kwargs.get("subtitles_id"))),
         sonarr_notify.notify_sonarr: lambda series_id: record(("arr", "sonarr", series_id)),
         radarr_notify.notify_radarr: lambda radarr_id: record(("arr", "radarr", radarr_id)),

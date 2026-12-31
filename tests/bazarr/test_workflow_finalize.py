@@ -106,6 +106,22 @@ def test_record_passes_history_options(calls: list[tuple]) -> None:
         {"fake_provider": "manual", "fake_score": 360}, {"upgraded_from_id": 12}]
 
 
+@pytest.mark.parametrize("own_action", [1, 6])
+def test_record_uses_the_action_of_the_result_and_drops_the_upgrade_link(calls: list[tuple], own_action: int) -> None:
+    # Gap fix G2: a translation source (1) or a translation (6) found by an upgrade is not an upgrade.
+    result = SimpleNamespace(message="English subtitles translated to French.", history_action=own_action)
+
+    finalize.record("movie", result, 3, 7, upgraded_from_id=12)
+
+    assert [(args[0], kwargs) for name, args, kwargs in calls if name == "history_log_movie"] == [(own_action, {})]
+
+
+def test_history_action_defaults_to_the_caller() -> None:
+    assert finalize.history_action(RESULT, 1) == 1
+    assert finalize.history_action(SimpleNamespace(history_action=None), 3) == 3
+    assert finalize.history_action(SimpleNamespace(history_action=6), 1) == 6
+
+
 @pytest.mark.parametrize("action, notified", [(1, True), (2, False), (3, True), (4, False)])
 def test_record_silences_only_manual_actions(calls: list[tuple], monkeypatch: pytest.MonkeyPatch, action: int,
                                              notified: bool) -> None:

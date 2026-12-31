@@ -367,6 +367,9 @@ def _fallback_search(mocker, minimum_score_sports=95):
     mocker.patch("subtitles.workflows.engine.get_video", return_value=video)
     mocker.patch("subtitles.workflows.steps.providers.get_target_folder", return_value=None)
     mocker.patch("subtitles.workflows.engine.subliminal")
+    # Gap fix G2: a translation source and a translation are yielded; their processing is not under test here.
+    mocker.patch("subtitles.workflows.engine.process_artifact", return_value=None)
+    mocker.patch("subtitles.workflows.engine._process_translation", return_value=None)
     return SimpleNamespace(
         video=video,
         scores=mocker.patch("subtitles.workflows.engine._get_scores", return_value=(0, 100, {})),
@@ -446,20 +449,25 @@ def test_sports_embedded_fallback_source_reads_the_sports_subtitles(mocker):
     get_sports_subtitles.assert_called_once_with(sports_event_id=11)
 
 
-def test_sports_translated_fallback_is_indexed_as_sports(mocker):
+def test_sports_translated_fallback_keeps_the_sports_ids_and_is_left_to_the_recording(mocker):
+    # Gap fix G2: the translation is indexed when the caller records it, as a sports result of its own.
     from subtitles.download import _translate_fallback_source
 
-    translate = mocker.patch("subtitles.workflows.steps.translate.translate_subtitles_file", return_value="/sports/a.fr.srt")
+    translate = mocker.patch("subtitles.workflows.steps.translate.translate_to_file",
+                             return_value=SimpleNamespace(path="/sports/a.fr.srt", history="history"))
     store_sports = mocker.patch("subtitles.indexer.sports.store_subtitles_sports")
     store_movie = mocker.patch("subtitles.indexer.movies.store_subtitles_movie")
 
-    _translate_fallback_source(video_path="/sports/a.mkv", source_srt_file="/sports/a.en.srt", from_lang="en",
-                               to_lang="fr", forced=False, hi=False, media_type="sports", sonarr_series_id=None,
-                               sonarr_episode_id=None, radarr_id=None, original_format=False, job_id=1,
-                               sportarr_league_id=5, sports_event_id=11)
+    translated = _translate_fallback_source(video_path="/sports/a.mkv", source_srt_file="/sports/a.en.srt",
+                                            from_lang="en", to_lang="fr", forced=False, hi=False,
+                                            media_type="sports", sonarr_series_id=None, sonarr_episode_id=None,
+                                            radarr_id=None, original_format=False, job_id=1, sportarr_league_id=5,
+                                            sports_event_id=11)
 
-    assert translate.call_args.kwargs["sports_event_id"] == 11
-    store_sports.assert_called_once_with(11)
+    assert translated.path == "/sports/a.fr.srt"
+    assert (translate.call_args.kwargs["sportarr_league_id"], translate.call_args.kwargs["sports_event_id"]) == \
+        (5, 11)
+    store_sports.assert_not_called()
     store_movie.assert_not_called()
 
 
@@ -475,26 +483,16 @@ def test_sports_translation_result_uses_the_sports_path_mapping(monkeypatch):
     assert (result.path, result.subs_path) == ("sports:/sports/a.mkv", "sports:/sports/a.fr.srt")
 
 
-def test_sports_translation_is_logged_to_sports_history(monkeypatch, tmp_path):
-    from subtitles.tools.translate.services import google_translator
+def test_sports_translation_is_logged_to_sports_history(monkeypatch):
+    # Gap fix G2: the translator services no longer write history; the manual translation logs it from its job.
+    from subtitles.tools.translate import main
 
     logged = []
-    source = tmp_path / "a.en.srt"
-    source.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
-    monkeypatch.setattr(google_translator, "history_log_sports", lambda **kwargs: logged.append(kwargs))
-    monkeypatch.setattr(google_translator, "history_log_movie", lambda **kwargs: pytest.fail("not a movie"))
-    monkeypatch.setattr(google_translator, "add_translator_info", lambda *args: None)
-    monkeypatch.setattr(google_translator, "create_process_result", lambda *args: "result")
-    monkeypatch.setattr(google_translator.jobs_queue, "update_job_progress", lambda **kwargs: None)
-    monkeypatch.setattr(google_translator.jobs_queue, "raise_if_cancel_requested", lambda job_id: None)
-    monkeypatch.setattr(google_translator.GoogleTranslatorService, "_translate_text",
-                        lambda self, line, job_id: line.upper())
+    monkeypatch.setattr(main, "history_log_sports", lambda **kwargs: logged.append(kwargs))
+    monkeypatch.setattr(main, "history_log_movie", lambda **kwargs: pytest.fail("not a movie"))
+    monkeypatch.setattr(main, "history_log", lambda **kwargs: pytest.fail("not an episode"))
 
-    service = google_translator.GoogleTranslatorService(
-        source_srt_file=str(source), dest_srt_file=str(tmp_path / "a.fr.srt"), lang_obj=Language("fra"),
-        to_lang="fra", from_lang="en", media_type="sports", video_path=str(tmp_path / "a.mkv"),
-        orig_to_lang="fr", forced=False, hi=False, sonarr_series_id=None, sonarr_episode_id=None, radarr_id=None,
-        sportarr_league_id=5, sports_event_id=11)
-    service.translate(job_id=1)
+    main.log_translation_history("sports", "result", sonarr_series_id=None, sonarr_episode_id=None, radarr_id=None,
+                                 sportarr_league_id=5, sports_event_id=11)
 
     assert logged == [{"action": 6, "sportarr_league_id": 5, "sports_event_id": 11, "result": "result"}]
