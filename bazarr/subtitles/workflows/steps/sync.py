@@ -73,7 +73,8 @@ def sync_or_continue(subtitle: Subtitle | None,
                      sonarr_episode_id: int | None = None,
                      radarr_id: int | None = None,
                      sportarr_league_id: int | None = None,
-                     sports_event_id: int | None = None) -> bool:
+                     sports_event_id: int | None = None,
+                     enabled_by_workflow: bool = False) -> bool:
     """Queue the synchronization job which then runs ``callback``, or run ``callback`` now.
 
     Sync runs in its own job so the caller isn't blocked and many syncs can run in parallel (up to
@@ -93,9 +94,11 @@ def sync_or_continue(subtitle: Subtitle | None,
     :param radarr_id: Radarr movie id, for a movie.
     :param sportarr_league_id: Sportarr league id, for a sports event.
     :param sports_event_id: Sportarr event id, for a sports event.
+    :param enabled_by_workflow: a custom workflow asks for the synchronization: the global enable setting and score
+        threshold do not apply, the workflow already checked its own.
     :return: ``True`` if a job was requested, ``False`` if ``callback`` already ran.
     """
-    if not should_sync(subtitle):
+    if not should_sync(subtitle, enabled_by_workflow=enabled_by_workflow):
         callback()
         return False
 
@@ -104,27 +107,32 @@ def sync_or_continue(subtitle: Subtitle | None,
                                          ("radarr_id", radarr_id),
                                          ("sportarr_league_id", sportarr_league_id),
                                          ("sports_event_id", sports_event_id)) if value is not None}
+    if enabled_by_workflow:
+        ids.update(apply_global_threshold=False, enabled_by_workflow=True)
     sync_subtitles(video_path=video_path, srt_path=srt_path, forced=forced, hi=hi, srt_lang=srt_lang,
                    percent_score=percent_score, callback=callback, **ids)
     return True
 
 
-def will_hand_off(artifact: Artifact) -> bool:
+def will_hand_off(artifact: Artifact, enabled_by_workflow: bool = False) -> bool:
     """Tell whether :func:`hand_off` would queue a synchronization job for an artifact.
 
     The engine asks before the result is recorded, so the steps that follow a synchronization run before the
-    recording when no job will be queued. The score threshold is still only checked inside the job.
+    recording when no job will be queued. The score threshold of the settings is still only checked inside the job.
 
     :param artifact: file to synchronize.
+    :param enabled_by_workflow: a custom workflow asks for the synchronization, whatever the global setting.
     :return: ``True`` if a synchronization job is to be queued.
     """
-    return should_sync(artifact.subtitle)
+    return should_sync(artifact.subtitle, enabled_by_workflow=enabled_by_workflow)
 
 
 def hand_off(ctx: RunContext, artifact: Artifact, callback: Callable[[], None]) -> bool:
     """Synchronize an artifact in its own job, or go on directly if it is not to be synchronized.
 
-    The queued job follows the global settings (enabled and score thresholds), not the workflow's own.
+    For the default workflow, the queued job follows the global settings (enabled and score thresholds). A custom
+    workflow enables the synchronization by itself and its score condition was checked by the engine, so the job
+    applies neither.
 
     :param ctx: run state.
     :param artifact: file to synchronize.
@@ -140,6 +148,7 @@ def hand_off(ctx: RunContext, artifact: Artifact, callback: Callable[[], None]) 
                             forced=forced,
                             hi=hi,
                             percent_score=percent_score(artifact.score, artifact.max_score),
+                            enabled_by_workflow=not ctx.workflow.is_default,
                             **media_ids(ctx))
 
 

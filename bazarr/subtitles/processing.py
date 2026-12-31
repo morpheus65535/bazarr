@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from subtitles.workflows.finalize import PendingPublication
+    from subtitles.workflows.model import RunContext
 
 
 class ProcessSubtitlesResult:
@@ -40,8 +41,8 @@ class ProcessSubtitlesResult:
 
 def process_subtitle(subtitle: Any, media_type: str, audio_language: str | None, path: str, max_score: int,
                      is_upgrade: bool = False, is_manual: bool = False,
-                     job_id: int | None = None) -> ProcessSubtitlesResult | None:
-    """Run the final steps of the default workflow that precede the recording, and build the result.
+                     job_id: int | None = None, context: "RunContext | None" = None) -> ProcessSubtitlesResult | None:
+    """Run the final steps of a workflow that precede the recording, and build the result.
 
     Indexing, history and notifications are left to the caller, which must record the result with
     ``finalize.record`` (or call ``finalize.complete`` after recording it): that runs the pending synchronization,
@@ -55,10 +56,16 @@ def process_subtitle(subtitle: Any, media_type: str, audio_language: str | None,
     :param is_upgrade: the subtitle upgrades an existing one.
     :param is_manual: the user picked the subtitle.
     :param job_id: id of the running job.
+    :param context: run state carrying the workflow and the run (its origin, job and media); without it, the
+        default workflow of the origin given by ``is_upgrade`` and ``is_manual`` runs, and the other arguments
+        except ``subtitle`` and ``max_score`` describe the run.
     :return: the result, or ``None`` if the media is not in the database.
     """
     # Imported here: the engine imports, through the translator, this module.
     from subtitles.workflows import engine
+
+    if context is not None:
+        return engine.process_artifact(context, engine.subtitle_artifact(subtitle, max_score))
 
     if is_upgrade:
         origin = "upgrade"

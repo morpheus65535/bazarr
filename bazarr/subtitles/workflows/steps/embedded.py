@@ -239,6 +239,18 @@ class EmbeddedSource:
         return []
 
 
+def convert_to_srt(ctx: RunContext) -> bool:
+    """Tell whether a track extracted by a custom workflow is converted to SRT.
+
+    Kept on its own so this choice is easy to change: an extracted track keeps its format only when the languages
+    profile keeps the original format of the subtitles, as provider subtitles do.
+
+    :param ctx: run state, with the original format option of the profile.
+    :return: ``True`` to convert the track to SRT.
+    """
+    return not ctx.original_format
+
+
 def _media_id(ctx: RunContext) -> int | None:
     """Return the id of the media of the run, as the extraction tools need it.
 
@@ -348,13 +360,15 @@ class ExtractedSource:
         self._directory = directory
         self._kept = False
 
-    def keep(self) -> str | None:
+    def keep(self, workflow_id: int | None = None, workflow_attempt: str | None = None) -> str | None:
         """Keep the track under its normal name, then record it (index, history action 7, notification) and publish it.
 
         An existing file at the normal path is never replaced: the track is then neither copied, recorded nor
         published. Errors are logged, not raised, so the translation can go on. Only the first call does anything.
         The job is renamed by the recording: the caller restores its name.
 
+        :param workflow_id: ``workflowId`` stored in the history row, for a custom workflow run by the engine.
+        :param workflow_attempt: attempt snapshot stored in the history row, with ``workflow_id``.
         :return: the normal path the track was kept at, or ``None``.
         :raises JobCanceled: if the job is canceled.
         """
@@ -374,10 +388,13 @@ class ExtractedSource:
                 logging.info(f'BAZARR is not keeping the extracted embedded subtitle of {ctx.path}: the media is '
                              f'not in the database')
                 return None
+            # The workflow columns are passed only when given, so the call stays the same without them.
+            workflow = {} if workflow_id is None else {"workflow_id": workflow_id,
+                                                       "workflow_attempt": workflow_attempt}
             self.kept_path = keep_extracted_track(
                 ExtractedTrack(path=self.artifact.path, media_type=media_type, record=record, video_path=ctx.path,
                                media_id=media_id),
-                ctx.job_id)
+                ctx.job_id, **workflow)
         except JobCanceled:
             raise
         except Exception:
@@ -424,11 +441,13 @@ class DirectEmbeddedSource:
       :meth:`ExtractedSource.keep` first if the translate step keeps its source, and closes it in every case.
     """
 
-    def search(self, ctx: RunContext, attempt: Attempt) -> "VideoTrack | None":
+    def search(self, ctx: RunContext, attempt: Attempt,
+               excluded_tracks: frozenset[int] = frozenset()) -> "VideoTrack | None":
         """Find the best track for the wanted language, or for the source language of a translating attempt.
 
         :param ctx: run state.
         :param attempt: attempt being run.
+        :param excluded_tracks: stream indexes of the tracks rejected earlier in the run.
         :return: the track, or ``None`` if the video file has none. Reading errors propagate.
         :raises OSError: the media file is missing.
         :raises fese.exceptions.InvalidSource: ffprobe cannot read the file.
@@ -442,6 +461,7 @@ class DirectEmbeddedSource:
         else:
             source_language = translation_source_language(transform)
             matches = source_tracks(tracks, _language_from_alpha2(source_language), wanted)
+        matches = [track for track in matches if track.index not in excluded_tracks]
         if not matches:
             logging.debug(f'BAZARR no usable embedded track for {parse_language_object(wanted)} in {ctx.path}')
             return None
@@ -460,7 +480,7 @@ class DirectEmbeddedSource:
         language = track.language
         try:
             path = extract_video_track(ctx.path, track.index, profile_code2(language), bool(language.forced),
-                                       bool(language.hi))
+                                       bool(language.hi), convert_to_srt=convert_to_srt(ctx))
         except SubtitlesAlreadyExistError as e:
             logging.info(f'BAZARR is not extracting the embedded subtitle: {e.path} already exists')
             return []
@@ -491,7 +511,7 @@ class DirectEmbeddedSource:
         directory = tempfile.mkdtemp(prefix='bazarr_extract_')
         try:
             path = extract_video_track(ctx.path, track.index, profile_code2(language), bool(language.forced),
-                                       bool(language.hi), directory=directory)
+                                       bool(language.hi), directory=directory, convert_to_srt=convert_to_srt(ctx))
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             logging.exception(f'BAZARR failed extracting embedded track {track.index} of {ctx.path}')

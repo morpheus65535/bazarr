@@ -27,7 +27,7 @@ from app.config import settings
 
 from ..adaptive_searching import AdaptiveSearchPolicy, get_adaptive_search_policy
 from subtitles.workflows import finalize
-from subtitles.workflows.engine import can_run_without_providers
+from subtitles.workflows.engine import can_run_without_providers, uses_custom_workflow
 from ..download import generate_subtitles
 from ..language_utils import format_episode_part, has_unindexed_external_subtitle, resolve_audio_language
 from subtitles.wanted_state import (
@@ -137,8 +137,10 @@ def _wanted_episode(episode: WantedEpisode, providers_list: list[str] | None, du
         fallback_allowed = settings.general.use_whisper_fallback
 
     languages = get_language_search_items(due_missing_languages)
-    # Without a provider, only the languages that were actually searched may count as failed.
-    attempted_languages = set() if defer_failed_attempts or not providers_list else None
+    # Without a provider, only the languages that were actually searched may count as failed. So it is with a
+    # custom workflow, whose attempts can all be skipped by their conditions.
+    attempted_languages = set() if (defer_failed_attempts or not providers_list
+                                    or uses_custom_workflow('series', episode.sonarrEpisodeId)) else None
 
     found_any = False
     for result in generate_subtitles(path_mappings.path_replace(episode.path),

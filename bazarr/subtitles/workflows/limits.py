@@ -2,7 +2,7 @@
 """Cancellable concurrency limits for the heavy workflow steps."""
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from threading import Condition
 
@@ -41,6 +41,18 @@ class CancellableLimiter:
         """
         with self._condition:
             return self._held
+
+    def usage(self, other_job_ids: Iterable[int]) -> int:
+        """Return the slots held through this limiter plus the jobs of ``other_job_ids`` that do not use it.
+
+        The jobs queue gives its running synchronization jobs, so a job whose inline synchronization holds a slot
+        here is not counted twice.
+
+        :param other_job_ids: ids of the jobs using the resource outside this limiter.
+        :return: the number of slots in use.
+        """
+        with self._condition:
+            return self._held + sum(1 for job_id in other_job_ids if job_id not in self._jobs)
 
     def _is_free(self) -> bool:
         """Tell whether a slot is available. The condition lock must be held.

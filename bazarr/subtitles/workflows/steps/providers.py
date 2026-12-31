@@ -47,15 +47,54 @@ def parse_language_object(language: Language | str) -> str:
         return language
 
 
-def search_pool(ctx: RunContext, attempt: Attempt, pool: Any, language: Language) -> dict:
+class _ExcludingPool:
+    """A provider pool that leaves out some subtitles when listing, without changing the shared pool.
+
+    :ivar excluded: ``(provider, subtitle id)`` pairs left out.
+    """
+
+    def __init__(self, pool: Any, excluded: frozenset[tuple[str | None, str]]) -> None:
+        """Wrap a pool.
+
+        :param pool: the shared provider pool.
+        :param excluded: ``(provider, subtitle id)`` pairs left out.
+        :return: None
+        """
+        self._pool = pool
+        self.excluded = excluded
+
+    def list_subtitles(self, video: Any, languages: set) -> list:
+        """List the subtitles of the pool, without the excluded ones.
+
+        :param video: video searched.
+        :param languages: languages searched.
+        :return: the subtitles found.
+        """
+        return [subtitle for subtitle in self._pool.list_subtitles(video, languages)
+                if (getattr(subtitle, 'provider_name', None), str(subtitle.id)) not in self.excluded]
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate everything else to the wrapped pool.
+
+        :param name: attribute name.
+        :return: the attribute of the pool.
+        """
+        return getattr(self._pool, name)
+
+
+def search_pool(ctx: RunContext, attempt: Attempt, pool: Any, language: Language,
+                excluded: frozenset[tuple[str | None, str]] = frozenset()) -> dict:
     """Download the best subtitles of a provider pool for one language.
 
     :param ctx: run state.
     :param attempt: attempt being run.
     :param pool: provider pool to search.
     :param language: language searched.
+    :param excluded: ``(provider, subtitle id)`` pairs rejected earlier in the run, never downloaded again.
     :return: subtitles by video, as returned by ``download_best_subtitles``. Provider errors propagate.
     """
+    if excluded:
+        pool = _ExcludingPool(pool, excluded)
     return download_best_subtitles(videos={ctx.video},
                                    languages={language},
                                    pool_instance=pool,

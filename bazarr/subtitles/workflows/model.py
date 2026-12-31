@@ -2,6 +2,7 @@
 """Contract of the subtitle workflows: definitions, run state and step interfaces."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -186,12 +187,15 @@ class WantedLanguage:
     :ivar code2: code used by profiles and the translator (``pb``, not ``pt``), without hi or forced.
     :ivar hi_mode: hearing impaired preference passed to providers, resolved from the profile.
     :ivar item: the ``(code2, hi, forced)`` tuple the caller asked for, for ``attempted_languages``.
+    :ivar missing_since: timestamp since which the subtitle is missing (``table_missing_subtitles.missingSince``),
+        ``None`` if unknown. Read for custom workflows only.
     """
 
     language: Language
     code2: str
     hi_mode: HiMode = "don't prefer"
     item: tuple[str, str, str] | None = None
+    missing_since: float | None = None
 
 
 @dataclass
@@ -228,7 +232,11 @@ class RunContext:
     :ivar intermediates: translation source files by code2, reused for other target languages.
     :ivar found_sources: ids of attempts whose source found a subtitle for the current language, even if
         saving or translating it failed. Added by the source steps, cleared by the engine per language.
-    :ivar rejected_subtitles: ``(provider, subtitle id)`` pairs excluded for the rest of the run.
+    :ivar rejected_subtitles: ``(provider, subtitle id)`` pairs excluded for the rest of the run. An embedded
+        track is ``("embedded", track index)``, an existing file ``("existing", path)``.
+    :ivar cleanups: called once when the run ends, last added first: removal of the translation sources that are
+        not kept, once every language could reuse them.
+    :ivar recorded_paths: normalised paths of the files recorded during the run; a cleanup never removes them.
     """
 
     workflow: Workflow
@@ -260,6 +268,8 @@ class RunContext:
     intermediates: dict[str, Artifact] = field(default_factory=dict)
     found_sources: set[str] = field(default_factory=set)
     rejected_subtitles: set[tuple[str | None, str]] = field(default_factory=set)
+    cleanups: list[Callable[[], None]] = field(default_factory=list)
+    recorded_paths: set[str] = field(default_factory=set)
 
     @property
     def is_upgrade(self) -> bool:

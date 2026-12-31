@@ -157,10 +157,11 @@ def _already_exists_error(subtitles_path: str) -> SubtitlesAlreadyExistError:
 
 
 def extract_track(video_path: str, track_id: int, build_destination: Callable[[str], str],
-                  overwrite: bool = True) -> str:
+                  overwrite: bool = True, convert_to_srt: bool = False) -> str:
     """Extract one embedded subtitles track of a video file.
 
-    The original format is preserved, except for ``mov_text`` tracks which are converted to SRT.
+    The original format is preserved, except for ``mov_text`` tracks which are converted to SRT, and for every
+    track when ``convert_to_srt`` is true.
 
     Only the subtitles file is written (and given the configured permissions): there is no database
     access, indexing, history, event, notification, job update, media server refresh or webhook.
@@ -172,6 +173,7 @@ def extract_track(video_path: str, track_id: int, build_destination: Callable[[s
     :param build_destination: called with the extension matching the track codec (without the leading
         dot), returns the path to extract the track to
     :param overwrite: replace a file already at the destination
+    :param convert_to_srt: convert the track to SRT instead of keeping its format
     :returns: the path of the extracted subtitles file
     :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
     :raises SubtitlesAlreadyExistError: a file exists at the destination and ``overwrite`` is false
@@ -181,12 +183,15 @@ def extract_track(video_path: str, track_id: int, build_destination: Callable[[s
     The exceptions raised for a known failure carry a ``job_name`` attribute describing it.
     """
     stream, extension = _probe_track(video_path, track_id)
+    convert = stream.codec_name in _CONVERTED_CODECS or (convert_to_srt and extension != "srt")
+    if convert:
+        extension = "srt"
     subtitles_path = build_destination(extension)
     if not overwrite and os.path.lexists(subtitles_path):
         raise _already_exists_error(subtitles_path)
 
     # Extract the track with ffmpeg, copying the stream to preserve its original format whenever possible
-    if stream.codec_name in _CONVERTED_CODECS:
+    if convert:
         stream_args = stream.convert_args(extension, subtitles_path)
     else:
         stream_args = stream.copy_args(subtitles_path)
@@ -414,7 +419,8 @@ def _extract_reporting_failure(video_path: str, track_id: int, build_destination
 
 
 def _record_and_publish(data: Any, media_type: str, media_id: int, video_path: str, subtitles_path: str,
-                        job_id: int | None) -> None:
+                        job_id: int | None, workflow_id: int | None = None,
+                        workflow_attempt: str | None = None) -> None:
     """Record an extracted subtitles file (index, history, Apprise), then publish it (arr, media servers, webhook).
 
     The publication runs even if recording raised, so the file is never left unannounced; the recording error
@@ -426,6 +432,8 @@ def _record_and_publish(data: Any, media_type: str, media_id: int, video_path: s
     :param video_path: local path of the video file.
     :param subtitles_path: path of the extracted subtitles file.
     :param job_id: id of the running job, renamed once done.
+    :param workflow_id: ``workflowId`` stored in the history row, if any.
+    :param workflow_attempt: attempt snapshot stored in the history row, if any.
     """
     language = _language_from_alpha2(data.language)
     modifier = " HI" if data.hi else " forced" if data.forced else ""
@@ -450,6 +458,8 @@ def _record_and_publish(data: Any, media_type: str, media_id: int, video_path: s
         subtitle_id=f"{video_path}_{data.embedded_track_id}",
         reversed_subtitles_path=reversed_subtitles_path,
         hearing_impaired=data.hi)
+    result.workflow_id = workflow_id
+    result.workflow_attempt = workflow_attempt
 
     try:
         # Reindex the newly created external subtitles and notify the UI
@@ -674,7 +684,7 @@ def video_track_record(media_type: str, media_id: int, track_id: int, code2: str
 
 
 def extract_video_track(video_path: str, track_id: int, code2: str, forced: bool, hi: bool,
-                        directory: str | None = None) -> str:
+                        directory: str | None = None, convert_to_srt: bool = False) -> str:
     """Extract a track read with :func:`read_text_tracks`, never replacing an existing file.
 
     Only the file is written (see :func:`extract_track`): there is no indexing, history, notification, refresh or
@@ -687,6 +697,7 @@ def extract_video_track(video_path: str, track_id: int, code2: str, forced: bool
     :param hi: name the file as hearing impaired.
     :param directory: existing folder the file is written to, under its normal basename; ``None`` writes it at its
         normal path, following the subtitles location settings.
+    :param convert_to_srt: convert the track to SRT instead of keeping its format.
     :return: the path of the extracted file.
     :raises SubtitlesAlreadyExistError: a file exists at the destination.
     :raises EmbeddedSubtitlesExtractionError: the extraction failed.
@@ -703,10 +714,11 @@ def extract_video_track(video_path: str, track_id: int, code2: str, forced: bool
         path = _subtitles_destination(video_path, naming, extension)
         return os.path.join(directory, os.path.basename(path)) if directory else path
 
-    return extract_track(video_path, track_id, _destination, overwrite=False)
+    return extract_track(video_path, track_id, _destination, overwrite=False, convert_to_srt=convert_to_srt)
 
 
-def keep_extracted_track(track: ExtractedTrack, job_id: int | None = None) -> str | None:
+def keep_extracted_track(track: ExtractedTrack, job_id: int | None = None, workflow_id: int | None = None,
+                         workflow_attempt: str | None = None) -> str | None:
     """Copy a temporarily extracted track to its normal path, then record and publish it.
 
     An existing file at the normal path is never replaced: it is kept, and the extracted track is neither
@@ -714,6 +726,8 @@ def keep_extracted_track(track: ExtractedTrack, job_id: int | None = None) -> st
 
     :param track: the track extracted by :func:`extract_embedded_source`.
     :param job_id: id of the running job.
+    :param workflow_id: ``workflowId`` stored in the history row, for a custom workflow.
+    :param workflow_attempt: attempt snapshot stored in the history row, for a custom workflow.
     :returns: the normal path the track was kept at, or ``None`` if a file already existed there.
     :raises OSError: the file cannot be copied; a partial copy is removed.
     """
@@ -737,5 +751,6 @@ def keep_extracted_track(track: ExtractedTrack, job_id: int | None = None) -> st
         raise
 
     set_chmod(destination)
-    _record_and_publish(track.record, track.media_type, track.media_id, track.video_path, destination, job_id)
+    _record_and_publish(track.record, track.media_type, track.media_id, track.video_path, destination, job_id,
+                        workflow_id=workflow_id, workflow_attempt=workflow_attempt)
     return destination
