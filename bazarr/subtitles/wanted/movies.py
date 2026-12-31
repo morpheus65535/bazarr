@@ -166,7 +166,8 @@ def _wanted_movie(movie: WantedMovie, providers_list: list[str] | None, due_lang
                                      check_if_still_required=True,
                                      job_id=job_id,
                                      fallback_allowed=fallback_allowed,
-                                     attempted_languages=attempted_languages, media_id=movie.radarrId):
+                                     attempted_languages=attempted_languages, media_id=movie.radarrId,
+                                     origin="scheduled"):
 
         if result:
             found_any = True

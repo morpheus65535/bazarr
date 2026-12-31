@@ -22,6 +22,7 @@ from app.notifier import send_notifications_sports
 
 from subtitles.workflows import finalize
 from subtitles.workflows.engine import can_run_without_providers
+from subtitles.workflows.model import Origin
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -114,7 +115,8 @@ def league_download_subtitles(no: int, job_id: int | None = None, job_sub_functi
             if providers_list or without_providers:
                 sports_event_download_subtitles(no=event.id, job_id=job_id, job_sub_function=True,
                                                 providers_list=providers_list, fallback_allowed=fallback_allowed,
-                                                missing_languages=missing_languages_by_event[event.id])
+                                                missing_languages=missing_languages_by_event[event.id],
+                                                origin="manual_series")
             else:
                 jobs_queue.update_job_progress(job_id=job_id, progress_value=count_events_details)
                 logging.info("BAZARR All providers are throttled")
@@ -133,7 +135,7 @@ def league_download_subtitles(no: int, job_id: int | None = None, job_sub_functi
 
 def sports_event_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False,
                                     providers_list: list[str] | None = None, fallback_allowed: bool = False,
-                                    missing_languages: list[str] | None = None) -> None:
+                                    missing_languages: list[str] | None = None, origin: Origin = "manual_item") -> None:
     """Search the missing subtitles of a sports event, refreshing its index and missing languages if needed.
 
     Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
@@ -145,6 +147,7 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
     :param providers_list: enabled and unthrottled providers; read when empty.
     :param fallback_allowed: whether the providers may use Whisper as a last resort.
     :param missing_languages: missing languages already read by the caller.
+    :param origin: what started the search.
     :return: None
     :raises OSError: if the event file does not exist.
     """
@@ -213,7 +216,7 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
         providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list or can_run_without_providers("manual_item", 'sports'):
+    if providers_list or can_run_without_providers(origin, 'sports'):
         audio_language_list = get_audio_profile_languages(event.audio_language)
         audio_language = resolve_audio_language(audio_language_list)
 
@@ -238,7 +241,8 @@ def sports_event_download_subtitles(no: int | None, job_id: int | None = None, j
                                              event.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed, media_id=event.id):
+                                             fallback_allowed=fallback_allowed, media_id=event.id,
+                                             origin=origin):
                 if result:
                     try:
                         store_subtitles_sports(event.id)
@@ -330,7 +334,7 @@ def sports_event_download_specific_subtitles(sportarr_league_id: int, sports_eve
         for result in generate_subtitles(eventPath, [(language, hi, forced)], audio_language, sceneName,
                                          title, 'sports',
                                          profile_id=get_profile_id(sports_event_id=sports_event_id),
-                                         job_id=job_id, media_id=sports_event_id):
+                                         job_id=job_id, media_id=sports_event_id, origin="manual_item"):
             recorded += 1
             try:
                 store_subtitles_sports(sports_event_id)

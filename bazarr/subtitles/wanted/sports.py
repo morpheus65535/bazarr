@@ -149,7 +149,8 @@ def _wanted_event(event: WantedSportsEvent, providers_list: list[str] | None, du
                                      check_if_still_required=True,
                                      job_id=job_id,
                                      fallback_allowed=fallback_allowed,
-                                     attempted_languages=attempted_languages, media_id=event.id):
+                                     attempted_languages=attempted_languages, media_id=event.id,
+                                     origin="scheduled"):
         if result:
             found_any = True
             try:

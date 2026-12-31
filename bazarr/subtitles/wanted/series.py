@@ -151,7 +151,8 @@ def _wanted_episode(episode: WantedEpisode, providers_list: list[str] | None, du
                                      check_if_still_required=True,
                                      job_id=job_id,
                                      fallback_allowed=fallback_allowed,
-                                     attempted_languages=attempted_languages, media_id=episode.sonarrEpisodeId):
+                                     attempted_languages=attempted_languages, media_id=episode.sonarrEpisodeId,
+                                     origin="scheduled"):
         if result:
             found_any = True
             try:

@@ -63,7 +63,7 @@ class WebHooksSonarr(Resource):
     @api_ns_webhooks_sonarr.expect(sonarr_webhook_model, validate=True)
     @api_ns_webhooks_sonarr.response(200, "Success")
     @api_ns_webhooks_sonarr.response(401, "Not Authenticated")
-    def post(self):
+    def post(self) -> tuple[str, int]:
         """Search for missing subtitles based on Sonarr webhooks"""
         args = api_ns_webhooks_sonarr.payload
         event_type = args.get("eventType")
@@ -121,6 +121,7 @@ class WebHooksSonarr(Resource):
                 no=episode.sonarrEpisodeId,
                 fallback_allowed=settings.general.use_whisper_fallback
                 and settings.general.use_whisper_fallback_on_import,
+                origin="import_webhook",
             )
 
         return "Finished processing subtitles.", 200

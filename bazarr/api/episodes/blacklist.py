@@ -88,7 +88,7 @@ class EpisodesBlacklist(Resource):
     @api_ns_episodes_blacklist.response(401, 'Not Authenticated')
     @api_ns_episodes_blacklist.response(404, 'Episode not found')
     @api_ns_episodes_blacklist.response(500, 'Subtitles file not found or permission issue.')
-    def post(self):
+    def post(self) -> tuple[str, int]:
         """Add an episodes subtitles to blacklist"""
         args = self.post_request_parser.parse_args()
         sonarr_series_id = args.get('seriesid')
@@ -128,7 +128,7 @@ class EpisodesBlacklist(Resource):
                               provider=provider,
                               subs_id=subs_id,
                               language=language)
-                episode_download_subtitles(no=sonarr_episode_id)
+                episode_download_subtitles(no=sonarr_episode_id, origin="manual_item")
                 event_stream(type='episode-history')
                 return '', 200
 

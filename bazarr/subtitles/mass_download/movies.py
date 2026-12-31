@@ -21,6 +21,7 @@ from app.event_handler import event_stream
 
 from subtitles.workflows import finalize
 from subtitles.workflows.engine import can_run_without_providers
+from subtitles.workflows.model import Origin
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -28,7 +29,7 @@ from ..wanted_state import get_missing_languages, missing_subtitles_need_calcula
 
 
 def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False,
-                               fallback_allowed: bool = False) -> None:
+                               fallback_allowed: bool = False, origin: Origin = "manual_item") -> None:
     """Search the missing subtitles of a movie, refreshing its index and missing languages if needed.
 
     Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
@@ -38,6 +39,7 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
     :param job_id: id of the running job; without one, the call is queued as a job.
     :param job_sub_function: the call runs inside another job.
     :param fallback_allowed: whether the providers may use Whisper as a last resort.
+    :param origin: what started the search.
     :return: None
     :raises OSError: if the movie file does not exist.
     """
@@ -108,7 +110,7 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
     providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list or can_run_without_providers("manual_item", 'movie'):
+    if providers_list or can_run_without_providers(origin, 'movie'):
         for language in missing_languages:
             languages.append(missing_subtitle_to_language_tuple(language))
 
@@ -122,7 +124,8 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
                                              movie.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed, media_id=movie.radarrId):
+                                             fallback_allowed=fallback_allowed, media_id=movie.radarrId,
+                                             origin=origin):
                 if result:
                     try:
                         store_subtitles_movie(no)
@@ -201,7 +204,7 @@ def movie_download_specific_subtitles(radarr_id: int, language: str, hi: str, fo
         recorded = 0
         for result in generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
                                          sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
-                                         job_id=job_id, media_id=radarr_id):
+                                         job_id=job_id, media_id=radarr_id, origin="manual_item"):
             recorded += 1
             try:
                 store_subtitles_movie(radarr_id)

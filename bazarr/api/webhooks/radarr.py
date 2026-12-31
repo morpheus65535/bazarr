@@ -62,7 +62,7 @@ class WebHooksRadarr(Resource):
     @api_ns_webhooks_radarr.expect(radarr_webhook_model, validate=True)
     @api_ns_webhooks_radarr.response(200, "Success")
     @api_ns_webhooks_radarr.response(401, "Not Authenticated")
-    def post(self):
+    def post(self) -> tuple[str, int]:
         """Search for missing subtitles based on Radarr webhooks"""
         args = api_ns_webhooks_radarr.payload
         event_type = args.get("eventType")
@@ -108,6 +108,7 @@ class WebHooksRadarr(Resource):
             no=movie.radarrId,
             fallback_allowed=settings.general.use_whisper_fallback
             and settings.general.use_whisper_fallback_on_import,
+            origin="import_webhook",
         )
 
         return "Finished processing subtitles.", 200

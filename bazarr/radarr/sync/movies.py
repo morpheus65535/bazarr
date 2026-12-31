@@ -305,7 +305,15 @@ def update_movies(job_id=None, wait_for_completion=False):
     jobs_queue.update_job_name(job_id=job_id, new_job_name="Synced movies with Radarr")
 
 
-def update_one_movie(movie_id, action, defer_search=False, is_signalr=False):
+def update_one_movie(movie_id: int, action: str, defer_search: bool = False, is_signalr: bool = False) -> None:
+    """Synchronize one movie from Radarr and queue the search of its missing subtitles.
+
+    :param movie_id: Radarr movie id.
+    :param action: ``deleted`` removes the movie, any other value inserts or updates it.
+    :param defer_search: leave the search to the scheduled task.
+    :param is_signalr: the synchronization comes from a SignalR event.
+    :return: None
+    """
     logging.debug(f'BAZARR syncing this specific movie from Radarr: {movie_id}')
 
     # Check if there's a row in the database for this movie ID
@@ -438,7 +446,7 @@ def update_one_movie(movie_id, action, defer_search=False, is_signalr=False):
                                                    module='subtitles.mass_download.movies',
                                                    func='movies_download_subtitles',
                                                    args=[],
-                                                   kwargs={'no': movie_id},
+                                                   kwargs={'no': movie_id, 'origin': 'import_sync'},
                                                    is_signalr=is_signalr)
             else:
                 if is_signalr and settings.general.notify_if_nothing_is_missing_for_signalr_event:

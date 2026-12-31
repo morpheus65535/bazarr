@@ -105,7 +105,7 @@ class WebHooksPlex(Resource):
     @api_ns_webhooks_plex.response(401, 'Not Authenticated')
     @api_ns_webhooks_plex.response(404, 'IMDB series/movie ID not found')
     @api_ns_webhooks_plex.response(500, 'Internal server error')
-    def post(self):
+    def post(self) -> tuple[str, int]:
         """Trigger subtitles search on play media event in Plex"""
         try:
             args = self.post_request_parser.parse_args()
@@ -215,7 +215,7 @@ class WebHooksPlex(Resource):
                     .first()
 
                 if sonarrEpisodeId:
-                    episode_download_subtitles(no=sonarrEpisodeId.sonarrEpisodeId)
+                    episode_download_subtitles(no=sonarrEpisodeId.sonarrEpisodeId, origin="import_webhook")
         else:
             try:
                 movie_imdb_id = [x['imdb'] for x in ids if 'imdb' in x][0]
@@ -229,6 +229,6 @@ class WebHooksPlex(Resource):
                     .first()
 
                 if radarrId:
-                    movies_download_subtitles(no=radarrId.radarrId)
+                    movies_download_subtitles(no=radarrId.radarrId, origin="import_webhook")
 
         return '', 200

@@ -22,6 +22,7 @@ from app.config import settings
 
 from subtitles.workflows import finalize
 from subtitles.workflows.engine import can_run_without_providers
+from subtitles.workflows.model import Origin
 from ..download import generate_subtitles
 from ..language_utils import format_episode_part, has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -111,7 +112,8 @@ def series_download_subtitles(no: int, job_id: int | None = None, job_sub_functi
             if providers_list or without_providers:
                 episode_download_subtitles(no=episode.sonarrEpisodeId, job_id=job_id, job_sub_function=True,
                                            providers_list=providers_list, fallback_allowed=fallback_allowed,
-                                           missing_languages=missing_languages_by_episode[episode.sonarrEpisodeId])
+                                           missing_languages=missing_languages_by_episode[episode.sonarrEpisodeId],
+                                           origin="manual_series")
             else:
                 jobs_queue.update_job_progress(job_id=job_id, progress_value=count_episodes_details)
                 logging.info("BAZARR All providers are throttled")
@@ -129,7 +131,7 @@ def series_download_subtitles(no: int, job_id: int | None = None, job_sub_functi
 
 
 def episode_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False, providers_list: list[str] | None = None, fallback_allowed: bool = False,
-                               missing_languages: list[str] | None = None) -> None:
+                               missing_languages: list[str] | None = None, origin: Origin = "manual_item") -> None:
     """Search the missing subtitles of an episode, refreshing its index and missing languages if needed.
 
     Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
@@ -141,6 +143,7 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
     :param providers_list: enabled and unthrottled providers; read when empty.
     :param fallback_allowed: whether the providers may use Whisper as a last resort.
     :param missing_languages: missing languages already read by the caller.
+    :param origin: what started the search.
     :return: None
     :raises OSError: if the episode file does not exist.
     """
@@ -206,7 +209,7 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
         providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list or can_run_without_providers("manual_item", 'series'):
+    if providers_list or can_run_without_providers(origin, 'series'):
         audio_language_list = get_audio_profile_languages(episode.audio_language)
         audio_language = resolve_audio_language(audio_language_list)
 
@@ -235,7 +238,8 @@ def episode_download_subtitles(no: int | None, job_id: int | None = None, job_su
                                              episode.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed, media_id=episode.sonarrEpisodeId):
+                                             fallback_allowed=fallback_allowed, media_id=episode.sonarrEpisodeId,
+                                             origin=origin):
                 if result:
                     try:
                         store_subtitles(episode.sonarrEpisodeId)
@@ -325,7 +329,7 @@ def episode_download_specific_subtitles(sonarr_series_id: int, sonarr_episode_id
         recorded = 0
         for result in generate_subtitles(episodePath, [(language, hi, forced)], audio_language, sceneName,
                                          title, 'series', profile_id=get_profile_id(episode_id=sonarr_episode_id),
-                                         job_id=job_id, media_id=sonarr_episode_id):
+                                         job_id=job_id, media_id=sonarr_episode_id, origin="manual_item"):
             recorded += 1
             try:
                 store_subtitles(sonarr_episode_id)
