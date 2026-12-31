@@ -9,6 +9,7 @@ import time
 from time import sleep
 from datetime import datetime, timezone
 from collections import deque
+from contextvars import ContextVar
 from typing import Union
 from threading import Thread, Lock, RLock, Event
 
@@ -17,6 +18,9 @@ from app.config import settings
 from app.database import database
 
 bazarr_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+
+# Id of the job run by the current thread, for code that no job_id argument reaches (subtitle providers).
+running_job_id: ContextVar[int | None] = ContextVar("running_job_id", default=None)
 
 
 class Job:
@@ -774,7 +778,11 @@ class JobsQueue:
             with self._import_lock:
                 module = importlib.import_module(job.module)
             
-            job.job_returned_value = getattr(module, job.func)(*job.args, **job.kwargs)
+            token = running_job_id.set(job.job_id)
+            try:
+                job.job_returned_value = getattr(module, job.func)(*job.args, **job.kwargs)
+            finally:
+                running_job_id.reset(token)
         except JobCanceled:
             logging.debug(f"Job {job.job_name} ({job.job_id}) canceled by user")
             job.status = 'canceled'

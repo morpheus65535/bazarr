@@ -11,6 +11,8 @@ from sportarr.blacklist import get_blacklist_sports
 from sonarr.blacklist import get_blacklist
 from app.get_providers import get_providers, get_providers_auth, provider_throttle, provider_pool, get_language_equals
 
+from subtitles.workflows.whisper_slot import whisper_slot
+
 from .utils import get_ban_list
 
 
@@ -23,11 +25,22 @@ def _blacklist_for(media_type):
     return get_blacklist_movie()
 
 
+def _provider_configs() -> dict:
+    """Return the providers configuration, with the Whisper concurrency limit given to the Whisper provider.
+
+    :return: configuration by provider name.
+    """
+    configs = get_providers_auth()
+    if "whisperai" in configs:
+        configs["whisperai"]["download_guard"] = whisper_slot
+    return configs
+
+
 def _init_pool(media_type, profile_id=None, providers=None):
     pool = provider_pool()
     return pool(
         providers=providers or get_providers(),
-        provider_configs=get_providers_auth(),
+        provider_configs=_provider_configs(),
         blacklist=_blacklist_for(media_type),
         throttle_callback=provider_throttle,
         ban_list=get_ban_list(profile_id),
@@ -70,7 +83,7 @@ def _get_embedded_pool(media_type, profile_id=None):
     else:
         pool.update(
             [_EMBEDDED_PROVIDER],
-            get_providers_auth(),
+            _provider_configs(),
             _blacklist_for(media_type),
             get_ban_list(profile_id),
             get_language_equals(),
@@ -93,7 +106,7 @@ def _update_pool(media_type, profile_id=None):
 
     return pool.update(
         get_providers(),
-        get_providers_auth(),
+        _provider_configs(),
         _blacklist_for(media_type),
         get_ban_list(profile_id),
         get_language_equals(),
@@ -103,7 +116,7 @@ def _update_pool(media_type, profile_id=None):
 def _pool_update(pool, media_type, profile_id=None):
     return pool.update(
         get_providers(),
-        get_providers_auth(),
+        _provider_configs(),
         _blacklist_for(media_type),
         get_ban_list(profile_id),
         get_language_equals(),

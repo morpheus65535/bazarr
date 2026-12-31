@@ -6,6 +6,8 @@ import os
 import time
 import json
 import subprocess
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
 import ffmpeg
 from babelfish.exceptions import LanguageReverseError
@@ -319,8 +321,17 @@ class WhisperAIProvider(Provider):
     languages = wlm.get_all_language_objects()
     video_types = (Episode, Movie)
 
+    # Context manager factory held around each transcription; the application passes one to limit concurrency.
+    download_guard: Callable[[], AbstractContextManager] = nullcontext
+
     def __init__(self, endpoint=None, response=None, timeout=None, ffmpeg_path=None, ffprobe_path=None,
-                 pass_video_name=None, loglevel=None, detect_seconds=None):
+                 pass_video_name=None, loglevel=None, detect_seconds=None,
+                 download_guard: Callable[[], AbstractContextManager] | None = None) -> None:
+        """Configure the provider.
+
+        :param download_guard: returns a context manager held while a subtitle is generated. It may block, and may
+            raise ``OperationCanceled`` to abandon the download. ``None`` does not limit anything.
+        """
         set_log_level(loglevel)
         if not endpoint:
             raise ConfigurationError('Whisper Web Service Endpoint must be provided')
@@ -347,6 +358,8 @@ class WhisperAIProvider(Provider):
         self.ffprobe_path = ffprobe_path or ("ffprobe.exe" if os.name == "nt" else "ffprobe")
         self.pass_video_name = pass_video_name
         self.detect_seconds = max(int(detect_seconds or DEFAULT_DETECT_SECONDS), MIN_DETECT_SECONDS)
+        if download_guard is not None:
+            self.download_guard = download_guard
 
         # Use provided ambiguous language codes directly without fallback
         self.ambiguous_language_codes = whisper_ambiguous_language_codes
@@ -703,12 +716,29 @@ class WhisperAIProvider(Provider):
         subtitles = [self.query(lang, video) for lang in languages]
         return [s for s in subtitles if s is not None]
 
-    def download_subtitle(self, subtitle: WhisperAISubtitle):
-        # Invoke Whisper through the API. This may take a long time depending on the file.
-        # TODO: This loads the entire file into memory, find a good way to stream the file in chunks
+    def download_subtitle(self, subtitle: WhisperAISubtitle) -> None:
+        """Generate the content of a subtitle with Whisper, inside the download guard.
 
+        The guard also covers the audio encoding, so that a waiting download holds no audio in memory, and the
+        time spent waiting is not part of the web service timeouts.
+
+        :param subtitle: subtitle to generate; its ``content`` is set.
+        :return: None
+        """
         if subtitle.task == "error":
             return
+
+        with self.download_guard():
+            self._generate(subtitle)
+
+    def _generate(self, subtitle: WhisperAISubtitle) -> None:
+        """Encode the audio and send it to the Whisper web service.
+
+        :param subtitle: subtitle to generate; its ``content`` is set.
+        :return: None
+        """
+        # Invoke Whisper through the API. This may take a long time depending on the file.
+        # TODO: This loads the entire file into memory, find a good way to stream the file in chunks
 
         out = self.encode_audio_stream(subtitle.video.original_path, self.ffmpeg_path, subtitle.force_audio_stream)
         if not out:

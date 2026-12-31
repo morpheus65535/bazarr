@@ -20,7 +20,7 @@ from utilities.helper import get_target_folder, force_unicode
 from utilities.path_mappings import path_mappings
 from app.database import (database, get_profiles_list, select, TableEpisodes, TableShows, get_audio_profile_languages,
                           get_profile_id, TableMovies)
-from app.jobs_queue import JobFailed, jobs_queue
+from app.jobs_queue import JobCanceled, JobFailed, jobs_queue
 from subtitles.processing import ProcessSubtitlesResult
 from subtitles.workflows import finalize
 
@@ -209,6 +209,8 @@ def manual_download_subtitle(path, audio_language, hi, forced, subtitle, provide
             else:
                 logging.info("BAZARR All providers are throttled")
                 return 'All providers are throttled'
+        except JobCanceled:
+            raise
         except Exception:
             logging.exception(f'BAZARR Error downloading Subtitles for this file {path}')
             return 'Error downloading Subtitles'
