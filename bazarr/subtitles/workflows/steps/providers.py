@@ -4,6 +4,7 @@
 import logging
 import os
 import sys
+from dataclasses import dataclass, field
 from typing import Any
 
 from subliminal_patch.core import save_subtitles
@@ -18,6 +19,18 @@ from languages.get_languages import alpha3_from_alpha2
 from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext
 from subtitles.workflows.steps.translate import translation_source_language
 from utilities.helper import force_unicode, get_target_folder
+
+
+@dataclass(frozen=True)
+class SaveResult:
+    """What saving downloaded subtitles did.
+
+    :ivar artifacts: one artifact per saved subtitle.
+    :ivar saved: a save succeeded, even one that wrote no subtitle. The run then counts as having saved.
+    """
+
+    artifacts: list[Artifact] = field(default_factory=list)
+    saved: bool = False
 
 
 def parse_language_object(language: Language | str) -> str:
@@ -52,7 +65,7 @@ def search_pool(ctx: RunContext, attempt: Attempt, pool: Any, language: Language
                                    fallback_allowed=attempt.whisper_last_resort)
 
 
-def save_downloaded(ctx: RunContext, attempt: Attempt, downloaded: dict | None) -> list[Artifact]:
+def save_downloaded(ctx: RunContext, attempt: Attempt, downloaded: dict | None) -> SaveResult:
     """Save downloaded subtitles with the save time mods, and remove the subtitle an upgrade replaced.
 
     A subtitle that cannot be decoded or parsed is blacklisted. Save errors are logged, not raised.
@@ -60,11 +73,12 @@ def save_downloaded(ctx: RunContext, attempt: Attempt, downloaded: dict | None) 
     :param ctx: run state.
     :param attempt: attempt that obtained the subtitles.
     :param downloaded: subtitles by video.
-    :return: one artifact per saved subtitle.
+    :return: the saved files, and whether a save succeeded.
     """
     artifacts: list[Artifact] = []
+    saved = False
     if not downloaded:
-        return artifacts
+        return SaveResult()
 
     language = ctx.language.language
     save_mods = list(ctx.save_mods)
@@ -101,6 +115,7 @@ def save_downloaded(ctx: RunContext, attempt: Attempt, downloaded: dict | None) 
         except Exception as e:
             logging.exception(f'BAZARR Error saving Subtitles file to disk for this file {ctx.path}: {str(e)}')
         else:
+            saved = True
             # Remove the replaced subtitle only once its replacement is on disk, and never when the upgrade wrote
             # to the same path. Only a subtitle in the language being upgraded replaces it, never one in another
             # language (such as a fallback source).
@@ -108,7 +123,7 @@ def save_downloaded(ctx: RunContext, attempt: Attempt, downloaded: dict | None) 
             if ctx.is_upgrade and ctx.previous_subtitles_to_delete and replacements:
                 _remove_superseded_subtitle(ctx.previous_subtitles_to_delete, replacements, subtitle_formats)
             artifacts.extend(_artifact(ctx, attempt, subtitle) for subtitle in saved_subtitles)
-    return artifacts
+    return SaveResult(artifacts, saved)
 
 
 def _artifact(ctx: RunContext, attempt: Attempt, subtitle: Subtitle) -> Artifact:
@@ -201,12 +216,14 @@ def _remove_superseded_subtitle(previous_path: str, saved_subtitles: list, forma
 class ProvidersSource:
     """Search the provider pool of the run and save the best subtitle."""
 
-    def fetch(self, ctx: RunContext, attempt: Attempt) -> list[Artifact]:
+    def search(self, ctx: RunContext, attempt: Attempt) -> dict | None:
         """Search the wanted language, or the translation source language of a translating attempt.
+
+        Nothing is saved. A found subtitle adds the attempt to ``ctx.found_sources``.
 
         :param ctx: run state.
         :param attempt: attempt being run.
-        :return: the saved subtitles; empty if nothing was found or saved.
+        :return: subtitles by video, to give to :func:`save_downloaded`. Provider errors propagate.
         """
         language = ctx.language.language
         transform = attempt.translate_transform
@@ -219,5 +236,13 @@ class ProvidersSource:
             ctx.found_sources.add(attempt.id)
             if transform is not None:
                 logging.info(f'BAZARR translating fallback subtitle {source_language} to {ctx.language.code2}')
+        return downloaded
 
-        return save_downloaded(ctx, attempt, downloaded)
+    def fetch(self, ctx: RunContext, attempt: Attempt) -> list[Artifact]:
+        """Search, then save what was found.
+
+        :param ctx: run state.
+        :param attempt: attempt being run.
+        :return: the saved subtitles; empty if nothing was found or saved.
+        """
+        return save_downloaded(ctx, attempt, self.search(ctx, attempt)).artifacts

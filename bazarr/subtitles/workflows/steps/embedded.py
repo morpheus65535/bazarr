@@ -110,8 +110,30 @@ def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, 
 class EmbeddedSource:
     """Obtain a subtitle from the tracks of the video file."""
 
+    def search(self, ctx: RunContext, attempt: Attempt) -> dict | None:
+        """Search the embedded subtitles provider, without saving. Only for an attempt that does not translate.
+
+        A translating attempt has no separate search: :meth:`fetch` extracts and translates in one operation.
+        A found subtitle adds the attempt to ``ctx.found_sources``.
+
+        :param ctx: run state.
+        :param attempt: attempt being run.
+        :return: subtitles by video, to give to ``save_downloaded``; ``None`` if the embedded provider is not
+            enabled. Provider errors propagate.
+        """
+        pool = _get_embedded_pool(ctx.media_type, ctx.profile_id)
+        if pool is None:
+            return None
+
+        downloaded = search_pool(ctx, attempt, pool, ctx.language.language)
+        if downloaded and any(downloaded.values()):
+            ctx.found_sources.add(attempt.id)
+            logging.debug(f"BAZARR found an embedded subtitle for "
+                          f"{parse_language_object(ctx.language.language)}; skipping external providers.")
+        return downloaded
+
     def fetch(self, ctx: RunContext, attempt: Attempt) -> list[Artifact]:
-        """Search the embedded provider, or extract and translate a track for a translating attempt.
+        """Search the embedded provider and save, or extract and translate a track for a translating attempt.
 
         :param ctx: run state.
         :param attempt: attempt being run.
@@ -121,16 +143,7 @@ class EmbeddedSource:
         if transform is not None:
             return self._fetch_translated(ctx, attempt, transform)
 
-        pool = _get_embedded_pool(ctx.media_type, ctx.profile_id)
-        if pool is None:
-            return []
-
-        downloaded = search_pool(ctx, attempt, pool, ctx.language.language)
-        if downloaded and any(downloaded.values()):
-            ctx.found_sources.add(attempt.id)
-            logging.debug(f"BAZARR found an embedded subtitle for "
-                          f"{parse_language_object(ctx.language.language)}; skipping external providers.")
-        return save_downloaded(ctx, attempt, downloaded)
+        return save_downloaded(ctx, attempt, self.search(ctx, attempt)).artifacts
 
     def _fetch_translated(self, ctx: RunContext, attempt: Attempt, transform: Transform) -> list[Artifact]:
         """Extract the indexed track in the source language and translate it. Errors are logged, not raised.

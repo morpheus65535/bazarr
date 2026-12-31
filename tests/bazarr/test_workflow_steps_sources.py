@@ -9,7 +9,7 @@ from subzero.language import Language
 from subtitles.workflows.model import (Artifact, Attempt, RunContext, ScoreCondition, Transform, WantedLanguage,
                                        Workflow)
 from subtitles.workflows.steps.embedded import EmbeddedSource
-from subtitles.workflows.steps.providers import ProvidersSource
+from subtitles.workflows.steps.providers import ProvidersSource, save_downloaded
 from subtitles.workflows.steps.translate import TranslateStep
 
 PROVIDERS = "subtitles.workflows.steps.providers"
@@ -153,6 +153,38 @@ def test_embedded_translating_attempt_extracts_then_translates(boundaries, mocke
         # The translate step of the attempt leaves the translated file alone.
         assert TranslateStep().apply(ctx, artifacts[0], TRANSLATION).status == "skipped"
         boundaries.translate.assert_called_once()
+
+
+@pytest.mark.parametrize("source", [ProvidersSource(), EmbeddedSource()])
+def test_search_does_not_save(boundaries, mocker, source):
+    mocker.patch(f"{EMBEDDED}._get_embedded_pool", return_value="embedded-pool")
+    ctx = _context()
+    downloaded = {ctx.video: [_subtitle()]}
+    boundaries.download.return_value = downloaded
+
+    assert source.search(ctx, Attempt(id="a", source="providers")) is downloaded
+
+    assert ctx.found_sources == {"a"}
+    boundaries.save.assert_not_called()
+
+
+@pytest.mark.parametrize("save, saved", [(lambda *args, **kwargs: [], True), (UnicodeError("broken"), False),
+                                         (OSError("disk full"), False)])
+def test_save_downloaded_tells_an_empty_save_from_a_failed_one(boundaries, save, saved):
+    ctx = _context()
+    boundaries.save.side_effect = save
+
+    result = save_downloaded(ctx, Attempt(id="p", source="providers"), {ctx.video: [_subtitle()]})
+
+    assert (result.artifacts, result.saved) == ([], saved)
+
+
+@pytest.mark.parametrize("downloaded", [None, {}])
+def test_save_downloaded_without_download_saves_nothing(boundaries, downloaded):
+    result = save_downloaded(_context(), Attempt(id="p", source="providers"), downloaded)
+
+    assert (result.artifacts, result.saved) == ([], False)
+    boundaries.save.assert_not_called()
 
 
 def _source_artifact(alpha3="eng"):
