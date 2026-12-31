@@ -49,7 +49,7 @@ export const useWorkflowCapabilities = () =>
   });
 
 // A 400 of create and update raises no notification: show it with
-// getWorkflowValidationErrors.
+// getWorkflowValidationErrors. Nor does a 404 of update.
 export const useCreateWorkflow = () => {
   const client = useQueryClient();
   return useMutation({

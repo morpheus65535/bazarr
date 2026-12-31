@@ -32,7 +32,8 @@ class WorkflowApi extends BaseApi {
     const response = await client.axios.put<Workflow.Item>(
       `${this.prefix}/${id}`,
       definition,
-      validationErrors,
+      // A 404 means the workflow was deleted: the caller says so.
+      { silentErrorStatuses: [400, 404] },
     );
     return response.data;
   }
