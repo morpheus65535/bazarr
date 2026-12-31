@@ -39,6 +39,10 @@ export interface ReadOnlyWorkflowEditorProps extends WorkflowEditorBaseProps {
   // Copies the workflow of the visible tab.
   onDuplicate: (mediaType: Workflow.MediaType) => void;
   isDuplicating: boolean;
+  // Optional. Only `transforms.translate.defaultSource` is read, to name the
+  // language the default workflow translates from (its steps have
+  // `from: null`). No warning is shown.
+  capabilities?: Workflow.Capabilities;
 }
 
 export type WorkflowEditorProps =

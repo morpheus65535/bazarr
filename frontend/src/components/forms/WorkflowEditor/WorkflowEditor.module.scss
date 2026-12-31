@@ -1,0 +1,92 @@
+@use "../ProfileEditor/editorLayout";
+
+.attempt {
+  border-left-color: var(--mantine-color-brand-6);
+
+  @include mantine.dark {
+    border-left-color: var(--mantine-color-brand-4);
+  }
+}
+
+// "If it fails, try the next" between two attempts.
+.connector {
+  display: flex;
+  gap: var(--mantine-spacing-xs);
+  align-items: center;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+
+  &::before,
+  &::after {
+    flex: 1;
+    content: "";
+    border-top: 1px dashed var(--mantine-color-default-border);
+  }
+}
+
+.conditions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--mantine-spacing-sm);
+  align-items: start;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+}
+
+.step {
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  border-left: 3px solid var(--mantine-color-info-6);
+  border-radius: var(--mantine-radius-sm);
+
+  @include mantine.light {
+    background: var(--mantine-color-white);
+  }
+
+  @include mantine.dark {
+    border-left-color: var(--mantine-color-info-4);
+    background: var(--mantine-color-dark-7);
+  }
+}
+
+.stepNumber {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: var(--mantine-radius-xl);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  color: var(--mantine-color-white);
+  background: var(--mantine-color-info-6);
+}
+
+.scoreFields {
+  display: grid;
+  grid-template-columns: minmax(7rem, 9rem) minmax(8rem, 1fr) minmax(8rem, 1fr);
+  gap: var(--mantine-spacing-sm);
+  align-items: end;
+
+  @include mantine.smaller-than(mantine.$mantine-breakpoint-sm) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.addButton {
+  align-self: flex-start;
+}
+
+.command {
+  font-family: var(--mantine-font-family-monospace);
+}
+
+.commandText {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
