@@ -15,7 +15,7 @@ from subtitles.download import (
 def test_find_embedded_fallback_source_selects_matching_indexed_embedded_track(mocker):
     video = SimpleNamespace(sonarrEpisodeId=99)
     get_subtitles = mocker.patch(
-        "subtitles.download.get_subtitles",
+        "subtitles.workflows.steps.embedded.get_subtitles",
         return_value=[
             {"id": 1, "code3": "eng", "embedded_track_id": None},
             {"id": 2, "code3": "fra", "embedded_track_id": 4},
@@ -32,7 +32,7 @@ def test_find_embedded_fallback_source_selects_matching_indexed_embedded_track(m
 def test_find_embedded_fallback_source_uses_movie_id(mocker):
     video = SimpleNamespace(radarrId=42)
     get_subtitles = mocker.patch(
-        "subtitles.download.get_subtitles",
+        "subtitles.workflows.steps.embedded.get_subtitles",
         return_value=[{"id": 5, "code3": "eng", "embedded_track_id": 8}],
     )
 
@@ -45,7 +45,7 @@ def test_find_embedded_fallback_source_uses_movie_id(mocker):
 def test_find_embedded_fallback_source_ignores_unindexed_or_other_language_tracks(mocker):
     video = SimpleNamespace(radarrId=42)
     mocker.patch(
-        "subtitles.download.get_subtitles",
+        "subtitles.workflows.steps.embedded.get_subtitles",
         return_value=[
             {"id": 1, "code3": "eng", "embedded_track_id": None},
             {"id": 2, "code3": "fra", "embedded_track_id": 7},
@@ -61,7 +61,7 @@ def test_embedded_fallback_uses_shared_extractor_then_translates(mocker):
         return_value="/media/movie.en.extracted.srt",
     )
     translate = mocker.patch(
-        "subtitles.download._translate_fallback_source",
+        "subtitles.workflows.steps.embedded.translate_fallback_source",
         return_value="/media/movie.fr.srt",
     )
 
@@ -108,9 +108,9 @@ def test_embedded_fallback_uses_shared_extractor_then_translates(mocker):
 
 
 def test_embedded_fallback_without_job_id_queues_combined_operation(mocker):
-    enqueue = mocker.patch("subtitles.download.jobs_queue.add_job_from_function", return_value=1)
+    enqueue = mocker.patch("subtitles.workflows.steps.embedded.jobs_queue.add_job_from_function", return_value=1)
     extract = mocker.patch("subtitles.embedded.extract_embedded_subtitle")
-    translate = mocker.patch("subtitles.download._translate_fallback_source")
+    translate = mocker.patch("subtitles.workflows.steps.embedded.translate_fallback_source")
 
     result = _extract_and_translate_embedded_fallback(
         subtitles_id=7,
@@ -152,22 +152,25 @@ def _fallback_search(mocker):
     settings.embeddedsubtitles.prefer_embedded = False
 
     mocker.patch("subtitles.pool._update_pool", return_value=False)
-    mocker.patch("subtitles.download.settings", settings)
-    mocker.patch("subtitles.download.get_array_from", return_value=[])
-    mocker.patch("subtitles.download.get_profiles_list", return_value={"originalFormat": False, "items": []})
-    mocker.patch("subtitles.download._get_pool", return_value=pool)
+    mocker.patch("subtitles.workflows.engine.settings", settings)
+    mocker.patch("subtitles.workflows.default.settings", settings)
+    mocker.patch("subtitles.workflows.steps.providers.settings", settings)
+    mocker.patch("subtitles.workflows.steps.translate.settings", settings)
+    mocker.patch("subtitles.workflows.engine.get_array_from", return_value=[])
+    mocker.patch("subtitles.workflows.engine.get_profiles_list", return_value={"originalFormat": False, "items": []})
+    mocker.patch("subtitles.workflows.engine._get_pool", return_value=pool)
     mocker.patch("subtitles.download._get_language_obj", return_value={Language("fra")})
-    mocker.patch("subtitles.download._set_forced_providers")
-    mocker.patch("subtitles.download._get_scores", return_value=(0, 100, {}))
-    mocker.patch("subtitles.download.get_video", return_value=video)
-    mocker.patch("subtitles.download.get_target_folder", return_value=None)
-    download = mocker.patch("subtitles.download.download_best_subtitles")
-    find_source = mocker.patch("subtitles.download._find_embedded_fallback_source", return_value=None)
-    extract = mocker.patch("subtitles.download._extract_and_translate_embedded_fallback")
-    translate = mocker.patch("subtitles.download._translate_fallback_source")
-    save = mocker.patch("subtitles.download.save_subtitles", return_value=[])
-    process = mocker.patch("subtitles.download.process_subtitle")
-    mocker.patch("subtitles.download.subliminal")
+    mocker.patch("subtitles.workflows.engine._set_forced_providers")
+    mocker.patch("subtitles.workflows.engine._get_scores", return_value=(0, 100, {}))
+    mocker.patch("subtitles.workflows.engine.get_video", return_value=video)
+    mocker.patch("subtitles.workflows.steps.providers.get_target_folder", return_value=None)
+    download = mocker.patch("subtitles.workflows.steps.providers.download_best_subtitles")
+    find_source = mocker.patch("subtitles.workflows.steps.embedded.find_embedded_fallback_source", return_value=None)
+    extract = mocker.patch("subtitles.workflows.steps.embedded.extract_and_translate_embedded_fallback")
+    translate = mocker.patch("subtitles.workflows.steps.translate.translate_fallback_source")
+    save = mocker.patch("subtitles.workflows.steps.providers.save_subtitles", return_value=[])
+    process = mocker.patch("subtitles.processing.process_subtitle")
+    mocker.patch("subtitles.workflows.engine.subliminal")
 
     return SimpleNamespace(
         video=video,
@@ -473,7 +476,7 @@ def test_profile_code2_keeps_the_custom_language(language, code2):
 def test_generate_subtitles_hi_mode_uses_custom_language_profile_item(mocker, items, hi_mode):
     ctx = _fallback_search(mocker)
     forced = any(item["forced"] == "True" for item in items)
-    mocker.patch("subtitles.download.get_profiles_list", return_value={"originalFormat": False, "items": items})
+    mocker.patch("subtitles.workflows.engine.get_profiles_list", return_value={"originalFormat": False, "items": items})
     mocker.patch("subtitles.download._get_language_obj",
                  return_value=[Language.rebuild(Language("por", "BR"), hi=True, forced=forced)])
     ctx.download.side_effect = [{ctx.video: []}]

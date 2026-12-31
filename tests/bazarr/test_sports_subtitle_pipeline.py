@@ -106,20 +106,20 @@ def test_sports_full_scan_is_cancellable(monkeypatch):
 
 def test_sports_download_refreshes_media_servers_without_a_sportarr_scan(monkeypatch):
     import requests
-    import sportarr.media_refresh
     from subtitles import processing
+    from subtitles.workflows import engine, finalize
 
     refreshed = []
     metadata = SimpleNamespace(id=11, sportarrLeagueId=5, season=2024, episode=3)
-    monkeypatch.setattr(processing.database, "execute", lambda statement: SimpleNamespace(first=lambda: metadata))
-    monkeypatch.setattr(processing.path_mappings, "path_replace_reverse_sports", lambda path: path)
-    monkeypatch.setattr(sportarr.media_refresh, "refresh_sports_media_servers", refreshed.append)
-    monkeypatch.setattr(processing, "call_external_webhook", lambda **kwargs: None)
-    monkeypatch.setattr(processing, "event_stream", lambda **kwargs: None)
-    monkeypatch.setattr(processing.event_tracker, "track_subtitles", lambda **kwargs: None)
+    monkeypatch.setattr(engine.database, "execute", lambda statement: SimpleNamespace(first=lambda: metadata))
+    monkeypatch.setattr(engine.path_mappings, "path_replace_reverse_sports", lambda path: path)
+    monkeypatch.setattr(finalize, "refresh_sports_media_servers", refreshed.append)
+    monkeypatch.setattr(finalize, "call_external_webhook", lambda **kwargs: None)
+    monkeypatch.setattr(finalize, "event_stream", lambda **kwargs: None)
+    monkeypatch.setattr(engine.event_tracker, "track_subtitles", lambda **kwargs: None)
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: pytest.fail("Sportarr must not be called"))
-    monkeypatch.setattr(processing.settings.general, "use_postprocessing", False)
-    monkeypatch.setattr(processing.settings.subsync, "use_subsync", False)
+    monkeypatch.setattr(engine.settings.general, "use_postprocessing", False)
+    monkeypatch.setattr(engine.settings.subsync, "use_subsync", False)
 
     subtitle = SimpleNamespace(provider_name="provider", uploader=None, release_info=None, language=Language("eng"),
                                storage_path="/sports/event.en.srt", id="sub", score=300, matches={"series"})
@@ -240,7 +240,7 @@ def test_undecodable_sports_subtitle_is_blacklisted(monkeypatch):
     from subtitles import download
 
     blacklisted = []
-    monkeypatch.setattr(download, "blacklist_subtitle", lambda *args: blacklisted.append(args))
+    monkeypatch.setattr("subtitles.workflows.steps.providers.blacklist_subtitle", lambda *args: blacklisted.append(args))
     video = SimpleNamespace(sportarrLeagueId=5, sportsEventId=11)
     subtitle = SimpleNamespace(id="sub", provider_name="provider")
 
@@ -349,23 +349,26 @@ def _fallback_search(mocker, minimum_score_sports=95):
     settings.embeddedsubtitles.prefer_embedded = False
 
     mocker.patch("subtitles.pool._update_pool", return_value=False)
-    mocker.patch("subtitles.download.settings", settings)
-    mocker.patch("subtitles.download.get_array_from", return_value=[])
-    mocker.patch("subtitles.download.get_profiles_list", return_value={"originalFormat": False, "items": []})
-    mocker.patch("subtitles.download._get_pool", return_value=SimpleNamespace(providers=["provider"]))
+    mocker.patch("subtitles.workflows.engine.settings", settings)
+    mocker.patch("subtitles.workflows.default.settings", settings)
+    mocker.patch("subtitles.workflows.steps.providers.settings", settings)
+    mocker.patch("subtitles.workflows.steps.translate.settings", settings)
+    mocker.patch("subtitles.workflows.engine.get_array_from", return_value=[])
+    mocker.patch("subtitles.workflows.engine.get_profiles_list", return_value={"originalFormat": False, "items": []})
+    mocker.patch("subtitles.workflows.engine._get_pool", return_value=SimpleNamespace(providers=["provider"]))
     mocker.patch("subtitles.download._get_language_obj", return_value=[Language("fra")])
-    mocker.patch("subtitles.download._set_forced_providers")
-    mocker.patch("subtitles.download.get_video", return_value=video)
-    mocker.patch("subtitles.download.get_target_folder", return_value=None)
-    mocker.patch("subtitles.download.subliminal")
+    mocker.patch("subtitles.workflows.engine._set_forced_providers")
+    mocker.patch("subtitles.workflows.engine.get_video", return_value=video)
+    mocker.patch("subtitles.workflows.steps.providers.get_target_folder", return_value=None)
+    mocker.patch("subtitles.workflows.engine.subliminal")
     return SimpleNamespace(
         video=video,
-        scores=mocker.patch("subtitles.download._get_scores", return_value=(0, 100, {})),
-        download=mocker.patch("subtitles.download.download_best_subtitles"),
-        find_source=mocker.patch("subtitles.download._find_embedded_fallback_source"),
-        extract=mocker.patch("subtitles.download._extract_and_translate_embedded_fallback"),
-        translate=mocker.patch("subtitles.download._translate_fallback_source"),
-        save=mocker.patch("subtitles.download.save_subtitles"),
+        scores=mocker.patch("subtitles.workflows.engine._get_scores", return_value=(0, 100, {})),
+        download=mocker.patch("subtitles.workflows.steps.providers.download_best_subtitles"),
+        find_source=mocker.patch("subtitles.workflows.steps.embedded.find_embedded_fallback_source"),
+        extract=mocker.patch("subtitles.workflows.steps.embedded.extract_and_translate_embedded_fallback"),
+        translate=mocker.patch("subtitles.workflows.steps.translate.translate_fallback_source"),
+        save=mocker.patch("subtitles.workflows.steps.providers.save_subtitles"),
     )
 
 
@@ -427,9 +430,9 @@ def test_sports_embedded_translation_fallback_keeps_the_sports_ids(mocker):
 def test_sports_embedded_fallback_source_reads_the_sports_subtitles(mocker):
     from subtitles.download import _find_embedded_fallback_source
 
-    get_sports_subtitles = mocker.patch("subtitles.download.get_sports_subtitles", return_value=[
+    get_sports_subtitles = mocker.patch("subtitles.workflows.steps.embedded.get_sports_subtitles", return_value=[
         {"id": 4, "code3": "eng", "embedded_track_id": 2}])
-    mocker.patch("subtitles.download.get_subtitles", side_effect=AssertionError("not a movie"))
+    mocker.patch("subtitles.workflows.steps.embedded.get_subtitles", side_effect=AssertionError("not a movie"))
 
     result = _find_embedded_fallback_source(SimpleNamespace(sportsEventId=11), "en", "sports")
 
@@ -440,7 +443,7 @@ def test_sports_embedded_fallback_source_reads_the_sports_subtitles(mocker):
 def test_sports_translated_fallback_is_indexed_as_sports(mocker):
     from subtitles.download import _translate_fallback_source
 
-    translate = mocker.patch("subtitles.download.translate_subtitles_file", return_value="/sports/a.fr.srt")
+    translate = mocker.patch("subtitles.workflows.steps.translate.translate_subtitles_file", return_value="/sports/a.fr.srt")
     store_sports = mocker.patch("subtitles.indexer.sports.store_subtitles_sports")
     store_movie = mocker.patch("subtitles.indexer.movies.store_subtitles_movie")
 
