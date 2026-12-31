@@ -4,6 +4,7 @@ import re
 
 from app.config import settings
 from languages.get_languages import language_from_alpha2
+from subtitles.workflows.repository import get_default_workflow_id, get_matching_workflow
 from utilities.path_mappings import path_mappings
 
 # A quality name, for example WEBDL-1080p or Bluray-1080p Remux.
@@ -129,7 +130,19 @@ def get_matching_league_profile(tags: list[str], language_profiles: list[tuple[i
     return None
 
 
-def leagueParser(league, action, tags_dict, language_profiles, league_default_profile):
+def leagueParser(league: dict, action: str, tags_dict: list[dict], language_profiles: list[tuple[int, str, str]],
+                 league_default_profile: int | None) -> dict:
+    """Convert a Sportarr league payload into the column values of ``TableSportsLeagues``.
+
+    :param dict league: league payload returned by the Sportarr API.
+    :param str action: ``'insert'`` also assigns the default language profile and subtitle workflow. A workflow
+        matching a tag is assigned on insert and update when league tags are enabled.
+    :param list[dict] tags_dict: Sportarr tag definitions as returned by the API.
+    :param list[tuple[int, str, str]] language_profiles: language profiles as ``(profileId, name, tag)`` tuples.
+    :param int | None league_default_profile: profile ID assigned to new leagues.
+    :return: column name to value mapping, ready for insert or update.
+    :rtype: dict
+    """
     overview = league['overview'] if 'overview' in league else ''
     poster = league.get('posterUrl') or ''
     fanart = league.get('bannerUrl') or ''
@@ -157,8 +170,12 @@ def leagueParser(league, action, tags_dict, language_profiles, league_default_pr
 
     if action == 'insert':
         parsed_league['profileId'] = league_default_profile
+        parsed_league['workflowId'] = get_default_workflow_id('sports')
 
     if settings.general.league_tag_enabled:
+        tag_workflow = get_matching_workflow(tags)
+        if tag_workflow is not None:
+            parsed_league['workflowId'] = tag_workflow
         tag_profile = get_matching_league_profile(tags, language_profiles)
         if tag_profile is not None:
             parsed_league['profileId'] = tag_profile

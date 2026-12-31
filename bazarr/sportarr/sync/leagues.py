@@ -269,17 +269,24 @@ def _league_with_external_id(external_id, league_id):
     return row[0] if row else None
 
 
-def _move_league(old_league_id, league):
+def _move_league(old_league_id: int, league: dict) -> bool:
     """Give a league row the new Sportarr id that a remove and re-add produced.
 
     The events, subtitles, history and blacklist rows follow it. Sportarr
     gives the events new ids too, and the next event sync matches those by
-    their external id.
+    their external id. The row keeps the profile, subtitle workflow and creation
+    date of the old one.
+
+    :param int old_league_id: Sportarr id that the row has now.
+    :param dict league: parsed column values of the league under its new id; completed in place.
+    :return: ``False`` when the old row is gone, ``True`` once it moved.
+    :rtype: bool
     """
     new_league_id = league['sportarrLeagueId']
     with _wanted_state_transaction() as connection:
         old_league = connection.execute(
-            select(TableSportsLeagues.profileId, TableSportsLeagues.created_at_timestamp)
+            select(TableSportsLeagues.profileId, TableSportsLeagues.workflowId,
+                   TableSportsLeagues.created_at_timestamp)
             .where(TableSportsLeagues.sportarrLeagueId == old_league_id).with_for_update()).first()
         if old_league is None:
             return False
@@ -290,6 +297,7 @@ def _move_league(old_league_id, league):
             .values(path=f'sportarr-league-moving-{old_league_id}')
             .where(TableSportsLeagues.sportarrLeagueId == old_league_id))
         league['profileId'] = old_league.profileId
+        league['workflowId'] = old_league.workflowId
         league['created_at_timestamp'] = old_league.created_at_timestamp
         league['updated_at_timestamp'] = datetime.now()
         connection.execute(insert(TableSportsLeagues).values(league))

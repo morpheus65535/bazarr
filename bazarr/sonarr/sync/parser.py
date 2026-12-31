@@ -11,6 +11,7 @@ from languages.get_languages import audio_language_from_name
 from utilities.path_mappings import path_mappings
 from utilities.video_analyzer import embedded_audio_reader
 from sonarr.info import get_sonarr_info
+from subtitles.workflows.repository import get_default_workflow_id, get_matching_workflow
 
 from .converter import SonarrFormatVideoCodec, SonarrFormatAudioCodec
 
@@ -25,11 +26,13 @@ def get_matching_profile(tags, language_profiles):
     return matching_profile
 
 
-def seriesParser(show, action, tags_dict, language_profiles, serie_default_profile, audio_profiles):
+def seriesParser(show: dict, action: str, tags_dict: list[dict], language_profiles: list[tuple[int, str, str]],
+                 serie_default_profile: int | None, audio_profiles: list[tuple[int, str]]) -> dict:
     """Convert a Sonarr series payload into the column values of ``TableShows``.
 
     :param dict show: series payload returned by the Sonarr API.
-    :param str action: ``'insert'`` also assigns the default language profile.
+    :param str action: ``'insert'`` also assigns the default language profile and subtitle workflow. A workflow
+        matching a tag is assigned on insert and update when series tags are enabled.
     :param list tags_dict: Sonarr tag definitions as returned by the API.
     :param list language_profiles: language profiles as ``(profileId, name, tag)`` tuples.
     :param int serie_default_profile: profile ID assigned to new series.
@@ -104,8 +107,12 @@ def seriesParser(show, action, tags_dict, language_profiles, serie_default_profi
 
     if action == 'insert':
         parsed_series['profileId'] = serie_default_profile
-    
+        parsed_series['workflowId'] = get_default_workflow_id('series')
+
     if settings.general.serie_tag_enabled:
+        tag_workflow = get_matching_workflow(tags)
+        if tag_workflow is not None:
+            parsed_series['workflowId'] = tag_workflow
         tag_profile = get_matching_profile(tags, language_profiles)
         if tag_profile:
             parsed_series['profileId'] = tag_profile
