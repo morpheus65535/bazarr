@@ -149,6 +149,8 @@ class FakeSubtitle:
 class FakePopen:
     """``subprocess.Popen`` replacement for the custom post-processing command."""
 
+    returncode = 0
+
     def __init__(self, harness: "Harness", args: list[str], **unused_kwargs: Any) -> None:
         harness.events.append(("command", os.path.basename(args[1]), args[2]))
 

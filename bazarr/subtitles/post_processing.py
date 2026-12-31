@@ -9,7 +9,19 @@ import shlex
 from locale import getpreferredencoding
 
 
-def postprocessing(args, path):
+def postprocessing(args: list[str] | str, path: str) -> bool:
+    """
+    Run the custom post-processing command and log its outcome.
+
+    Success is decided by the exit code only: output written to stderr is
+    logged as an error but does not make a command with exit code 0 fail.
+
+    :param args: Command to execute, usually the argument list built by
+        ``pp_replace``.
+    :param path: Path to the media file, used in log messages.
+    :return: ``True`` if the command exited with code 0, ``False`` if it exited
+        with another code, was terminated by a signal or could not be run.
+    """
     try:
         encoding = getpreferredencoding()
         if os.name == 'nt':
@@ -28,6 +40,7 @@ def postprocessing(args, path):
 
     except Exception as e:
         logging.error(f'BAZARR Post-processing failed for file {path}: {str(e)}', exc_info=True)
+        return False
     else:
         if err:
             parsed_err = err.replace('\n', ' ').replace('\r', ' ')
@@ -37,3 +50,5 @@ def postprocessing(args, path):
                 f'BAZARR Post-processing result for file {path}: Nothing returned from command execution')
         else:
             logging.info(f'BAZARR Post-processing result for file {path}: {out}')
+
+        return process.returncode == 0

@@ -4,6 +4,7 @@ import logging
 import os
 import shlex
 import subprocess
+import sys
 from unittest import mock
 
 import pytest
@@ -403,3 +404,37 @@ def test_postprocessing_failure_does_not_log_contents_via_traceback(caplog):
     formatted = logging.Formatter('%(message)s').format(record)
     assert _PAYLOAD_MARKER not in formatted
     assert 'UnicodeDecodeError' in formatted
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Return value – success is decided by the exit code of the command
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("returncode,out,err,expected", [
+    (0, 'output', '', True),
+    (0, '', '', True),
+    # Plenty of tools write progress or warnings to stderr and still succeed
+    (0, '', 'warning', True),
+    (1, 'output', '', False),
+    (2, '', 'boom', False),
+    # Negative return code: the process was terminated by a signal (POSIX)
+    (-9, '', '', False),
+])
+def test_postprocessing_returns_success_from_exit_code(returncode, out, err, expected):
+    proc = mock.MagicMock(returncode=returncode)
+    proc.communicate.return_value = (out, err)
+    with mock.patch('os.name', 'posix'), \
+         mock.patch('subprocess.Popen', return_value=proc):
+        assert postprocessing(['cmd'], '/srv/media/show.mkv') is expected
+
+
+def test_postprocessing_returns_false_when_command_cannot_start():
+    with mock.patch('subprocess.Popen', side_effect=FileNotFoundError('cmd')):
+        assert postprocessing(['cmd'], '/srv/media/show.mkv') is False
+
+
+@pytest.mark.parametrize("exit_code,expected", [(0, True), (3, False)])
+def test_postprocessing_returns_success_of_a_real_process(exit_code, expected):
+    args = [sys.executable, '-c', f'raise SystemExit({exit_code})']
+    assert postprocessing(args, '/srv/media/show.mkv') is expected
