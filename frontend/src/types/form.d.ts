@@ -1,7 +1,9 @@
 declare namespace FormType {
+  // Each list is aligned with id. Omit one to leave it unchanged.
   interface ModifyItem {
     id: number[];
-    profileId: (number | null)[];
+    profileId?: (number | null)[];
+    workflowId?: number[];
   }
 
   type SeriesAction = OneSeriesAction | SearchWantedAction;

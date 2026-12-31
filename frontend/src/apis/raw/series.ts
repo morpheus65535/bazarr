@@ -26,7 +26,11 @@ class SeriesApi extends BaseApi {
   }
 
   async modify(form: FormType.ModifyItem) {
-    await this.post("", { seriesid: form.id, profileid: form.profileId });
+    await this.post("", {
+      seriesid: form.id,
+      ...(form.profileId && { profileid: form.profileId }),
+      ...(form.workflowId && { workflowid: form.workflowId }),
+    });
   }
 
   async tags() {

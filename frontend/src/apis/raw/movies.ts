@@ -40,7 +40,11 @@ class MovieApi extends BaseApi {
   }
 
   async modify(form: FormType.ModifyItem) {
-    await this.post("", { radarrid: form.id, profileid: form.profileId });
+    await this.post("", {
+      radarrid: form.id,
+      ...(form.profileId && { profileid: form.profileId }),
+      ...(form.workflowId && { workflowid: form.workflowId }),
+    });
   }
 
   async tags() {

@@ -56,7 +56,6 @@ import {
   SelectorOption,
   Toolbox,
 } from "@/components";
-import LanguageProfileName from "@/components/bazarr/LanguageProfile";
 import {
   AppColumnDef as ColumnDef,
   AppHeader as Header,
@@ -68,6 +67,7 @@ import { useViewMode, ViewMode } from "@/utilities/viewMode";
 import {
   BulkActionBarControls,
   BulkActionBarSaveButton,
+  PendingChange,
 } from "./BulkActionBar";
 
 const EMPTY_TAGS: string[] = [];
@@ -722,7 +722,7 @@ const ItemTableView = <T extends Item.Base>({
         if (id === undefined) {
           return null;
         }
-        const dirtyProfileId = bulkSelection.dirties.get(id);
+        const change = bulkSelection.dirties.get(id);
         return (
           <Group gap="xs" wrap="nowrap">
             <Checkbox
@@ -730,18 +730,8 @@ const ItemTableView = <T extends Item.Base>({
               checked={bulkSelection.isSelected(id)}
               onChange={() => bulkSelection.toggle(id)}
             ></Checkbox>
-            {dirtyProfileId !== undefined && (
-              <Tooltip
-                label={
-                  <>
-                    Pending:{" "}
-                    <LanguageProfileName
-                      index={dirtyProfileId}
-                      empty="No profile"
-                    ></LanguageProfileName>
-                  </>
-                }
-              >
+            {change !== undefined && (
+              <Tooltip label={<PendingChange change={change}></PendingChange>}>
                 <FontAwesomeIcon
                   icon={faClock}
                   style={{ color: "var(--mantine-color-warning-filled)" }}

@@ -29,7 +29,8 @@ class SportsApi extends BaseApi {
   async modifyLeague(form: FormType.ModifyItem) {
     await this.post("/leagues", {
       leagueid: form.id,
-      profileid: form.profileId,
+      ...(form.profileId && { profileid: form.profileId }),
+      ...(form.workflowId && { workflowid: form.workflowId }),
     });
   }
 

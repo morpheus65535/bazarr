@@ -1,10 +1,13 @@
 import { act } from "react";
 import { UseMutationResult } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw/http";
 import { describe, expect, it, vitest } from "vitest";
 import { useLanguageProfiles } from "@/apis/hooks";
 import { useModals } from "@/modules/modals";
 import { customRender, screen } from "@/tests";
+import server from "@/tests/mocks/node";
+import { customWorkflow, workflowList } from "@/tests/mocks/workflows";
 import ItemEditForm from "./ItemEditForm";
 
 vitest.mock("@/apis/hooks", async (importOriginal) => {
@@ -27,6 +30,7 @@ const profiles = [
 
 const item = {
   profileId: 1,
+  workflowId: 65535,
   audioLanguage: [{ code2: "en", name: "English" }],
   radarrId: 5,
   title: "Movie Title",
@@ -93,10 +97,27 @@ describe("ItemEditForm", () => {
     expect(screen.getByText("Audio Languages")).toBeInTheDocument();
   });
 
-  it("submits the form and saves the profile", async () => {
+  const choose = async (
+    user: ReturnType<typeof userEvent.setup>,
+    label: string,
+    option: string,
+  ) => {
+    await user.click(screen.getByRole("combobox", { name: label }));
+    await user.click(await screen.findByRole("option", { name: option }));
+  };
+
+  const serveWorkflows = () =>
+    server.use(
+      http.get("/api/system/workflows", () =>
+        HttpResponse.json({ ...workflowList, data: [customWorkflow] }),
+      ),
+    );
+
+  it("submits only the changed profile", async () => {
     const { mutate, onComplete, closeSelf } = renderForm();
     const user = userEvent.setup();
 
+    await choose(user, "Languages Profile", "French");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(mutate).toHaveBeenCalledTimes(1);
@@ -105,9 +126,9 @@ describe("ItemEditForm", () => {
     const payload = mutateArgs[0];
     const options = mutateArgs[1];
 
-    expect(payload).toMatchObject({
+    expect(payload).toStrictEqual({
       id: [5],
-      profileId: [profiles[0].profileId],
+      profileId: [profiles[1].profileId],
     });
     expect(options.onSuccess).toBeInstanceOf(Function);
     expect(options.onError).toBeInstanceOf(Function);
@@ -124,6 +145,7 @@ describe("ItemEditForm", () => {
     const { mutate, onComplete, closeSelf } = renderForm();
     const user = userEvent.setup();
 
+    await choose(user, "Languages Profile", "French");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     act(() => {
@@ -132,6 +154,87 @@ describe("ItemEditForm", () => {
 
     expect(onComplete).not.toHaveBeenCalled();
     expect(closeSelf).not.toHaveBeenCalled();
+  });
+
+  it("submits only the changed workflow", async () => {
+    serveWorkflows();
+    const { mutate } = renderForm();
+    const user = userEvent.setup();
+
+    await choose(user, "Subtitle Workflow", "Anime");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(mutate.mock.calls[0][0]).toStrictEqual({
+      id: [5],
+      workflowId: [1],
+    });
+  });
+
+  it("submits the profile and the workflow together", async () => {
+    serveWorkflows();
+    const { mutate } = renderForm();
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("combobox", { name: "Languages Profile" }),
+    );
+    // Choosing the selected profile again clears it.
+    await user.click(await screen.findByRole("option", { name: "English" }));
+    await choose(user, "Subtitle Workflow", "Anime");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(mutate.mock.calls[0][0]).toStrictEqual({
+      id: [5],
+      profileId: [null],
+      workflowId: [1],
+    });
+  });
+
+  it("sends nothing when nothing changed", async () => {
+    const { mutate, closeSelf } = renderForm();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(mutate).not.toHaveBeenCalled();
+    expect(closeSelf).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the default workflow usable when the list cannot be loaded", async () => {
+    server.use(http.get("/api/system/workflows", () => HttpResponse.error()));
+    const { mutate } = renderForm({
+      item: { ...item, workflowId: 3 } as Item.Base,
+    });
+    const user = userEvent.setup();
+    const selector = screen.getByRole("combobox", {
+      name: "Subtitle Workflow",
+    });
+
+    expect(
+      await screen.findByText("Could not load the list of custom workflows."),
+    ).toBeInTheDocument();
+    expect(selector).toHaveValue("Current workflow");
+
+    await choose(user, "Subtitle Workflow", "Default workflow");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(mutate.mock.calls[0][0]).toStrictEqual({
+      id: [5],
+      workflowId: [65535],
+    });
+  });
+
+  it("does not deselect the workflow", async () => {
+    const { mutate } = renderForm();
+    const user = userEvent.setup();
+
+    await choose(user, "Subtitle Workflow", "Default workflow");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      screen.getByRole("combobox", { name: "Subtitle Workflow" }),
+    ).toHaveValue("Default workflow");
+    expect(mutate).not.toHaveBeenCalled();
   });
 
   it("cancels and closes the modal", async () => {
