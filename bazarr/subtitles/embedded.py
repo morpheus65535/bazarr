@@ -3,6 +3,7 @@
 import logging
 import os
 import subprocess
+from typing import Callable
 
 from fese import container, FFprobeVideoContainer
 from subzero.language import Language
@@ -68,6 +69,85 @@ def _language_from_alpha2(code2):
     if custom is None:
         return Language(alpha3)
     return custom.subzero_language()
+
+
+def _extraction_error(error: Exception, job_name: str) -> Exception:
+    """Attach to an extraction exception the job name describing the failure.
+
+    :param error: the exception about to be raised
+    :param job_name: the job name a job reporting this failure should take
+    :returns: the same exception, with a ``job_name`` attribute
+    """
+    error.job_name = job_name
+    return error
+
+
+def extract_track(video_path: str, track_id: int, build_destination: Callable[[str], str]) -> str:
+    """Extract one embedded subtitles track of a video file, preserving its original format.
+
+    Only the subtitles file is written (and given the configured permissions): there is no database
+    access, indexing, history, event, notification, job update, media server refresh or webhook.
+    An existing file at the destination is overwritten.
+
+    :param video_path: local path of the video file
+    :param track_id: ffprobe stream index of the subtitles track
+    :param build_destination: called with the extension matching the track codec (without the leading
+        dot), returns the path to extract the track to
+    :returns: the path of the extracted subtitles file
+    :raises BitmapSubtitlesNotSupportedError: the track is image/bitmap based
+    :raises EmbeddedSubtitlesExtractionError: any other extraction failure
+    :raises OSError: the media file is missing or ffmpeg cannot write the output file
+
+    The exceptions raised for a known failure carry a ``job_name`` attribute describing it.
+    """
+    if not os.path.isfile(video_path):
+        raise _extraction_error(OSError(f"Media file not found: {video_path}"),
+                                f"Failed to extract embedded subtitles for video file {video_path}")
+
+    # Read the subtitles streams from the media file and find the requested track
+    container.FFPROBE_PATH = get_binary("ffprobe")
+    container.FFMPEG_PATH = get_binary("ffmpeg")
+
+    streams = FFprobeVideoContainer(video_path).get_subtitles()
+    stream = next((s for s in streams if s.index == track_id), None)
+    if stream is None:
+        raise _extraction_error(
+            EmbeddedSubtitlesExtractionError(f"Embedded track {track_id} not found in {video_path}"),
+            f"Failed to extract an unknown embedded subtitles track in {video_path}")
+
+    # Only text-based subtitles can be extracted; reject image/bitmap based tracks
+    extension = _CODEC_TO_EXTENSION.get(stream.codec_name)
+    if extension is None:
+        if stream.type != "text":
+            raise _extraction_error(
+                BitmapSubtitlesNotSupportedError(
+                    f"Image based ({stream.codec_name}) embedded subtitles cannot be extracted"),
+                f"Failed to extract an image-based embedded subtitles track {stream.codec_name} in {video_path}")
+        raise _extraction_error(
+            EmbeddedSubtitlesExtractionError(f"Unsupported embedded subtitles codec: {stream.codec_name}"),
+            f"Failed to extract an unsupported embedded subtitles codec {stream.codec_name}")
+
+    subtitles_path = build_destination(extension)
+
+    # Extract the track with ffmpeg, copying the stream to preserve its original format
+    command = [container.FFMPEG_PATH, "-y", "-v", "error", "-i", video_path] + stream.copy_args(subtitles_path)
+    logging.debug(f"BAZARR extracting embedded subtitles track {stream.index} ({stream.codec_name}) "
+                  f"to {subtitles_path}")
+    try:
+        subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        stderr = error.stderr.decode(errors='ignore').strip() if error.stderr else ''
+        raise _extraction_error(
+            EmbeddedSubtitlesExtractionError(f"ffmpeg failed to extract embedded subtitles: {stderr or error}"),
+            f"Failed to extract embedded subtitles {stderr or error}") from error
+
+    if not os.path.isfile(subtitles_path):
+        raise _extraction_error(
+            EmbeddedSubtitlesExtractionError(f"Extracted subtitles file is missing: {subtitles_path}"),
+            f"Failed to extract embedded subtitles since file is missing: {subtitles_path}")
+
+    set_chmod(subtitles_path)
+    return subtitles_path
 
 
 def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_suffix=''):
@@ -180,72 +260,37 @@ def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_su
         video_path = path_mappings.path_replace_movie(data.path)
         media_id = data.radarrId
 
-    if not os.path.isfile(video_path):
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract embedded subtitles for video file "
-                                                               f"{video_path}")
-        raise OSError(f"Media file not found: {video_path}")
+    def build_destination(extension: str) -> str:
+        """Build the destination path following the user's subtitles location settings.
 
-    # Read the subtitles streams from the media file and find the requested track
-    container.FFPROBE_PATH = get_binary("ffprobe")
-    container.FFMPEG_PATH = get_binary("ffmpeg")
+        :param extension: extension of the extracted subtitles file, without the leading dot
+        :returns: the path the track must be extracted to
+        """
+        subtitles_path = get_subtitle_path(video_path,
+                                           language=_language_from_alpha2(data.language),
+                                           extension=f".{extension}",
+                                           forced_tag=data.forced,
+                                           hi_tag=data.hi,
+                                           m49_language_tag=settings.general.use_m49_language_tag)
+        target_folder = get_target_folder(video_path)
+        if target_folder:
+            subtitles_path = os.path.join(target_folder, os.path.basename(subtitles_path))
+        if filename_suffix:
+            filename, extension = os.path.splitext(subtitles_path)
+            subtitles_path = f'{filename}{filename_suffix}{extension}'
+        return subtitles_path
 
-    streams = FFprobeVideoContainer(video_path).get_subtitles()
-    stream = next((s for s in streams if s.index == data.embedded_track_id), None)
-    if stream is None:
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract an unknown embedded subtitles track "
-                                                               f"in {video_path}")
-        raise EmbeddedSubtitlesExtractionError(
-            f"Embedded track {data.embedded_track_id} not found in {video_path}")
-
-    # Only text-based subtitles can be extracted; reject image/bitmap based tracks
-    extension = _CODEC_TO_EXTENSION.get(stream.codec_name)
-    if extension is None:
-        if stream.type != "text":
-            jobs_queue.update_job_name(job_id=job_id,
-                                       new_job_name=f"Failed to extract an image-based embedded subtitles track "
-                                                    f"{stream.codec_name} in {video_path}")
-            raise BitmapSubtitlesNotSupportedError(
-                f"Image based ({stream.codec_name}) embedded subtitles cannot be extracted")
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract an unsupported embedded subtitles "
-                                                               f"codec {stream.codec_name}")
-        raise EmbeddedSubtitlesExtractionError(f"Unsupported embedded subtitles codec: {stream.codec_name}")
-
-    # Build the destination path following the user's subtitles location settings
-    language = _language_from_alpha2(data.language)
-    subtitles_path = get_subtitle_path(video_path,
-                                       language=language,
-                                       extension=f".{extension}",
-                                       forced_tag=data.forced,
-                                       hi_tag=data.hi,
-                                       m49_language_tag=settings.general.use_m49_language_tag)
-    target_folder = get_target_folder(video_path)
-    if target_folder:
-        subtitles_path = os.path.join(target_folder, os.path.basename(subtitles_path))
-    if filename_suffix:
-        filename, extension = os.path.splitext(subtitles_path)
-        subtitles_path = f'{filename}{filename_suffix}{extension}'
-
-    # Extract the track with ffmpeg, copying the stream to preserve its original format
-    command = [container.FFMPEG_PATH, "-y", "-v", "error", "-i", video_path] + stream.copy_args(subtitles_path)
-    logging.debug(f"BAZARR extracting embedded subtitles track {stream.index} ({stream.codec_name}) "
-                  f"to {subtitles_path}")
     try:
-        subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError as error:
-        stderr = error.stderr.decode(errors='ignore').strip() if error.stderr else ''
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract embedded subtitles "
-                                                               f"{stderr or error}")
-        raise EmbeddedSubtitlesExtractionError(f"ffmpeg failed to extract embedded subtitles: {stderr or error}") \
-            from error
+        subtitles_path = extract_track(video_path, data.embedded_track_id, build_destination)
+    except (EmbeddedSubtitlesExtractionError, OSError) as error:
+        job_name = getattr(error, 'job_name', None)
+        if job_name:
+            jobs_queue.update_job_name(job_id=job_id, new_job_name=job_name)
+        raise
 
-    if not os.path.isfile(subtitles_path):
-        jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Failed to extract embedded subtitles since file is "
-                                                               f"missing: {subtitles_path}")
-        raise EmbeddedSubtitlesExtractionError(f"Extracted subtitles file is missing: {subtitles_path}")
+    language = _language_from_alpha2(data.language)
 
-    # Set permissions, reindex the newly created external subtitles and notify the UI
-    set_chmod(subtitles_path)
-
+    # Reindex the newly created external subtitles and notify the UI
     if media_type == 'episode':
         store_subtitles(media_id)
         event_stream(type=media_type, payload=media_id)
@@ -276,7 +321,7 @@ def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_su
         downloaded_provider=None,
         score=None,
         forced=data.forced,
-        subtitle_id=f"{video_path}_{stream.index}",
+        subtitle_id=f"{video_path}_{data.embedded_track_id}",
         reversed_subtitles_path=reversed_subtitles_path,
         hearing_impaired=data.hi)
 
