@@ -180,6 +180,37 @@ def test_translation_outside_the_upgrade_window_is_not_upgradable(media: Any) ->
     assert _upgradable(media) == {}
 
 
+@pytest.mark.parametrize("manual_action", [2, 4, 6, 7])
+@pytest.mark.parametrize("upgrade_manual", [False, True])
+def test_later_manual_replacement_protects_the_file(media: Any, manual_action: int, upgrade_manual: bool,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings.general, "upgrade_manual", upgrade_manual)
+    automatic_id = media.history(age=2, action=1, workflowId=None)
+    manual_id = media.history(action=manual_action, workflowId=None)
+
+    # With manual actions upgraded, the replacement is itself upgraded; an extraction never is, and does not protect.
+    expected: dict[int, None] = {}
+    if upgrade_manual:
+        expected = {automatic_id if manual_action == 7 else manual_id: None}
+
+    assert _upgradable(media) == expected
+
+
+@pytest.mark.parametrize("action", [6, 7])
+def test_later_workflow_translation_or_extraction_does_not_protect_the_file(media: Any, action: int) -> None:
+    automatic_id = media.history(age=2, action=1, workflowId=None)
+    later_id = media.history(action=action)
+
+    assert _upgradable(media) == {later_id if action == 6 else automatic_id: None}
+
+
+def test_download_after_a_manual_replacement_is_upgradable_again(media: Any) -> None:
+    media.history(age=2, action=2, workflowId=None)
+    download_id = media.history(action=1, workflowId=None)
+
+    assert _upgradable(media) == {download_id: None}
+
+
 def test_deleted_translation_is_not_upgradable(media: Any) -> None:
     media.history(age=2)
     media.history(action=0, workflowId=None)

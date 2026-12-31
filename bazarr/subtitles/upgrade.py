@@ -437,6 +437,23 @@ def _upgradable_actions_condition(table: type, query_actions: list[int]) -> Colu
     return or_(table.action.in_(query_actions), and_(table.action == 6, table.workflowId.is_not(None)))
 
 
+def _superseding_condition(table: type, query_actions: list[int]) -> ColumnElement[bool]:
+    """Select the history rows after which the earlier rows of the same path and language are not upgradable.
+
+    A deletion always does. When manual actions are not upgraded, so does a manual replacement (manual download,
+    upload, manual translation or extraction), so an upgrade never overwrites the file the user chose.
+
+    :param table: history table model.
+    :param query_actions: actions allowed by the settings, from ``get_queries_condition_parameters``.
+    :return: the SQL condition.
+    """
+    deleted = table.action == 0
+    if 2 in query_actions:
+        return deleted
+    # A translation or extraction made by a workflow has a ``workflowId``, a manual one does not.
+    return or_(deleted, table.action.in_([2, 4]), and_(table.action.in_([6, 7]), table.workflowId.is_(None)))
+
+
 def _upgrade_searches(media_type: MediaType, media_id: int | None, language: str,
                       cache: dict[tuple[int | None, str], bool]) -> bool:
     """Tell whether the upgrade job would search again for a subtitle of this media.
@@ -527,7 +544,7 @@ def get_upgradable_episode_subtitles(history_id_list: list[int] | None = None) -
                TableHistory.language,
                func.max(TableHistory.id).label('last_delete_id'))
         .group_by(TableHistory.video_path, TableHistory.language)
-        .where(TableHistory.action == 0)
+        .where(_superseding_condition(TableHistory, query_actions))
         .subquery()
     )
 
@@ -624,7 +641,7 @@ def get_upgradable_movies_subtitles(history_id_list: list[int] | None = None) ->
                TableHistoryMovie.language,
                func.max(TableHistoryMovie.id).label('last_delete_id'))
         .group_by(TableHistoryMovie.video_path, TableHistoryMovie.language)
-        .where(TableHistoryMovie.action == 0)
+        .where(_superseding_condition(TableHistoryMovie, query_actions))
         .subquery()
     )
 
@@ -721,7 +738,7 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
                TableHistorySports.language,
                func.max(TableHistorySports.id).label('last_delete_id'))
         .group_by(TableHistorySports.video_path, TableHistorySports.language)
-        .where(TableHistorySports.action == 0)
+        .where(_superseding_condition(TableHistorySports, query_actions))
         .subquery()
     )
 
