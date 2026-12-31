@@ -77,6 +77,7 @@ def test_sports_subtitle_actions_check_league_and_indexed_path(monkeypatch):
 
 def test_sports_upload_works_without_a_league_profile(monkeypatch):
     import subtitles.upload as upload
+    from subtitles.workflows import finalize
 
     metadata = SimpleNamespace(id=11, sportarrLeagueId=5, profileId=None)
     monkeypatch.setattr(upload.database, 'execute', lambda statement: SimpleNamespace(first=lambda: metadata))
@@ -86,10 +87,10 @@ def test_sports_upload_works_without_a_league_profile(monkeypatch):
     monkeypatch.setattr(upload, 'save_subtitles', lambda *args, **kwargs: [
         SimpleNamespace(storage_path='/subs/event.en.srt')])
     monkeypatch.setattr(upload, 'sync_subtitles', lambda *args, **kwargs: None)
-    monkeypatch.setattr(upload, 'send_notifications_sports', lambda *args, **kwargs: None)
-    monkeypatch.setattr(upload, 'event_stream', lambda **kwargs: None)
-    monkeypatch.setattr(upload, 'store_subtitles_sports', lambda *args, **kwargs: None)
-    monkeypatch.setattr(upload, 'history_log_sports', lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, 'send_notifications_sports', lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, 'event_stream', lambda **kwargs: None)
+    monkeypatch.setattr(finalize, 'store_subtitles_sports', lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, 'history_log_sports', lambda *args, **kwargs: None)
     monkeypatch.setattr(upload.path_mappings, 'path_replace_reverse_sports', lambda path: path)
     monkeypatch.setattr(upload.settings.general, 'single_language', False)
     monkeypatch.setattr(upload.settings.general, 'use_postprocessing', False)

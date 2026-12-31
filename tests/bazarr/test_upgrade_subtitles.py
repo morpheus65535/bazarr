@@ -13,6 +13,7 @@ from subliminal_patch.score import MAX_SCORES
 
 from constants import HI_EXCLUDED
 from subtitles import upgrade
+from subtitles.workflows import finalize
 
 
 class _Section(dict):
@@ -129,13 +130,13 @@ def job_environment():
         "audio": mock.patch.object(upgrade, "get_audio_profile_languages", return_value=[]),
         "hi": mock.patch.object(upgrade, "_is_hi_required", return_value=False),
         "generate": mock.patch.object(upgrade, "generate_subtitles", return_value=[]),
-        "store": mock.patch.object(upgrade, "store_subtitles"),
-        "store_movie": mock.patch.object(upgrade, "store_subtitles_movie"),
-        "history": mock.patch.object(upgrade, "history_log"),
-        "history_movie": mock.patch.object(upgrade, "history_log_movie"),
-        "notify": mock.patch.object(upgrade, "send_notifications"),
-        "notify_movie": mock.patch.object(upgrade, "send_notifications_movie"),
-        "event": mock.patch.object(upgrade, "event_stream"),
+        "store": mock.patch.object(finalize, "store_subtitles"),
+        "store_movie": mock.patch.object(finalize, "store_subtitles_movie"),
+        "history": mock.patch.object(finalize, "history_log"),
+        "history_movie": mock.patch.object(finalize, "history_log_movie"),
+        "notify": mock.patch.object(finalize, "send_notifications"),
+        "notify_movie": mock.patch.object(finalize, "send_notifications_movie"),
+        "event": mock.patch.object(finalize, "event_stream"),
         "mappings": mock.patch.object(upgrade, "path_mappings", mock.MagicMock(**{
             "path_replace.side_effect": lambda p: p,
             "path_replace_movie.side_effect": lambda p: p,

@@ -15,18 +15,11 @@ from app.database import (get_exclusion_clause, get_audio_profile_languages, Tab
      TableMoviesSubtitles, TableSportsLeagues, TableSportsEvents, TableHistorySports, TableSportsEventsSubtitles)
 from app.jobs_queue import jobs_queue, JobCanceled
 from app.get_providers import get_providers
-from app.notifier import send_notifications, send_notifications_movie, send_notifications_sports
-from radarr.history import history_log_movie
-from sonarr.history import history_log
-from sportarr.history import history_log_sports
 from subliminal_patch.score import MAX_SCORES
-from subtitles.indexer.movies import store_subtitles_movie
-from subtitles.indexer.series import store_subtitles
-from subtitles.indexer.sports import store_subtitles_sports
+from subtitles.workflows import finalize
 from utilities.path_mappings import path_mappings
 from .download import generate_subtitles
 from .language_utils import format_episode_part, resolve_audio_language
-from app.event_handler import event_stream
 
 
 def upgrade_subtitles(wait_for_completion=False):
@@ -46,7 +39,17 @@ def upgrade_subtitles(wait_for_completion=False):
     logging.info('BAZARR Finished searching for Subtitles to upgrade. Check History for more information.')
 
 
-def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
+def upgrade_episodes_subtitles(job_id: int | None = None, wait_for_completion: bool = False) -> None:
+    """Search again for episode subtitles that the history marks as upgradable, and record each upgrade.
+
+    Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
+    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified.
+
+    :param job_id: id of the running job.
+    :param wait_for_completion: when queuing, wait for the job to end.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_id:
         jobs_queue.add_job_from_function("Trying to upgrade episodes subtitles", is_progress=True,
                                          wait_for_completion=wait_for_completion, is_cancellable=True)
@@ -165,16 +168,23 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
         if result:
             if isinstance(result, list) and len(result):
                 result = result[0]
-            store_subtitles(episode['sonarrEpisodeId'])
-            history_log(3, episode['sonarrSeriesId'], episode['sonarrEpisodeId'], result,
-                        upgraded_from_id=episode['original_id'] or episode['id'])  # we use or to handle None values on initial upgrade
-            if hasattr(result, 'message'):
-                send_notifications(episode['sonarrSeriesId'], episode['sonarrEpisodeId'], result.message)
-            event_stream(type="episode-history")
+            # we use or to handle None values on initial upgrade
+            finalize.record('series', result, 3, episode['sonarrEpisodeId'], episode['sonarrSeriesId'],
+                            upgraded_from_id=episode['original_id'] or episode['id'], follow_up="upgrade")
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade episodes subtitles')
 
 
-def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
+def upgrade_movies_subtitles(job_id: int | None = None, wait_for_completion: bool = False) -> None:
+    """Search again for movie subtitles that the history marks as upgradable, and record each upgrade.
+
+    Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
+    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified.
+
+    :param job_id: id of the running job.
+    :param wait_for_completion: when queuing, wait for the job to end.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_id:
         jobs_queue.add_job_from_function("Trying to upgrade movies subtitles", is_progress=True,
                                          wait_for_completion=wait_for_completion, is_cancellable=True)
@@ -279,16 +289,23 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
         if result:
             if isinstance(result, list) and len(result):
                 result = result[0]
-            store_subtitles_movie(movie['radarrId'])
-            history_log_movie(3, movie['radarrId'], result, upgraded_from_id=movie['original_id'] or movie['id'])  # we use or to handle None values on initial upgrade
-            if hasattr(result, 'message'):
-                send_notifications_movie(movie['radarrId'], result.message)
-            event_stream(type="movie-history")
+            # we use or to handle None values on initial upgrade
+            finalize.record('movie', result, 3, movie['radarrId'],
+                            upgraded_from_id=movie['original_id'] or movie['id'], follow_up="upgrade")
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade movies subtitles')
 
 
 def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: bool = False) -> None:
-    """Search again for sports subtitles that the history marks as upgradable, as the episode job does."""
+    """Search again for sports subtitles that the history marks as upgradable, as the episode job does.
+
+    Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
+    steps through ``generate_subtitles``; the result is then indexed, logged as an upgrade and notified.
+
+    :param job_id: id of the running job.
+    :param wait_for_completion: when queuing, wait for the job to end.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_id:
         jobs_queue.add_job_from_function("Trying to upgrade sports events subtitles", is_progress=True,
                                          wait_for_completion=wait_for_completion, is_cancellable=True)
@@ -395,12 +412,9 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
         if result:
             if isinstance(result, list) and len(result):
                 result = result[0]
-            store_subtitles_sports(event['sportsEventId'])
-            # history_log_sports refreshes the sports history page.
-            history_log_sports(3, event['sportarrLeagueId'], event['sportsEventId'], result,
-                               upgraded_from_id=event['original_id'] or event['id'])
-            if hasattr(result, 'message'):
-                send_notifications_sports(event['sportarrLeagueId'], event['sportsEventId'], result.message)
+            # history_log_sports refreshes the sports history page, so no other UI event is sent.
+            finalize.record('sports', result, 3, event['sportsEventId'], event['sportarrLeagueId'],
+                            upgraded_from_id=event['original_id'] or event['id'], follow_up="upgrade")
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade sports events subtitles')
 
 

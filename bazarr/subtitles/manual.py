@@ -6,6 +6,8 @@ import sys
 import logging
 import subliminal
 
+from typing import Any
+
 from subzero.language import Language
 from subliminal_patch.core import save_subtitles
 from subliminal_patch.core_persistent import list_all_subtitles, download_subtitles
@@ -19,12 +21,8 @@ from utilities.path_mappings import path_mappings
 from app.database import (database, get_profiles_list, select, TableEpisodes, TableShows, get_audio_profile_languages,
                           get_profile_id, TableMovies)
 from app.jobs_queue import JobFailed, jobs_queue
-from app.notifier import send_notifications, send_notifications_movie
-from sonarr.history import history_log
-from radarr.history import history_log_movie
-from subtitles.indexer.series import store_subtitles
-from subtitles.indexer.movies import store_subtitles_movie
 from subtitles.processing import ProcessSubtitlesResult
+from subtitles.workflows import finalize
 
 from bazarr.subtitles.cache import subtitle_cache
 from .pool import update_pools, _get_pool
@@ -263,8 +261,25 @@ def _fail_manual_download_job(job_id, job_details, error_message):
     raise JobFailed(error_message)
 
 
-def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode_id, hi, forced, use_original_format,
-                                                selected_provider, subtitle, job_id=None):
+def episode_manually_download_specific_subtitle(sonarr_series_id: int, sonarr_episode_id: int, hi: str, forced: str,
+                                                use_original_format: str, selected_provider: str, subtitle: str,
+                                                job_id: int | None = None) -> Any:
+    """Download the subtitle the user picked for an episode, then record it.
+
+    Without a job id, the call is queued as a job and returns. The final steps run through the workflow engine in
+    ``process_subtitle``; the result is then indexed, logged as a manual download and notified.
+
+    :param sonarr_series_id: Sonarr series id.
+    :param sonarr_episode_id: Sonarr episode id.
+    :param hi: ``"True"`` to save the subtitle as hearing impaired.
+    :param forced: ``"True"`` to save the subtitle as forced.
+    :param use_original_format: keep the format of the provider file.
+    :param selected_provider: provider of the subtitle.
+    :param subtitle: key of the subtitle in the search cache.
+    :param job_id: id of the running job.
+    :return: the queued job, ``('', 204)`` on success, or an error message and status if the episode is unknown.
+    :raises JobFailed: if the download failed.
+    """
     if not job_id:
         return jobs_queue.add_job_from_function("Manually downloading Subtitles",is_progress=False)
 
@@ -307,10 +322,7 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
         if isinstance(result, str):
             _fail_manual_download_job(job_id=job_id, job_details=job_details, error_message=result)
         elif result:
-            store_subtitles(sonarr_episode_id)
-            history_log(2, sonarr_series_id, sonarr_episode_id, result)
-            if not settings.general.dont_notify_manual_actions and hasattr(result, 'message'):
-                send_notifications(sonarr_series_id, sonarr_episode_id, result.message)
+            finalize.record('series', result, 2, sonarr_episode_id, sonarr_series_id)
             jobs_queue.update_job_name(job_id=job_id,
                                        new_job_name=f"Manually downloaded Subtitles for {job_details}")
             return '', 204
@@ -319,8 +331,24 @@ def episode_manually_download_specific_subtitle(sonarr_series_id, sonarr_episode
                                       error_message='Something went wrong, check the logs for error')
 
 
-def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_original_format, selected_provider, subtitle,
-                                              job_id=None):
+def movie_manually_download_specific_subtitle(radarr_id: int, hi: str, forced: str, use_original_format: str,
+                                              selected_provider: str, subtitle: str,
+                                              job_id: int | None = None) -> Any:
+    """Download the subtitle the user picked for a movie, then record it.
+
+    Without a job id, the call is queued as a job and returns. The final steps run through the workflow engine in
+    ``process_subtitle``; the result is then indexed, logged as a manual download and notified.
+
+    :param radarr_id: Radarr movie id.
+    :param hi: ``"True"`` to save the subtitle as hearing impaired.
+    :param forced: ``"True"`` to save the subtitle as forced.
+    :param use_original_format: keep the format of the provider file.
+    :param selected_provider: provider of the subtitle.
+    :param subtitle: key of the subtitle in the search cache.
+    :param job_id: id of the running job.
+    :return: the queued job, ``('', 204)`` on success, or an error message and status if the movie is unknown.
+    :raises JobFailed: if the download failed.
+    """
     if not job_id:
         return jobs_queue.add_job_from_function("Manually downloading Subtitles", is_progress=False)
 
@@ -356,10 +384,7 @@ def movie_manually_download_specific_subtitle(radarr_id, hi, forced, use_origina
         if isinstance(result, str):
             _fail_manual_download_job(job_id=job_id, job_details=job_details, error_message=result)
         elif result:
-            store_subtitles_movie(radarr_id)
-            history_log_movie(2, radarr_id, result)
-            if not settings.general.dont_notify_manual_actions and hasattr(result, 'message'):
-                send_notifications_movie(radarr_id, result.message)
+            finalize.record('movie', result, 2, radarr_id)
             jobs_queue.update_job_name(job_id=job_id,
                                        new_job_name=f"Manually downloaded Subtitles for {job_details}")
             return '', 204

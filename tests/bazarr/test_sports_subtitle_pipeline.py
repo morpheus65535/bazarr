@@ -159,6 +159,7 @@ def test_sportarr_scan_client_is_gone():
 
 def test_sports_upload_queues_the_sync_and_notifies(monkeypatch):
     import subtitles.upload as upload
+    from subtitles.workflows import finalize
 
     sync_calls = []
     notifications = []
@@ -171,11 +172,11 @@ def test_sports_upload_queues_the_sync_and_notifies(monkeypatch):
     monkeypatch.setattr(upload, 'save_subtitles', lambda *args, **kwargs: [
         SimpleNamespace(storage_path='/subs/event.en.srt')])
     monkeypatch.setattr(upload, 'sync_subtitles', lambda **kwargs: sync_calls.append(kwargs))
-    monkeypatch.setattr(upload, 'refresh_sports_media_servers', refreshed.append)
-    monkeypatch.setattr(upload, 'send_notifications_sports', lambda *args: notifications.append(args))
-    monkeypatch.setattr(upload, 'event_stream', lambda **kwargs: None)
-    monkeypatch.setattr(upload, 'store_subtitles_sports', lambda *args, **kwargs: None)
-    monkeypatch.setattr(upload, 'history_log_sports', lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, 'refresh_sports_media_servers', refreshed.append)
+    monkeypatch.setattr(finalize, 'send_notifications_sports', lambda *args: notifications.append(args))
+    monkeypatch.setattr(finalize, 'event_stream', lambda **kwargs: None)
+    monkeypatch.setattr(finalize, 'store_subtitles_sports', lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, 'history_log_sports', lambda *args, **kwargs: None)
     monkeypatch.setattr(upload.path_mappings, 'path_replace_reverse_sports', lambda path: path)
     monkeypatch.setattr(upload.settings.general, 'single_language', False)
     monkeypatch.setattr(upload.settings.general, 'use_postprocessing', False)

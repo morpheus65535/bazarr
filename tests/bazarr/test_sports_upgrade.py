@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 import subtitles.upgrade as upgrade
+from subtitles.workflows import finalize
 from subliminal_patch.score import MAX_SCORES
 
 
@@ -60,10 +61,10 @@ def sports_upgrade(memory_session: Session, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(upgrade, "get_providers", lambda: ["provider"])
     monkeypatch.setattr(upgrade, "get_audio_profile_languages", lambda audio_language: [])
     monkeypatch.setattr(upgrade, "generate_subtitles", generate)
-    monkeypatch.setattr(upgrade, "store_subtitles_sports", lambda row_id: recorded.stored.append(row_id))
-    monkeypatch.setattr(upgrade, "history_log_sports",
+    monkeypatch.setattr(finalize, "store_subtitles_sports", lambda row_id: recorded.stored.append(row_id))
+    monkeypatch.setattr(finalize, "history_log_sports",
                         lambda *args, **kwargs: recorded.history.append((args, kwargs)))
-    monkeypatch.setattr(upgrade, "send_notifications_sports", lambda *args: recorded.notifications.append(args))
+    monkeypatch.setattr(finalize, "send_notifications_sports", lambda *args: recorded.notifications.append(args))
     monkeypatch.setattr(upgrade.path_mappings, "path_replace_sports", lambda path: path)
     job = SimpleNamespace(cancel_event=SimpleNamespace(is_set=lambda: False))
     monkeypatch.setattr(upgrade.jobs_queue, "get_job", lambda job_id: job)

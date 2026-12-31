@@ -5,6 +5,8 @@ import pytest
 
 from languages import get_languages
 import subtitles.upload as upload
+from subtitles.workflows import finalize
+from subtitles.workflows.steps import command as command_step
 
 
 @pytest.fixture
@@ -19,18 +21,18 @@ def upload_module(bind_wanted_database, monkeypatch):
         [{"code2": "en", "code3": "eng", "code3b": None, "name": "English"}],
         raising=False,
     )
-    monkeypatch.setattr(module, "set_chmod", lambda **kwargs: None)
+    monkeypatch.setattr(command_step, "set_chmod", lambda **kwargs: None)
     monkeypatch.setattr(module, "sync_subtitles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "postprocessing", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "notify_sonarr", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "notify_radarr", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "history_log", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "history_log_movie", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "store_subtitles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "store_subtitles_movie", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "event_stream", lambda **kwargs: None)
-    monkeypatch.setattr(module, "send_notifications", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "send_notifications_movie", lambda *args, **kwargs: None)
+    monkeypatch.setattr(command_step, "postprocessing", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "notify_sonarr", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "notify_radarr", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "history_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "history_log_movie", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "store_subtitles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "store_subtitles_movie", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "event_stream", lambda **kwargs: None)
+    monkeypatch.setattr(finalize, "send_notifications", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "send_notifications_movie", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         module,
         "save_subtitles",
@@ -110,7 +112,7 @@ def test_manual_upload_subtitle_postprocessing_handles_partial_audio_language_di
     monkeypatch.setattr(upload_module.settings.general, "use_postprocessing", True)
     monkeypatch.setattr(upload_module, "get_profiles_list", lambda profile_id: {})
     monkeypatch.setattr(upload_module, "get_audio_profile_languages", lambda audio_language: [{"name": "English"}])
-    monkeypatch.setattr(upload_module, "pp_replace", lambda *args, **kwargs: commands.append(args) or "cmd")
+    monkeypatch.setattr(command_step, "pp_replace", lambda *args, **kwargs: commands.append(args) or "cmd")
 
     result = upload_module.manual_upload_subtitle(
         path="/movies/movie.mkv",
