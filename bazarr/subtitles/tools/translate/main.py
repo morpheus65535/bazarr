@@ -42,15 +42,36 @@ def extract_and_translate_embedded(subtitles_id, media_type, video_path, from_la
                              sports_event_id=sports_event_id)
 
 
-def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, forced, hi,
-                             media_type, sonarr_series_id, sonarr_episode_id, radarr_id, metadata,
-                             original_format=False, job_id=None, sportarr_league_id=None, sports_event_id=None):
-    if not job_id:
-        jobs_queue.add_job_from_function(f'Translating from {from_lang.upper()} to {to_lang.upper()} using '
-                                         f'{settings.translator.translator_type.replace("_", " ").title()}',
-                                         is_progress=True, is_cancellable=True)
-        return
+def translate_file(video_path: str, source_srt_file: str, from_lang: str, to_lang: str, forced: bool,
+                   hi: bool, media_type: str, sonarr_series_id: int | None, sonarr_episode_id: int | None,
+                   radarr_id: int | None, metadata: object | None, original_format: bool = False,
+                   job_id: int | None = None, sportarr_league_id: int | None = None,
+                   sports_event_id: int | None = None) -> str:
+    """
+    Translate a subtitles file inline, within the caller's job.
 
+    Nothing is queued and the job is not renamed. The translator still reports progress to ``job_id``
+    and honours its cancellation.
+
+    :param video_path: path of the video the subtitles belong to.
+    :param source_srt_file: path of the subtitles file to translate.
+    :param from_lang: code2 of the source language.
+    :param to_lang: code2 of the target language.
+    :param forced: whether the translated subtitles are forced.
+    :param hi: whether the translated subtitles are for the hearing impaired.
+    :param media_type: type of the media the subtitles belong to.
+    :param sonarr_series_id: Sonarr series ID, for episodes.
+    :param sonarr_episode_id: Sonarr episode ID, for episodes.
+    :param radarr_id: Radarr movie ID, for movies.
+    :param metadata: media metadata; when not ``None``, the result is post-processed (library refresh).
+    :param original_format: keep the source subtitles format when the translator supports it.
+    :param job_id: ID of the running job used for progress and cancellation.
+    :param sportarr_league_id: Sportarr league ID, for sports events.
+    :param sports_event_id: Sportarr event ID, for sports events.
+    :return: path of the translated subtitles file.
+    :raises JobCanceled: if the job is canceled during translation.
+    :raises RuntimeError: if the translator reports a failed translation.
+    """
     try:
         logging.debug(f'Translation request: video={video_path}, source={source_srt_file}, from={from_lang}, to={to_lang}')
 
@@ -129,6 +150,24 @@ def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, fo
     except Exception as e:
         logging.error(f'Translation failed: {str(e)}', exc_info=True)
         raise
+
+
+def translate_subtitles_file(video_path, source_srt_file, from_lang, to_lang, forced, hi,
+                             media_type, sonarr_series_id, sonarr_episode_id, radarr_id, metadata,
+                             original_format=False, job_id=None, sportarr_league_id=None, sports_event_id=None):
+    if not job_id:
+        jobs_queue.add_job_from_function(f'Translating from {from_lang.upper()} to {to_lang.upper()} using '
+                                         f'{settings.translator.translator_type.replace("_", " ").title()}',
+                                         is_progress=True, is_cancellable=True)
+        return
+
+    try:
+        return translate_file(video_path=video_path, source_srt_file=source_srt_file, from_lang=from_lang,
+                              to_lang=to_lang, forced=forced, hi=hi, media_type=media_type,
+                              sonarr_series_id=sonarr_series_id, sonarr_episode_id=sonarr_episode_id,
+                              radarr_id=radarr_id, metadata=metadata, original_format=original_format,
+                              job_id=job_id, sportarr_league_id=sportarr_league_id,
+                              sports_event_id=sports_event_id)
 
     finally:
         jobs_queue.update_job_name(job_id=job_id,
