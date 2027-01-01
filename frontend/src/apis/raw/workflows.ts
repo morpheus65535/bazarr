@@ -42,6 +42,15 @@ class WorkflowApi extends BaseApi {
     await this.delete(`/${id}`);
   }
 
+  // The definition of a copy, without saving it.
+  async previewCopy(id: number, mediaType: Workflow.MediaType) {
+    const response = await client.axios.post<Workflow.Definition>(
+      `${this.prefix}/${id}/duplicate`,
+      { mediaType, save: false },
+    );
+    return response.data;
+  }
+
   // mediaType is required to copy the default workflow.
   async duplicate(id: number, mediaType?: Workflow.MediaType) {
     const response = await client.axios.post<Workflow.Item>(

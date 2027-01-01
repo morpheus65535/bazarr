@@ -234,10 +234,7 @@ def delete_workflow(workflow_id: int) -> None:
 
 
 def duplicate_workflow(workflow_id: int, media_type: MediaType = "series", name: str | None = None) -> Workflow:
-    """Store a copy of a workflow. The copy has no tag, as tags are unique.
-
-    A copy of the default workflow is made from what scheduled searches of the media type do now. The providers of
-    a custom workflow leave embedded subtitles and Whisper out, so they get their own attempts.
+    """Store a copy of a workflow, see :func:`build_copy`.
 
     :param workflow_id: workflow to copy, ``DEFAULT_WORKFLOW_ID`` included.
     :param media_type: media type whose default workflow is copied; ignored for a custom workflow.
@@ -245,6 +242,21 @@ def duplicate_workflow(workflow_id: int, media_type: MediaType = "series", name:
     :return: the stored copy.
     :raises WorkflowNotFoundError: if the workflow does not exist.
     :raises WorkflowValidationError: if the name is already used.
+    """
+    return create_workflow(serialize_workflow(build_copy(workflow_id, media_type, name)))
+
+
+def build_copy(workflow_id: int, media_type: MediaType = "series", name: str | None = None) -> Workflow:
+    """Build a copy of a workflow without storing it. The copy has no tag, as tags are unique.
+
+    A copy of the default workflow is made from what scheduled searches of the media type do now. The providers of
+    a custom workflow leave embedded subtitles and Whisper out, so they get their own attempts.
+
+    :param workflow_id: workflow to copy, ``DEFAULT_WORKFLOW_ID`` included.
+    :param media_type: media type whose default workflow is copied; ignored for a custom workflow.
+    :param name: name of the copy; one based on the copied name if not given.
+    :return: the copy, with the id 0.
+    :raises WorkflowNotFoundError: if the workflow does not exist.
     """
     source = get_workflow(workflow_id, media_type)
     if source is None:
@@ -259,11 +271,10 @@ def duplicate_workflow(workflow_id: int, media_type: MediaType = "series", name:
                             for step in final_steps
                             if step.type != "command" or (step.command or "").strip())
 
-    copy = Workflow(id=0,
+    return Workflow(id=0,
                     name=_copy_name(source.name) if name is None else name,
                     attempts=attempts,
                     final_steps=final_steps)
-    return create_workflow(serialize_workflow(copy))
 
 
 def _custom_attempts(default: Workflow, media_type: MediaType) -> tuple[Attempt, ...]:

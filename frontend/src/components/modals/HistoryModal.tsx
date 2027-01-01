@@ -19,6 +19,7 @@ import { AppColumnDef as ColumnDef } from "@/components/tables/features";
 import PageTable from "@/components/tables/PageTable";
 import TextPopover from "@/components/TextPopover";
 import { withModal } from "@/modules/modals";
+import { useWorkflowColumns } from "@/pages/History/useWorkflowColumns";
 
 interface MovieHistoryViewProps {
   movie: Item.Movie;
@@ -32,6 +33,8 @@ const MovieHistoryView: FunctionComponent<MovieHistoryViewProps> = ({
   const { data } = history;
 
   const addMovieToBlacklist = useMovieAddBlacklist();
+
+  const workflowColumns = useWorkflowColumns<History.Movie>(data);
 
   const columns = useMemo<ColumnDef<History.Movie>[]>(
     () => [
@@ -94,6 +97,7 @@ const MovieHistoryView: FunctionComponent<MovieHistoryViewProps> = ({
           }
         },
       },
+      ...workflowColumns,
       {
         header: "Date",
         accessorKey: "timestamp",
@@ -162,7 +166,7 @@ const MovieHistoryView: FunctionComponent<MovieHistoryViewProps> = ({
         },
       },
     ],
-    [addMovieToBlacklist],
+    [workflowColumns, addMovieToBlacklist],
   );
 
   return (
@@ -193,6 +197,8 @@ const EpisodeHistoryView: FunctionComponent<EpisodeHistoryViewProps> = ({
   const { data } = history;
 
   const addEpisodeToBlacklist = useEpisodeAddBlacklist();
+
+  const workflowColumns = useWorkflowColumns<History.Episode>(data);
 
   const columns = useMemo<ColumnDef<History.Episode>[]>(
     () => [
@@ -252,6 +258,7 @@ const EpisodeHistoryView: FunctionComponent<EpisodeHistoryViewProps> = ({
           }
         },
       },
+      ...workflowColumns,
       {
         header: "Date",
         accessorKey: "timestamp",
@@ -322,7 +329,7 @@ const EpisodeHistoryView: FunctionComponent<EpisodeHistoryViewProps> = ({
         },
       },
     ],
-    [addEpisodeToBlacklist],
+    [workflowColumns, addEpisodeToBlacklist],
   );
 
   return (
@@ -355,6 +362,8 @@ const SportsEventHistoryView: FunctionComponent<
   const { data } = history;
 
   const addSportsEventToBlacklist = useSportsAddBlacklist();
+
+  const workflowColumns = useWorkflowColumns<History.SportsEvent>(data);
 
   const columns = useMemo<ColumnDef<History.SportsEvent>[]>(
     () => [
@@ -414,6 +423,7 @@ const SportsEventHistoryView: FunctionComponent<
           }
         },
       },
+      ...workflowColumns,
       {
         header: "Date",
         accessorKey: "timestamp",
@@ -484,7 +494,7 @@ const SportsEventHistoryView: FunctionComponent<
         },
       },
     ],
-    [addSportsEventToBlacklist],
+    [workflowColumns, addSportsEventToBlacklist],
   );
 
   return (

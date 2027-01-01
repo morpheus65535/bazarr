@@ -56,6 +56,7 @@ import {
   SelectorOption,
   Toolbox,
 } from "@/components";
+import { useWorkflowOptions } from "@/components/forms/workflowOptions";
 import {
   AppColumnDef as ColumnDef,
   AppHeader as Header,
@@ -106,6 +107,7 @@ interface FilterConfig {
     monitored?: boolean;
     missing?: boolean;
     profile?: boolean;
+    workflow?: boolean;
     audio?: boolean;
     tags?: boolean;
     ended?: boolean;
@@ -325,6 +327,7 @@ const ItemViewFilterControls = ({
 }: FilterControlsProps) => {
   const { data: profiles } = useLanguageProfiles();
   const { data: languages } = useLanguages();
+  const { options: workflowOptions } = useWorkflowOptions();
 
   const profileOptions = useMemo(
     () => [
@@ -389,6 +392,21 @@ const ItemViewFilterControls = ({
           options={profileOptions}
           onChange={(value) =>
             setFilter("profileId", value === null ? undefined : value)
+          }
+        />
+      )}
+
+      {/* Only the default workflow: nothing to filter on. */}
+      {filterConfig.filters?.workflow && workflowOptions.length > 1 && (
+        <Selector<number | null>
+          size="sm"
+          w={170}
+          placeholder="Workflow"
+          clearable
+          value={query.filters?.workflowId ?? null}
+          options={workflowOptions}
+          onChange={(value) =>
+            setFilter("workflowId", value === null ? undefined : value)
           }
         />
       )}

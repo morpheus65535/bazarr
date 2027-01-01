@@ -63,6 +63,7 @@ const WorkflowSummary: FunctionComponent<WorkflowSummaryProps> = ({
             <FontAwesomeIcon icon={faRotate} />
             {summary.fallthrough}
           </Text>
+          <Warnings warnings={summary.coverageWarnings}></Warnings>
         </Stack>
 
         <Divider></Divider>

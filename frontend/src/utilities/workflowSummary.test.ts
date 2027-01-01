@@ -3,10 +3,12 @@ import { customWorkflow, workflowCapabilities } from "@/tests/mocks/workflows";
 import {
   attemptConditionBadges,
   attemptWarnings,
+  coverageWarnings,
   defaultAttemptRules,
   describeAttemptConditions,
   describeScoreCondition,
   describeStep,
+  describeUsage,
   disabledDefaultSteps,
   joinWords,
   stepWarning,
@@ -167,6 +169,52 @@ describe("workflowSummary", () => {
 
     expect(describeStep(step, resolve, null, subsync as Settings.Subsync)).toBe(
       `Realign the timing ${ending}`,
+    );
+  });
+
+  it("warns about the languages and searches no attempt covers", () => {
+    const attempt = (
+      languages: string[] | null,
+      triggers: Workflow.Trigger[],
+    ) =>
+      ({
+        ...customWorkflow.attempts[0],
+        languages,
+        triggers,
+      }) as Workflow.AttemptDefinition;
+    const all: Workflow.Trigger[] = ["scheduled", "import", "manual"];
+
+    expect(coverageWarnings([attempt(null, all)], resolve)).toEqual([]);
+    expect(coverageWarnings([attempt(null, [])], resolve)).toEqual([]);
+    expect(
+      coverageWarnings([attempt(null, ["scheduled", "manual"])], resolve),
+    ).toEqual(["Nothing is searched during imports."]);
+    expect(coverageWarnings([attempt(["en"], all)], resolve)).toEqual([
+      "Languages other than English are never searched.",
+    ]);
+    expect(
+      coverageWarnings(
+        [attempt(["en"], all), attempt(null, ["scheduled"])],
+        resolve,
+      ),
+    ).toEqual([
+      "Languages other than English are not searched during imports and manual searches.",
+    ]);
+    expect(
+      coverageWarnings(
+        [attempt(["fr"], ["scheduled"]), attempt(["en"], all)],
+        resolve,
+      ),
+    ).toEqual([
+      "Languages other than French or English are never searched.",
+      "French is not searched during imports and manual searches.",
+    ]);
+  });
+
+  it("counts the media using a workflow", () => {
+    expect(describeUsage({ series: 0, movie: 0, sports: 0 })).toBeNull();
+    expect(describeUsage({ series: 1, movie: 2, sports: 1 })).toBe(
+      "1 series, 2 movies and 1 league",
     );
   });
 

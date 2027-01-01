@@ -108,6 +108,8 @@ class Movies(Resource):
             where_clauses.append(monitored_filter_clause(TableMovies.monitored, monitored))
         if profile_id is not None:
             where_clauses.append(profile_filter_clause(TableMovies.profileId, profile_id))
+        if args.get('workflowid') is not None:
+            where_clauses.append(TableMovies.workflowId == args['workflowid'])
         if missing is not None:
             has_missing = select(TableMissingSubtitles.id).where(
                 TableMissingSubtitles.media_type == 'movie',

@@ -15,6 +15,7 @@ import {
   useCreateWorkflow,
   useDeleteWorkflow,
   useDuplicateWorkflow,
+  usePreviewDefaultCopy,
   useUpdateWorkflow,
   useWorkflowCapabilities,
   useWorkflows,
@@ -25,10 +26,10 @@ import {
   draftToDefinition,
   toWorkflowDraft,
 } from "@/components/forms/WorkflowEditor/workflowDraft";
-import { DefaultWorkflowId } from "@/constants";
 import { notification } from "@/modules/task";
 import { Layout, Section } from "@/pages/Settings/components";
 import { useEnabledLanguages } from "@/utilities/languages";
+import { describeUsage } from "@/utilities/workflowSummary";
 import { createActionId, editActionId, viewDefaultActionId } from "./actionIds";
 import DefaultWorkflows from "./DefaultWorkflows";
 import WorkflowsList from "./WorkflowsList";
@@ -67,13 +68,15 @@ const notifyDuplicated = (workflow: Workflow.Item) =>
   );
 
 const SettingsWorkflowsView: FunctionComponent = () => {
-  const workflows = useWorkflows();
+  // The usage counts change whenever media are edited.
+  const workflows = useWorkflows({ refetchOnMount: "always" });
   const languages = useEnabledLanguages();
   const { data: capabilities, isLoadingError: isCapabilitiesError } =
     useWorkflowCapabilities();
   const createWorkflow = useCreateWorkflow();
   const updateWorkflow = useUpdateWorkflow();
   const duplicateWorkflow = useDuplicateWorkflow();
+  const previewCopy = usePreviewDefaultCopy();
   const deleteWorkflow = useDeleteWorkflow();
 
   const [session, setSession] = useState<Session | null>(null);
@@ -237,34 +240,31 @@ const SettingsWorkflowsView: FunctionComponent = () => {
 
     const { key } = session;
 
-    duplicateWorkflow.mutate(
-      { id: DefaultWorkflowId, mediaType },
-      {
-        onSuccess: (workflow) => {
-          notifyDuplicated(workflow);
-
-          // Open the copy, unless the default view was left.
-          const copyKey = nextKey();
-          updateSession(key, () => ({
-            key: copyKey,
-            kind: "edit",
-            workflow,
-            serverErrors: noErrors,
-            isSeen: false,
-            isNotFound: false,
-          }));
-          returnFocusRef.current = editActionId(workflow.workflowId);
-        },
+    previewCopy.mutate(mediaType, {
+      onSuccess: (workflow) => {
+        // Open the unsaved copy, unless the default view was left.
+        const copyKey = nextKey();
+        updateSession(key, () => ({
+          key: copyKey,
+          kind: "create",
+          workflow,
+          serverErrors: noErrors,
+        }));
       },
-    );
+    });
   };
 
   const requestDelete = (workflow: Workflow.Item) => {
+    const usage = workflow.usage && describeUsage(workflow.usage);
+
     modals.openConfirmModal({
       title: "Delete workflow?",
       children: (
         <Text size="sm">
-          Delete “{workflow.name}”? Series, movies and leagues using it return
+          Delete “{workflow.name}”?{" "}
+          {usage
+            ? `It is used by ${usage}, which will return`
+            : "Series, movies and leagues using it return"}{" "}
           to the default workflow. If it is the default workflow for new media,
           that setting returns to the default workflow too.
         </Text>
@@ -289,7 +289,7 @@ const SettingsWorkflowsView: FunctionComponent = () => {
             defaults={workflows.data.default}
             languages={languages.data}
             capabilities={capabilities}
-            isDuplicating={duplicateWorkflow.isPending}
+            isDuplicating={previewCopy.isPending}
             onDuplicate={duplicateDefault}
             onCancel={closeEditor}
           ></WorkflowEditor>
@@ -400,6 +400,7 @@ const SettingsWorkflowsView: FunctionComponent = () => {
     <Layout
       name="Workflows"
       isEditorActive={session !== null}
+      isToolbarHidden={session !== null}
       isDraftDirty={isDraftDirty}
       draftMessage="You have an unsaved workflow edit, are you sure you want to leave?"
     >

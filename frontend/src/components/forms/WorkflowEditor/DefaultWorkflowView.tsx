@@ -14,6 +14,7 @@ import {
 } from "@mantine/core";
 import { faCopy } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { useSystemSettings } from "@/apis/hooks";
 import { createLanguageNameResolver } from "@/utilities/languages";
 import {
   defaultAttemptRules,
@@ -180,6 +181,10 @@ const DefaultWorkflowView: FunctionComponent<ReadOnlyWorkflowEditorProps> = ({
   onDuplicate,
 }) => {
   const [mediaType, setMediaType] = useState<Workflow.MediaType>("series");
+  const { data: settings } = useSystemSettings();
+  const tabs = mediaTabs.filter(
+    (tab) => tab.value !== "sports" || settings?.general.use_sportarr,
+  );
   const defaultSource = capabilities?.transforms.translate.defaultSource;
 
   useEscapeKey(onCancel);
@@ -230,13 +235,13 @@ const DefaultWorkflowView: FunctionComponent<ReadOnlyWorkflowEditorProps> = ({
         }}
       >
         <Tabs.List>
-          {mediaTabs.map((tab) => (
+          {tabs.map((tab) => (
             <Tabs.Tab key={tab.value} value={tab.value}>
               {tab.label}
             </Tabs.Tab>
           ))}
         </Tabs.List>
-        {mediaTabs.map((tab) => (
+        {tabs.map((tab) => (
           <Tabs.Panel key={tab.value} value={tab.value} pt="md">
             <DefaultWorkflowPanel
               workflow={defaults[tab.value]}

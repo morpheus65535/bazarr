@@ -18,6 +18,7 @@ import { Action } from "@/components";
 import { AudioList } from "@/components/bazarr";
 import Language from "@/components/bazarr/Language";
 import LanguageProfileName from "@/components/bazarr/LanguageProfile";
+import { useMediaWorkflowColumns } from "@/components/bazarr/useMediaWorkflowColumns";
 import { PosterCardSelection } from "@/components/cards";
 import { ItemEditModal } from "@/components/forms/ItemEditForm";
 import { AppColumnDef as ColumnDef } from "@/components/tables/features";
@@ -38,6 +39,7 @@ const moviesFilterConfig = {
     monitored: true,
     missing: true,
     profile: true,
+    workflow: true,
     audio: true,
     tags: true,
   },
@@ -47,6 +49,8 @@ const MovieView: FunctionComponent = () => {
   const modifyMovie = useMovieModification();
 
   const modals = useModals();
+
+  const workflowColumns = useMediaWorkflowColumns<Item.Movie>();
 
   const columns = useMemo<ColumnDef<Item.Movie>[]>(
     () => [
@@ -107,6 +111,7 @@ const MovieView: FunctionComponent = () => {
           );
         },
       },
+      ...workflowColumns,
       {
         header: "Missing Subtitles",
         accessorKey: "missingSubtitles",
@@ -166,7 +171,7 @@ const MovieView: FunctionComponent = () => {
         },
       },
     ],
-    [modals, modifyMovie],
+    [workflowColumns, modals, modifyMovie],
   );
 
   const renderPoster = useCallback(

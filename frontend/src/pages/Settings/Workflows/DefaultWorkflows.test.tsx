@@ -128,7 +128,10 @@ describe("Default workflows", () => {
       await screen.findByRole("button", { name: "Edit Anime" }),
     );
 
-    expect(saveButton()).toBeDisabled();
+    // The editor has its own save.
+    expect(
+      screen.queryByRole("button", { name: /^Save( \d+)?$/ }),
+    ).not.toBeInTheDocument();
 
     // Enter submits the surrounding settings form, which must not save.
     await userEvent.type(

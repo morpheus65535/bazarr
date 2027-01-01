@@ -82,6 +82,13 @@ def test_attempt_applies_needs_every_condition():
     assert not attempt_applies(attempt, "fr", "scheduled", 1, DAY)
 
 
+def test_manual_search_does_not_wait_for_the_missing_days():
+    attempt = Attempt(id="a", source="providers", triggers=frozenset({"scheduled", "manual"}), missing_days=7)
+    assert attempt_applies(attempt, "fr", "manual_item", DAY, DAY)
+    assert attempt_applies(attempt, "fr", "manual_item", None, DAY)
+    assert not attempt_applies(attempt, "fr", "scheduled", DAY, DAY)
+
+
 def test_model_defaults_and_properties():
     translate = Transform(id="t", type="translate", max_score=ScoreCondition())
     assert translate.keep_source is True

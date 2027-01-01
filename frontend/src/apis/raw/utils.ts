@@ -83,6 +83,9 @@ export const buildListParams = (
       // 0 means "items without a languages profile"
       result.profileid = filters.profileId === 0 ? "none" : filters.profileId;
     }
+    if (filters.workflowId !== undefined) {
+      result.workflowid = filters.workflowId;
+    }
     if (filters.audioLanguage !== undefined) {
       result.audio_language = filters.audioLanguage;
     }

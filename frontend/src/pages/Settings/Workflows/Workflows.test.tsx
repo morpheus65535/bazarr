@@ -245,15 +245,20 @@ describe("SettingsWorkflowsView", () => {
     expect(await button("Edit Anime (copy)")).toBeInTheDocument();
   });
 
-  it("duplicates the visible default workflow and opens the copy", async () => {
+  it("opens an unsaved copy of the visible default workflow", async () => {
     const bodies: unknown[] = [];
     server.use(
       http.post(
         "/api/system/workflows/65535/duplicate",
         async ({ request }) => {
           bodies.push(await request.json());
-          api.stored = [...api.stored, copy];
-          return HttpResponse.json(copy, { status: 201 });
+          return HttpResponse.json({
+            version: copy.version,
+            name: copy.name,
+            tag: null,
+            attempts: copy.attempts,
+            finalSteps: copy.finalSteps,
+          });
         },
       ),
     );
@@ -267,13 +272,34 @@ describe("SettingsWorkflowsView", () => {
     await click("Duplicate");
 
     expect(
-      await screen.findByRole("heading", { name: "Edit workflow" }),
+      await screen.findByRole("heading", { name: "Create workflow" }),
     ).toBeInTheDocument();
     expect(nameInput()).toHaveValue(copy.name);
-    expect(bodies).toEqual([{ mediaType: "movie" }]);
+    expect(bodies).toEqual([{ mediaType: "movie", save: false }]);
+
+    await click("Cancel");
+
+    expect(await button("Edit Anime")).toBeInTheDocument();
     expect(
-      screen.queryByText("This workflow was deleted"),
+      screen.queryByRole("button", { name: `Edit ${copy.name}` }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows how many media use a workflow, also when deleting it", async () => {
+    api.stored = [
+      { ...customWorkflow, usage: { series: 2, movie: 1, sports: 0 } },
+    ];
+    renderPage();
+
+    expect(
+      await screen.findByText("Used by 2 series and 1 movie."),
+    ).toBeInTheDocument();
+
+    await click("Delete Anime");
+
+    expect(
+      await screen.findByText(/It is used by 2 series and 1 movie/),
+    ).toBeInTheDocument();
   });
 
   it("asks before leaving with unsaved changes", async () => {

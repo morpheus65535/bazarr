@@ -46,6 +46,8 @@ def add_list_query_args(parser):
                         help='Filter by monitored status')
     parser.add_argument('profileid', type=profile_id_type, required=False,
                         help='Filter by languages profile ID or "none"')
+    parser.add_argument('workflowid', type=int, required=False,
+                        help='Filter by subtitle workflow ID')
     parser.add_argument('missing', type=str, required=False, choices=('true', 'false'),
                         help='Filter by missing subtitles')
     parser.add_argument('ended', type=str, required=False, choices=('true', 'false'),

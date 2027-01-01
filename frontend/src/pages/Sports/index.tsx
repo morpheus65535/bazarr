@@ -15,6 +15,7 @@ import {
 import { useInstanceName } from "@/apis/hooks/site";
 import { Action } from "@/components";
 import LanguageProfileName from "@/components/bazarr/LanguageProfile";
+import { useMediaWorkflowColumns } from "@/components/bazarr/useMediaWorkflowColumns";
 import { PosterCardSelection } from "@/components/cards";
 import { ItemEditModal } from "@/components/forms/ItemEditForm";
 import { AppColumnDef as ColumnDef } from "@/components/tables/features";
@@ -36,6 +37,7 @@ const sportsFilterConfig = {
     monitored: true,
     missing: true,
     profile: true,
+    workflow: true,
     tags: true,
   },
 };
@@ -44,6 +46,8 @@ const SportsView: FunctionComponent = () => {
   const mutation = useSportsLeagueModification();
 
   const modals = useModals();
+
+  const workflowColumns = useMediaWorkflowColumns<Item.SportsLeague>();
 
   const columns = useMemo<ColumnDef<Item.SportsLeague>[]>(
     () => [
@@ -89,6 +93,7 @@ const SportsView: FunctionComponent = () => {
           );
         },
       },
+      ...workflowColumns,
       {
         // Counted per playable file, because a row is one part. An event with
         // two parts needs subtitles for both.
@@ -165,7 +170,7 @@ const SportsView: FunctionComponent = () => {
         },
       },
     ],
-    [mutation, modals],
+    [workflowColumns, mutation, modals],
   );
 
   const renderPoster = useCallback(

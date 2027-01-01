@@ -147,7 +147,7 @@ def test_get_returns_the_custom_and_default_workflows(client: FlaskClient) -> No
     response = client.get(URL)
 
     assert response.status_code == 200
-    assert response.json['data'] == [created]
+    assert response.json['data'] == [created | {'usage': {'series': 0, 'movie': 0, 'sports': 0}}]
     assert created['readOnly'] is False
     assert 'whisperLastResort' not in created['attempts'][0]
     assert set(response.json['default']) == set(MEDIA_TYPES)
@@ -321,6 +321,30 @@ def test_duplicate_a_custom_workflow(client: FlaskClient) -> None:
     assert response.json['name'] == 'Anime (copy)'
     assert response.json['tag'] is None
     assert response.json['workflowId'] != created['workflowId']
+
+
+@pytest.mark.parametrize('workflow', ['default', 'custom'])
+def test_duplicate_without_saving(client: FlaskClient, events: list, workflow: str) -> None:
+    """
+    The definition of the copy is returned and nothing is stored.
+
+    :param client: Authenticated client.
+    :param events: Recorded events.
+    :param workflow: Kind of workflow to copy.
+    :return: None
+    """
+    source = DEFAULT_WORKFLOW_ID if workflow == 'default' else _create(client)['workflowId']
+    stored = repository.list_workflows()
+    events.clear()
+
+    response = client.post(f'{URL}/{source}/duplicate', json={'mediaType': 'movie', 'save': False})
+
+    assert response.status_code == 200
+    assert 'workflowId' not in response.json
+    assert response.json['name'].endswith('(copy)')
+    assert repository.list_workflows() == stored
+    assert events == []
+    assert client.post(URL, json=response.json).status_code == 201
 
 
 @pytest.mark.parametrize('media_type', MEDIA_TYPES)

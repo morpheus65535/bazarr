@@ -141,6 +141,8 @@ class Series(Resource):
             where_clauses.append(monitored_filter_clause(TableShows.monitored, monitored))
         if profile_id is not None:
             where_clauses.append(profile_filter_clause(TableShows.profileId, profile_id))
+        if args.get('workflowid') is not None:
+            where_clauses.append(TableShows.workflowId == args['workflowid'])
         if missing is not None:
             missing_clause = func.coalesce(episodeMissingCount.c.episodeMissingCount, 0) > 0
             if missing != 'true':

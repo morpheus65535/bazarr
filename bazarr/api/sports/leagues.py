@@ -120,6 +120,8 @@ class SportsLeagues(Resource):
             where_clauses.append(monitored_filter_clause(TableSportsLeagues.monitored, args['monitored']))
         if args.get('profileid') is not None:
             where_clauses.append(profile_filter_clause(TableSportsLeagues.profileId, args['profileid']))
+        if args.get('workflowid') is not None:
+            where_clauses.append(TableSportsLeagues.workflowId == args['workflowid'])
         if args.get('missing') is not None:
             missing_clause = func.coalesce(missing_count.c.episodeMissingCount, 0) > 0
             if args['missing'] == 'false':

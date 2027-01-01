@@ -8,6 +8,7 @@ interface ListQueryKeys {
   missing: string;
   ended: string;
   profileId: string;
+  workflowId: string;
   audioLanguage: string;
   tags: string;
 }
@@ -23,6 +24,7 @@ const keysFor = (prefix?: string): ListQueryKeys => {
     missing: `${p}missing`,
     ended: `${p}ended`,
     profileId: `${p}profileid`,
+    workflowId: `${p}workflowid`,
     audioLanguage: `${p}audio_language`,
     tags: `${p}tags`,
   };
@@ -60,6 +62,10 @@ export const parseListQuery = (
   }
   if (profileId !== null) {
     filters.profileId = profileId === NO_PROFILE ? 0 : Number(profileId);
+  }
+  const workflowId = searchParams.get(keys.workflowId);
+  if (workflowId !== null) {
+    filters.workflowId = Number(workflowId);
   }
   const audioLanguage = searchParams.get(keys.audioLanguage);
   if (audioLanguage !== null) {
@@ -112,6 +118,13 @@ export const buildListSearchParams = (
       : query.filters.profileId === 0
         ? NO_PROFILE
         : String(query.filters.profileId),
+  );
+  setParam(
+    next,
+    keys.workflowId,
+    query.filters?.workflowId === undefined
+      ? undefined
+      : String(query.filters.workflowId),
   );
   setParam(next, keys.audioLanguage, query.filters?.audioLanguage);
 

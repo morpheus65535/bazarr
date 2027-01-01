@@ -84,7 +84,12 @@ declare namespace Workflow {
   }
 
   // A workflow as the API sends it.
+  // Number of media using a workflow.
+  type Usage = Record<MediaType, number>;
+
   interface Item extends Definition {
+    // Only on the custom workflows of the list.
+    usage?: Usage;
     workflowId: number;
     readOnly: boolean;
     attempts: Attempt[];
@@ -532,6 +537,7 @@ declare namespace Parameter {
     monitored?: boolean;
     missing?: boolean;
     profileId?: number;
+    workflowId?: number;
     audioLanguage?: string;
     tags?: string[];
     ended?: boolean;

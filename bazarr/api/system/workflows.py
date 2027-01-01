@@ -9,7 +9,7 @@ from typing import Any, get_args
 from flask import request
 from flask_restx import Resource, Namespace
 
-from app.database import TableMovies, TableShows, TableSportsLeagues, database, select
+from app.database import TableMovies, TableShows, TableSportsLeagues, database, func, select
 from app.event_handler import event_stream
 from subtitles.workflows import repository
 from subtitles.workflows.availability import capabilities
@@ -22,7 +22,7 @@ api_ns_system_workflows = Namespace('System Workflows', description='List, creat
                                                                     'subtitle workflows')
 
 #: Keys only responses have. They are removed from a definition, so a workflow can be sent back as received.
-_RESPONSE_KEYS = frozenset({"workflowId", "readOnly"})
+_RESPONSE_KEYS = frozenset({"workflowId", "readOnly", "usage"})
 
 #: Highest id of an ``INTEGER`` column on every database.
 _MAX_ID = 2 ** 31 - 1
@@ -127,6 +127,19 @@ def _media_using(workflow_id: int) -> list[tuple[str, int]]:
     return media
 
 
+def _usage_counts() -> dict[int, dict[str, int]]:
+    """Count the series, movies and leagues of each workflow.
+
+    :return: by ``workflowId``, the number of media of each media type. An unused workflow has no entry.
+    """
+    counts: dict[int, dict[str, int]] = {}
+    for media_type, table in (("series", TableShows), ("movie", TableMovies), ("sports", TableSportsLeagues)):
+        for row in database.execute(
+                select(table.workflowId, func.count().label("total")).group_by(table.workflowId)).all():
+            counts.setdefault(row.workflowId, dict.fromkeys(get_args(MediaType), 0))[media_type] = row.total
+    return counts
+
+
 @api_ns_system_workflows.route('system/workflows')
 class SystemWorkflows(Resource):
     @authenticate
@@ -137,7 +150,10 @@ class SystemWorkflows(Resource):
 
         :return: ``data`` with the custom workflows and ``default`` with one workflow per media type.
         """
-        return {"data": [_workflow_response(workflow) for workflow in repository.list_workflows()],
+        counts = _usage_counts()
+        unused = dict.fromkeys(get_args(MediaType), 0)
+        return {"data": [_workflow_response(workflow) | {"usage": counts.get(workflow.id, unused)}
+                         for workflow in repository.list_workflows()],
                 "default": {media_type: _workflow_response(repository.get_workflow(DEFAULT_WORKFLOW_ID, media_type))
                             for media_type in get_args(MediaType)}}
 
@@ -235,10 +251,12 @@ class SystemWorkflowDuplicate(Resource):
     @api_ns_system_workflows.response(401, 'Not Authenticated')
     @api_ns_system_workflows.response(404, 'Workflow not found')
     def post(self, workflow_id: str) -> Response:
-        """Store a copy of a workflow. Copying the default workflow needs a mediaType in a JSON body
+        """Copy a workflow. Copying the default workflow needs a mediaType in a JSON body
+
+        With ``"save": false`` in the body, the definition of the copy is returned without storing it.
 
         :param workflow_id: ``workflowId``.
-        :return: the copy and 201, or an error.
+        :return: the stored copy and 201, the unsaved definition and 200, or an error.
         """
         parsed_id = _parse_id(workflow_id)
         if parsed_id is None:
@@ -262,7 +280,13 @@ class SystemWorkflowDuplicate(Resource):
         else:
             media_type = "series"
 
+        save = body.get("save", True)
+        if not isinstance(save, bool):
+            return _error_response([FieldError(("save",), "invalid_type", "Must be true or false.")])
+
         try:
+            if not save:
+                return serialize_workflow(repository.build_copy(parsed_id, media_type)), 200
             workflow = repository.duplicate_workflow(parsed_id, media_type)
         except repository.WorkflowNotFoundError:
             return _not_found()

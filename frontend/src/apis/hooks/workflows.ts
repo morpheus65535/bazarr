@@ -8,6 +8,7 @@ import {
 import { isAxiosError } from "axios";
 import { QueryKeys } from "@/apis/queries/keys";
 import api from "@/apis/raw";
+import { DefaultWorkflowId } from "@/constants";
 import { notification } from "@/modules/task";
 
 const workflowsKey = [QueryKeys.System, QueryKeys.Workflows];
@@ -35,8 +36,9 @@ export const getWorkflowValidationErrors = (
   return Array.isArray(data?.errors) ? data.errors : null;
 };
 
-export const useWorkflows = () =>
+export const useWorkflows = (options?: { refetchOnMount: "always" }) =>
   useQuery({
+    ...options,
     queryKey: workflowsKey,
     queryFn: () => api.workflows.list(),
     staleTime: Infinity,
@@ -93,6 +95,13 @@ export const useDeleteWorkflow = () => {
     },
   });
 };
+
+// The copy of the default workflow of a media type, not saved yet.
+export const usePreviewDefaultCopy = () =>
+  useMutation({
+    mutationFn: (mediaType: Workflow.MediaType) =>
+      api.workflows.previewCopy(DefaultWorkflowId, mediaType),
+  });
 
 export const useDuplicateWorkflow = () => {
   const client = useQueryClient();

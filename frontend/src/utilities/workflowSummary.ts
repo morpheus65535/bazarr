@@ -301,6 +301,83 @@ export const describeTriggers = (
       );
 
 /**
+ * Tell which wanted languages and kinds of search no attempt covers: their
+ * subtitles stay missing.
+ *
+ * @param attempts - Attempts of the workflow.
+ * @param resolveLanguageName - Code to name lookup.
+ * @returns One sentence per gap.
+ */
+export const coverageWarnings = (
+  attempts: readonly DescribedAttempt[],
+  resolveLanguageName: LanguageNameResolver,
+): string[] => {
+  const isLimited = (attempt: DescribedAttempt) =>
+    attempt.languages !== null && attempt.languages.length > 0;
+  const covered = (covering: readonly DescribedAttempt[]) =>
+    allTriggers.filter((trigger) =>
+      covering.some((attempt) => attempt.triggers.includes(trigger)),
+    );
+  const phrases = (triggers: readonly Workflow.Trigger[]) =>
+    joinWords(triggers.map((trigger) => triggerPhrases[trigger]));
+
+  const anywhere = covered(attempts);
+  const unlimited = attempts.filter((attempt) => !isLimited(attempt));
+  const listed = [
+    ...new Set(attempts.flatMap((attempt) => attempt.languages ?? [])),
+  ];
+  const names = describeLanguages(listed, resolveLanguageName);
+  const warnings: string[] = [];
+
+  const never = allTriggers.filter((trigger) => !anywhere.includes(trigger));
+
+  // Without any kind of search, each attempt already says it never runs.
+  if (never.length > 0 && anywhere.length > 0) {
+    warnings.push(`Nothing is searched during ${phrases(never)}.`);
+  }
+
+  if (unlimited.length === 0 && listed.length > 0) {
+    warnings.push(`Languages other than ${names} are never searched.`);
+  } else if (listed.length > 0) {
+    const others = covered(unlimited);
+    const gaps = anywhere.filter((trigger) => !others.includes(trigger));
+
+    if (gaps.length > 0) {
+      warnings.push(
+        `Languages other than ${names} are not searched during ${phrases(gaps)}.`,
+      );
+    }
+  }
+
+  // Listed languages with the same gaps share a sentence.
+  const byGaps = new Map<string, string[]>();
+
+  for (const code of listed) {
+    const own = covered(
+      attempts.filter(
+        (attempt) => !isLimited(attempt) || attempt.languages?.includes(code),
+      ),
+    );
+    const gaps = anywhere.filter((trigger) => !own.includes(trigger));
+
+    if (gaps.length > 0) {
+      const key = phrases(gaps);
+      byGaps.set(key, [...(byGaps.get(key) ?? []), code]);
+    }
+  }
+
+  for (const [gaps, codes] of byGaps) {
+    const verb = codes.length === 1 ? "is" : "are";
+
+    warnings.push(
+      `${joinWords(codes.map(resolveLanguageName))} ${verb} not searched during ${gaps}.`,
+    );
+  }
+
+  return warnings;
+};
+
+/**
  * Describe all conditions of an attempt as one sentence.
  *
  * @param attempt - Attempt to describe.
@@ -318,7 +395,11 @@ export const describeAttemptConditions = (
       : `during ${describeTriggers(attempt.triggers)}`;
   const days =
     attempt.missingDays > 0
-      ? `, once the subtitle has been missing for ${plural(attempt.missingDays, "day")}`
+      ? `, once the subtitle has been missing for ${plural(attempt.missingDays, "day")}${
+          attempt.triggers.includes("manual")
+            ? " (manual searches do not wait)"
+            : ""
+        }`
       : "";
 
   return `Used for ${languages}, ${when}${days}.`;
@@ -516,6 +597,8 @@ export interface AttemptSummary {
 export interface WorkflowSummary {
   attempts: AttemptSummary[];
   // What happens once found.
+  // Wanted languages and searches that no attempt covers.
+  coverageWarnings: string[];
   finalSteps: string;
   finalWarnings: string[];
   always: string;
@@ -624,7 +707,11 @@ export const summarizeWorkflow = (
     }
 
     if (attempt.missingDays > 0) {
-      conditions.push(`after ${plural(attempt.missingDays, "day")}`);
+      const atOnce = attempt.triggers.includes("manual")
+        ? ", or at once for a manual search"
+        : "";
+
+      conditions.push(`after ${plural(attempt.missingDays, "day")}${atOnce}`);
     }
 
     const actions = [
@@ -661,6 +748,7 @@ export const summarizeWorkflow = (
   return {
     attempts,
     finalSteps,
+    coverageWarnings: coverageWarnings(workflow.attempts, resolveLanguageName),
     finalWarnings: workflow.finalSteps
       .map((step) => stepWarning(step, capabilities))
       .filter((warning): warning is string => warning !== null),
@@ -668,6 +756,22 @@ export const summarizeWorkflow = (
       "Always, once: save the subtitle, add it to the history, send notifications and refresh Sonarr or Radarr and your media servers.",
     fallthrough: "If every attempt fails, Bazarr tries again later.",
   };
+};
+
+/**
+ * Describe how many media use a workflow.
+ *
+ * @param usage - Counts of the API.
+ * @returns "2 series and 1 movie", or `null` when nothing uses it.
+ */
+export const describeUsage = (usage: Workflow.Usage): string | null => {
+  const parts = [
+    usage.series > 0 ? `${usage.series} series` : null,
+    usage.movie > 0 ? plural(usage.movie, "movie") : null,
+    usage.sports > 0 ? plural(usage.sports, "league") : null,
+  ].filter((part): part is string => part !== null);
+
+  return parts.length > 0 ? joinWords(parts) : null;
 };
 
 const processingSettings = "/settings/subtitles/processing";

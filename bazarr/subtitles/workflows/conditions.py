@@ -93,6 +93,8 @@ def attempt_applies(attempt: Attempt, code2: str, origin: Origin, missing_since:
                     now: float) -> bool:
     """Tell whether the language, trigger and missing days conditions of an attempt are all met.
 
+    A manual search does not wait for the missing days: the user asked for the subtitle now.
+
     :param attempt: attempt to check.
     :param code2: code2 of the wanted language.
     :param origin: what started the run.
@@ -102,4 +104,5 @@ def attempt_applies(attempt: Attempt, code2: str, origin: Origin, missing_since:
     """
     return (matches_language(attempt.languages, code2)
             and matches_trigger(attempt.triggers, origin)
-            and is_missing_long_enough(attempt.missing_days, missing_since, now))
+            and (trigger_for_origin(origin) == "manual"
+                 or is_missing_long_enough(attempt.missing_days, missing_since, now)))

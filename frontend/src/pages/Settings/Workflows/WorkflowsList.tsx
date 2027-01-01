@@ -3,7 +3,7 @@ import { Badge, Button, Card, Group, Stack, Text } from "@mantine/core";
 import { faPlus, faRoute } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { createLanguageNameResolver } from "@/utilities/languages";
-import { summarizeWorkflow } from "@/utilities/workflowSummary";
+import { describeUsage, summarizeWorkflow } from "@/utilities/workflowSummary";
 import { createActionId, editActionId, viewDefaultActionId } from "./actionIds";
 import styles from "./WorkflowsList.module.scss";
 
@@ -77,8 +77,8 @@ const WorkflowsList: FunctionComponent<WorkflowsListProps> = ({
                 </Badge>
               </Group>
               <Text size="sm" c="dimmed">
-                Built from your settings, for series, movies and sports. View it
-                to see its steps or to duplicate it.
+                Built from your settings. View it to see its steps or to
+                duplicate it.
               </Text>
             </Stack>
             <Button
@@ -98,10 +98,12 @@ const WorkflowsList: FunctionComponent<WorkflowsListProps> = ({
           const warnings = [
             ...new Set([
               ...summary.attempts.flatMap((attempt) => attempt.warnings),
+              ...summary.coverageWarnings,
               ...summary.finalWarnings,
             ]),
           ];
           const attemptCount = workflow.attempts.length;
+          const usage = workflow.usage && describeUsage(workflow.usage);
 
           return (
             <Card
@@ -171,6 +173,11 @@ const WorkflowsList: FunctionComponent<WorkflowsListProps> = ({
                   <Text size="sm" c="dimmed">
                     {summary.finalSteps}
                   </Text>
+                  {workflow.usage && (
+                    <Text size="sm" c="dimmed">
+                      {usage ? `Used by ${usage}.` : "Not used by any media."}
+                    </Text>
+                  )}
                   {warnings.map((warning) => (
                     <Text
                       key={warning}
