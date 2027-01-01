@@ -83,10 +83,10 @@ declare namespace Workflow {
     finalSteps: FinalStep[];
   }
 
-  // A workflow as the API sends it.
   // Number of media using a workflow.
   type Usage = Record<MediaType, number>;
 
+  // A workflow as the API sends it.
   interface Item extends Definition {
     // Only on the custom workflows of the list.
     usage?: Usage;

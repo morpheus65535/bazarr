@@ -197,6 +197,32 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("keeps the written command while the settings one is chosen", async () => {
+    renderEditor();
+
+    const menu = await openAddMenu("Add final step");
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: /Run command/ }),
+    );
+    const choose = (label: string) =>
+      userEvent.click(
+        within(
+          screen.getByRole("radiogroup", {
+            name: "Final step 2 command source",
+          }),
+        ).getByText(label),
+      );
+    const textbox = () =>
+      screen.getByRole("textbox", { name: "Final step 2 command" });
+
+    await choose("Write here");
+    fireEvent.change(textbox(), { target: { value: "long script" } });
+    await choose("As in the settings");
+    await choose("Write here");
+
+    expect(textbox()).toHaveValue("long script");
+  });
+
   it("requires the text of a command written in the step", async () => {
     const { props } = renderEditor();
 

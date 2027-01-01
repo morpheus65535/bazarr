@@ -327,7 +327,9 @@ const ItemViewFilterControls = ({
 }: FilterControlsProps) => {
   const { data: profiles } = useLanguageProfiles();
   const { data: languages } = useLanguages();
-  const { options: workflowOptions } = useWorkflowOptions();
+  const { options: workflowOptions } = useWorkflowOptions(
+    query.filters?.workflowId,
+  );
 
   const profileOptions = useMemo(
     () => [
@@ -397,19 +399,21 @@ const ItemViewFilterControls = ({
       )}
 
       {/* Only the default workflow: nothing to filter on. */}
-      {filterConfig.filters?.workflow && workflowOptions.length > 1 && (
-        <Selector<number | null>
-          size="sm"
-          w={170}
-          placeholder="Workflow"
-          clearable
-          value={query.filters?.workflowId ?? null}
-          options={workflowOptions}
-          onChange={(value) =>
-            setFilter("workflowId", value === null ? undefined : value)
-          }
-        />
-      )}
+      {filterConfig.filters?.workflow &&
+        (workflowOptions.length > 1 ||
+          query.filters?.workflowId !== undefined) && (
+          <Selector<number | null>
+            size="sm"
+            w={170}
+            placeholder="Workflow"
+            clearable
+            value={query.filters?.workflowId ?? null}
+            options={workflowOptions}
+            onChange={(value) =>
+              setFilter("workflowId", value === null ? undefined : value)
+            }
+          />
+        )}
 
       {filterConfig.filters?.audio && (
         <Selector<string | null>

@@ -306,12 +306,19 @@ export const describeTriggers = (
  *
  * @param attempts - Attempts of the workflow.
  * @param resolveLanguageName - Code to name lookup.
+ * @param defaultSource - Global fallback source language, when known.
  * @returns One sentence per gap.
  */
 export const coverageWarnings = (
   attempts: readonly DescribedAttempt[],
   resolveLanguageName: LanguageNameResolver,
+  defaultSource?: string | null,
 ): string[] => {
+  // An attempt never searches the language it translates from.
+  const sourceOf = (attempt: DescribedAttempt) => {
+    const translate = translateStepOf(attempt);
+    return translate ? (translate.from ?? defaultSource ?? null) : null;
+  };
   const isLimited = (attempt: DescribedAttempt) =>
     attempt.languages !== null && attempt.languages.length > 0;
   const covered = (covering: readonly DescribedAttempt[]) =>
@@ -327,6 +334,13 @@ export const coverageWarnings = (
     ...new Set(attempts.flatMap((attempt) => attempt.languages ?? [])),
   ];
   const names = describeLanguages(listed, resolveLanguageName);
+  const sources = attempts
+    .map(sourceOf)
+    .filter((code): code is string => code !== null);
+  // Without an attempt for every language, the others are already reported.
+  const checked = [
+    ...new Set([...listed, ...(unlimited.length > 0 ? sources : [])]),
+  ];
   const warnings: string[] = [];
 
   const never = allTriggers.filter((trigger) => !anywhere.includes(trigger));
@@ -352,10 +366,12 @@ export const coverageWarnings = (
   // Listed languages with the same gaps share a sentence.
   const byGaps = new Map<string, string[]>();
 
-  for (const code of listed) {
+  for (const code of checked) {
     const own = covered(
       attempts.filter(
-        (attempt) => !isLimited(attempt) || attempt.languages?.includes(code),
+        (attempt) =>
+          sourceOf(attempt) !== code &&
+          (!isLimited(attempt) || attempt.languages?.includes(code)),
       ),
     );
     const gaps = anywhere.filter((trigger) => !own.includes(trigger));
@@ -368,9 +384,13 @@ export const coverageWarnings = (
 
   for (const [gaps, codes] of byGaps) {
     const verb = codes.length === 1 ? "is" : "are";
+    const what =
+      gaps === phrases(anywhere)
+        ? "never searched"
+        : `not searched during ${gaps}`;
 
     warnings.push(
-      `${joinWords(codes.map(resolveLanguageName))} ${verb} not searched during ${gaps}.`,
+      `${joinWords(codes.map(resolveLanguageName))} ${verb} ${what}.`,
     );
   }
 
@@ -596,9 +616,9 @@ export interface AttemptSummary {
 
 export interface WorkflowSummary {
   attempts: AttemptSummary[];
-  // What happens once found.
   // Wanted languages and searches that no attempt covers.
   coverageWarnings: string[];
+  // What happens once found.
   finalSteps: string;
   finalWarnings: string[];
   always: string;
@@ -748,7 +768,11 @@ export const summarizeWorkflow = (
   return {
     attempts,
     finalSteps,
-    coverageWarnings: coverageWarnings(workflow.attempts, resolveLanguageName),
+    coverageWarnings: coverageWarnings(
+      workflow.attempts,
+      resolveLanguageName,
+      defaultSource,
+    ),
     finalWarnings: workflow.finalSteps
       .map((step) => stepWarning(step, capabilities))
       .filter((warning): warning is string => warning !== null),

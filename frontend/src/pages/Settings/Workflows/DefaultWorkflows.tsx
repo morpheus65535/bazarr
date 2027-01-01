@@ -1,5 +1,5 @@
-import { FunctionComponent } from "react";
-import { useSystemSettings } from "@/apis/hooks";
+import { FunctionComponent, useEffect } from "react";
+import { useSystemSettings, useWorkflows } from "@/apis/hooks";
 import { useWorkflowOptions } from "@/components/forms/workflowOptions";
 import { DefaultWorkflowId } from "@/constants";
 import {
@@ -8,6 +8,10 @@ import {
   Selector,
   SelectorProps,
 } from "@/pages/Settings/components";
+import {
+  useFormActions,
+  useStagedValues,
+} from "@/pages/Settings/utilities/FormValues";
 
 // The value is always a workflow id, so the selector cannot be emptied.
 const workflowSettingOptions = { defaultValue: DefaultWorkflowId };
@@ -27,9 +31,41 @@ const WorkflowSelector: FunctionComponent<
   );
 };
 
+const defaultWorkflowKeys = [
+  "settings-general-serie_default_workflow",
+  "settings-general-movie_default_workflow",
+  "settings-general-league_default_workflow",
+];
+
+// Forget a selection, not saved yet, of a workflow deleted since.
+const useDropDeletedSelections = () => {
+  const { data } = useWorkflows();
+  const staged = useStagedValues();
+  const { removeValue } = useFormActions();
+
+  useEffect(() => {
+    if (data === undefined) {
+      return;
+    }
+
+    for (const key of defaultWorkflowKeys) {
+      const value = staged[key];
+
+      if (
+        value !== undefined &&
+        value !== DefaultWorkflowId &&
+        !data.data.some((workflow) => workflow.workflowId === value)
+      ) {
+        removeValue(key);
+      }
+    }
+  }, [data, removeValue, staged]);
+};
+
 // The workflow given to media when it is added to Bazarr.
 const DefaultWorkflows: FunctionComponent = () => {
   const { data: settings } = useSystemSettings();
+  useDropDeletedSelections();
 
   return (
     <Section

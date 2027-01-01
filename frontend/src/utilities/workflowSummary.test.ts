@@ -181,6 +181,7 @@ describe("workflowSummary", () => {
         ...customWorkflow.attempts[0],
         languages,
         triggers,
+        transforms: [],
       }) as Workflow.AttemptDefinition;
     const all: Workflow.Trigger[] = ["scheduled", "import", "manual"];
 
@@ -208,6 +209,28 @@ describe("workflowSummary", () => {
     ).toEqual([
       "Languages other than French or English are never searched.",
       "French is not searched during imports and manual searches.",
+    ]);
+  });
+
+  it("does not count a translation for the language it starts from", () => {
+    const translating: Workflow.AttemptDefinition = {
+      ...customWorkflow.attempts[0],
+      languages: null,
+      triggers: ["scheduled", "import", "manual"],
+      transforms: [
+        {
+          id: "t1",
+          type: "translate",
+          from: null,
+          keepSource: true,
+          required: false,
+          maxScore: { episode: null, movie: null, operator: "lte" },
+        },
+      ],
+    };
+
+    expect(coverageWarnings([translating], resolve, "en")).toEqual([
+      "English is never searched.",
     ]);
   });
 

@@ -1,4 +1,4 @@
-import { FunctionComponent, useMemo } from "react";
+import { FunctionComponent, useMemo, useRef } from "react";
 import { Link } from "react-router";
 import {
   Alert,
@@ -104,6 +104,8 @@ const StepCard: FunctionComponent<StepCardProps> = ({
   warning,
 }) => {
   const { data: settings } = useSystemSettings();
+  // Kept while the command of the settings is chosen, to give it back.
+  const typedCommandRef = useRef("");
   const issueFor = (control: WorkflowValidationIssue["control"]) =>
     issues.find((issue) => issue.control === control)?.message;
   const otherIssues = issues.filter(
@@ -321,12 +323,17 @@ const StepCard: FunctionComponent<StepCardProps> = ({
                 { value: "custom", label: "Write here" },
               ]}
               value={command === null ? "settings" : "custom"}
-              onChange={(value) =>
+              onChange={(value) => {
+                if (value === "settings") {
+                  typedCommandRef.current = command ?? "";
+                }
+
                 onChange({
                   ...step,
-                  command: value === "settings" ? null : "",
-                })
-              }
+                  command:
+                    value === "settings" ? null : typedCommandRef.current,
+                });
+              }}
             ></SegmentedControl>
             {command === null ? (
               <Text size="xs" c="dimmed">

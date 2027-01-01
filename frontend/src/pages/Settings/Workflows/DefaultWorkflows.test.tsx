@@ -117,6 +117,35 @@ describe("Default workflows", () => {
     expect(selector).toHaveValue("Anime");
   });
 
+  it("drops a staged selection of a workflow deleted since", async () => {
+    const stored = { workflows: [customWorkflow] };
+    server.use(
+      http.get("/api/system/workflows", () =>
+        HttpResponse.json({ ...workflowList, data: stored.workflows }),
+      ),
+      http.delete("/api/system/workflows/1", () => {
+        stored.workflows = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderPage();
+
+    const selector = workflowSelector("Series workflow");
+    await userEvent.click(selector);
+    await userEvent.click(await workflowOption(selector, "Anime"));
+    expect(saveButton()).toBeEnabled();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete Anime" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete" }),
+    );
+
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+    expect(selector).toHaveValue("Default workflow");
+  });
+
   it("keeps a staged selection while a workflow is edited", async () => {
     const mutate = vitest.fn();
     renderPage(undefined, mutate);

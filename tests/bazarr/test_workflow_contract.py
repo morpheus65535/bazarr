@@ -82,7 +82,7 @@ def test_attempt_applies_needs_every_condition():
     assert not attempt_applies(attempt, "fr", "scheduled", 1, DAY)
 
 
-def test_manual_search_does_not_wait_for_the_missing_days():
+def test_manual_search_does_not_wait_for_the_missing_days() -> None:
     attempt = Attempt(id="a", source="providers", triggers=frozenset({"scheduled", "manual"}), missing_days=7)
     assert attempt_applies(attempt, "fr", "manual_item", DAY, DAY)
     assert attempt_applies(attempt, "fr", "manual_item", None, DAY)
