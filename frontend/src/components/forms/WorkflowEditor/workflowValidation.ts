@@ -96,12 +96,16 @@ const validateStep = (
     }
   }
 
-  if (step.type === "command" && step.command.trim().length === 0) {
+  if (
+    step.type === "command" &&
+    step.command !== null &&
+    step.command.trim().length === 0
+  ) {
     issues.push({
       field,
       itemId,
       control: "command",
-      message: "Write the command to run.",
+      message: "Write the command to run, or use the one of the settings.",
     });
   }
 

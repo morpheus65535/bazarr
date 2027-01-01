@@ -396,7 +396,11 @@ export const stepWarning = (
       : `${unavailable(translate, "The translator is not available.")} ${skippedAttempt}`;
   }
 
-  if (step.type === "mods" && step.mods !== null) {
+  // A step with its own content does not depend on the settings.
+  if (
+    (step.type === "mods" && step.mods !== null) ||
+    (step.type === "command" && step.command !== null)
+  ) {
     return null;
   }
 

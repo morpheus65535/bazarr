@@ -50,7 +50,8 @@ declare namespace Workflow {
 
   interface CommandStep extends StepBase {
     type: "command";
-    command: string;
+    // null runs the command of the settings.
+    command: string | null;
   }
 
   type Transform = TranslateStep | SyncStep | ModsStep | CommandStep;

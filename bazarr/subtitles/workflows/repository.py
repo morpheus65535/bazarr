@@ -253,8 +253,10 @@ def duplicate_workflow(workflow_id: int, media_type: MediaType = "series", name:
     attempts, final_steps = source.attempts, source.final_steps
     if source.is_default:
         attempts = _custom_attempts(source, media_type)
-        # An empty post-processing command does nothing, and a custom command step needs a text.
-        final_steps = tuple(step for step in final_steps
+        # An empty post-processing command does nothing, so it is left out. Else the copy follows the setting, as it
+        # does for the modifications.
+        final_steps = tuple(replace(step, command=None) if step.type == "command" else step
+                            for step in final_steps
                             if step.type != "command" or (step.command or "").strip())
 
     copy = Workflow(id=0,

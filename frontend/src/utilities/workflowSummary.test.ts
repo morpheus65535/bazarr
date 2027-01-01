@@ -116,6 +116,28 @@ describe("workflowSummary", () => {
     expect(stepWarning(translate("en"), capabilities)).toBeNull();
   });
 
+  it("warns a command step only when it uses the missing one of the settings", () => {
+    const capabilities: Workflow.Capabilities = {
+      ...workflowCapabilities,
+      transforms: {
+        ...workflowCapabilities.transforms,
+        command: unavailable("No command is set."),
+      },
+    };
+    const step: Workflow.CommandStep = {
+      id: "f3",
+      type: "command",
+      command: null,
+      required: false,
+      maxScore: { episode: null, movie: null, operator: "lte" },
+    };
+
+    expect(stepWarning(step, capabilities)).toBe(
+      "No command is set. This step will be skipped.",
+    );
+    expect(stepWarning({ ...step, command: "echo" }, capabilities)).toBeNull();
+  });
+
   it("keeps a modifications step with its own modifications available", () => {
     const capabilities: Workflow.Capabilities = {
       ...workflowCapabilities,

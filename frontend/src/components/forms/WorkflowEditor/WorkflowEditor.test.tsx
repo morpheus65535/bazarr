@@ -178,17 +178,45 @@ describe("WorkflowEditor", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("requires the command text of a new command step", async () => {
+  it("runs the command of the settings in a new command step", async () => {
     const { props } = renderEditor();
 
     const menu = await openAddMenu("Add final step");
     await userEvent.click(
       within(menu).getByRole("menuitem", { name: /Run command/ }),
     );
+
+    expect(
+      screen.queryByRole("textbox", { name: "Final step 2 command" }),
+    ).not.toBeInTheDocument();
+    await save();
+
+    expect(savedDefinition(props).finalSteps[1]).toMatchObject({
+      type: "command",
+      command: null,
+    });
+  });
+
+  it("requires the text of a command written in the step", async () => {
+    const { props } = renderEditor();
+
+    const menu = await openAddMenu("Add final step");
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: /Run command/ }),
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole("radiogroup", {
+          name: "Final step 2 command source",
+        }),
+      ).getByText("Write here"),
+    );
     await save();
 
     expect(
-      await screen.findByText("Write the command to run."),
+      await screen.findByText(
+        "Write the command to run, or use the one of the settings.",
+      ),
     ).toBeInTheDocument();
     expect(props.onSave).not.toHaveBeenCalled();
 

@@ -108,7 +108,6 @@ def test_defaults() -> None:
     (("finalSteps", 0, "keepSource"), True, "not_allowed", "f1"),
     (("finalSteps", 0, "command"), "echo", "not_allowed", "f1"),
     (("finalSteps", 1, "command"), " ", "required", "f2"),
-    (("finalSteps", 1, "command"), None, "required", "f2"),
     (("deleteIntermediates",), False, "unknown_field", None),
     (("attempts", 0, "whisperLastResort"), False, "unknown_field", "a1"),
     (("attempts", 0, "onlyIfNoSourceFrom"), None, "unknown_field", "a1"),
@@ -123,6 +122,21 @@ def test_invalid_field(path: tuple[str | int, ...], value: object, code: str, it
     target[path[-1]] = value
 
     assert errors_of(data) == [(path, code, item_id)]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_command_of_the_settings(missing: bool) -> None:
+    """A command step without a command, absent or null, uses the one of the settings."""
+    data = definition()
+    if missing:
+        del data["finalSteps"][1]["command"]
+    else:
+        data["finalSteps"][1]["command"] = None
+
+    workflow = parse_workflow(data)
+
+    assert workflow.final_steps[1].command is None
+    assert parse_workflow(serialize_workflow(workflow)).final_steps[1].command is None
 
 
 def test_ids_are_unique_in_the_whole_workflow() -> None:

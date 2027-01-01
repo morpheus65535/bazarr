@@ -469,5 +469,5 @@ def test_duplicate_default_final_steps(session: Session, monkeypatch: pytest.Mon
     assert [step.type for step in copy.final_steps] == ['mods', 'sync'] + (['command'] if kept else [])
     assert (copy.final_steps[1].max_score.episode, copy.final_steps[1].max_score.movie) == (90, None)
     if kept:
-        assert copy.final_steps[2].command == command
+        assert copy.final_steps[2].command is None
         assert copy.final_steps[2].max_score.operator == 'lt'

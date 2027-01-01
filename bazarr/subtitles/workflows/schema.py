@@ -328,7 +328,9 @@ class _Parser:
             elif step_type == "mods":
                 fields["mods"] = self.strings(data, "mods", path, item_id)
             elif step_type == "command":
-                fields["command"] = self.text(data, "command", path, item_id)
+                # No command is the one of the settings, a blank one is a mistake.
+                if data.get("command") is not None:
+                    fields["command"] = self.text(data, "command", path, item_id)
 
         return Transform(id=item_id or "",
                          type=step_type,

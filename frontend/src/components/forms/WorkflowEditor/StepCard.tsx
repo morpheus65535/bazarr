@@ -284,44 +284,78 @@ const StepCard: FunctionComponent<StepCardProps> = ({
           </Stack>
         );
       }
-      case "command":
+      case "command": {
+        const command = step.command;
+
         if (readOnly) {
-          return (
+          return command === null ? (
+            <Text size="sm" c="dimmed">
+              Runs the command of the settings.
+            </Text>
+          ) : (
             <Code block className={styles.commandText}>
-              {step.command || "No command is set."}
+              {command || "No command is set."}
             </Code>
           );
         }
 
-        return (
-          <Textarea
-            id={workflowElementIds.control(step.id, "command")}
-            label="Command"
-            aria-label={`${title} command`}
-            autosize
-            minRows={2}
-            classNames={{ input: styles.command }}
-            value={step.command}
-            error={issueFor("command")}
-            description={
-              <>
-                Runs even when custom post-processing is turned off. Its
-                variables, such as {"{{subtitles}}"}, are listed in the{" "}
-                <Anchor
-                  component={Link}
-                  to="/settings/subtitles/processing"
-                  size="xs"
-                >
-                  custom post-processing settings
-                </Anchor>
-                .
-              </>
-            }
-            onChange={(event) =>
-              onChange({ ...step, command: event.currentTarget.value })
-            }
-          ></Textarea>
+        const settingsLink = (
+          <Anchor
+            component={Link}
+            to="/settings/subtitles/processing"
+            size="xs"
+          >
+            custom post-processing settings
+          </Anchor>
         );
+
+        return (
+          <Stack gap="xs">
+            <SegmentedControl
+              size="sm"
+              aria-label={`${title} command source`}
+              data={[
+                { value: "settings", label: "As in the settings" },
+                { value: "custom", label: "Write here" },
+              ]}
+              value={command === null ? "settings" : "custom"}
+              onChange={(value) =>
+                onChange({
+                  ...step,
+                  command: value === "settings" ? null : "",
+                })
+              }
+            ></SegmentedControl>
+            {command === null ? (
+              <Text size="xs" c="dimmed">
+                Uses the command of the {settingsLink}. It runs even when custom
+                post-processing is turned off.
+              </Text>
+            ) : (
+              <Textarea
+                id={workflowElementIds.control(step.id, "command")}
+                label="Command"
+                aria-label={`${title} command`}
+                autosize
+                minRows={2}
+                classNames={{ input: styles.command }}
+                value={command}
+                error={issueFor("command")}
+                description={
+                  <>
+                    Runs even when custom post-processing is turned off. Its
+                    variables, such as {"{{subtitles}}"}, are listed in the{" "}
+                    {settingsLink}.
+                  </>
+                }
+                onChange={(event) =>
+                  onChange({ ...step, command: event.currentTarget.value })
+                }
+              ></Textarea>
+            )}
+          </Stack>
+        );
+      }
       case "sync":
         return null;
     }

@@ -633,14 +633,18 @@ const SettingsSubtitleProcessingView: FunctionComponent = () => {
               this value will be automatically post-processed.
             </Message>
           </CollapseBox>
-          <Text
-            label="Command"
-            settingKey="settings-general-postprocessing_cmd"
-          ></Text>
-          <Table highlightOnHover fs="sm">
-            <tbody>{commandOptionElements}</tbody>
-          </Table>
         </CollapseBox>
+        <Text
+          label="Command"
+          settingKey="settings-general-postprocessing_cmd"
+        ></Text>
+        <Table highlightOnHover fs="sm">
+          <tbody>{commandOptionElements}</tbody>
+        </Table>
+        <Message>
+          Subtitle workflows can also run this command, even when custom
+          post-processing is turned off.
+        </Message>
       </Section>
     </Layout>
   );

@@ -183,8 +183,8 @@ def capabilities() -> dict[str, dict[str, dict[str, Any]]]:
 
     ``translate`` tells whether the translator is configured, and ``defaultSource`` gives the global fallback source
     language (``None`` if unset), which a step without its own source language needs. ``mods`` is taken with the
-    globally selected modifications: a step choosing its own is available whatever it says. A command is always
-    available, as every workflow has its own command text.
+    globally selected modifications and ``command`` with the command of the settings: a step choosing its own is
+    available whatever they say.
 
     :return: ``sources`` and ``transforms``, each mapping a type to ``available`` and ``reason``.
     """
@@ -194,13 +194,10 @@ def capabilities() -> dict[str, dict[str, dict[str, Any]]]:
                for source in get_args(SourceType)}
     transforms = {}
     for step_type in get_args(TransformType):
-        if step_type == "command":
-            transforms[step_type] = Availability().to_dict()
-        else:
-            # With a source language of its own, a translate step only depends on the translator.
-            step = Transform(id="", type=step_type, max_score=ScoreCondition(),
-                             from_language="en" if step_type == "translate" else None)
-            transforms[step_type] = step_availability(step, workflow).to_dict()
+        # With a source language of its own, a translate step only depends on the translator.
+        step = Transform(id="", type=step_type, max_score=ScoreCondition(),
+                         from_language="en" if step_type == "translate" else None)
+        transforms[step_type] = step_availability(step, workflow).to_dict()
     transforms["translate"]["defaultSource"] = settings.translator.translate_fallback_source_language or None
     return {"sources": sources, "transforms": transforms}
 

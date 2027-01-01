@@ -70,7 +70,10 @@ describe("validateWorkflowDraft", () => {
     const issues = validateWorkflowDraft(
       draft({
         finalSteps: [
-          createStep("f1", "command") as Workflow.CommandStep,
+          {
+            ...(createStep("f1", "command") as Workflow.CommandStep),
+            command: " ",
+          },
           { ...(createStep("f2", "mods") as Workflow.ModsStep), mods: [] },
           {
             ...(sync as Workflow.SyncStep),

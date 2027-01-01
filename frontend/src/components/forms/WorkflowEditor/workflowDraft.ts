@@ -55,7 +55,7 @@ export const createStep = (
     case "mods":
       return { ...base, type, mods: null };
     case "command":
-      return { ...base, type, command: "" };
+      return { ...base, type, command: null };
   }
 };
 
@@ -108,7 +108,7 @@ const copyStep = (step: Workflow.Transform): Workflow.Transform => {
         mods: step.mods === null ? null : [...step.mods],
       };
     case "command":
-      return { ...base, type: step.type, command: step.command ?? "" };
+      return { ...base, type: step.type, command: step.command ?? null };
   }
 };
 

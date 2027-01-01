@@ -163,13 +163,17 @@ def test_workflow_problems(monkeypatch):
 def test_capabilities_follow_custom_workflow_rules(monkeypatch):
     monkeypatch.setattr(settings.general, "enabled_providers", [])
     monkeypatch.setattr(settings.general, "use_postprocessing", False)
-    monkeypatch.setattr(settings.general, "postprocessing_cmd", "")
+    monkeypatch.setattr(settings.general, "postprocessing_cmd", "script")
     monkeypatch.setattr(settings.subsync, "use_subsync", False)
 
     result = availability.capabilities()
 
     assert {name for name, value in result["sources"].items() if value["available"]} == {"embedded", "existing"}
     assert all((value["available"], value["reason"]) == (True, None) for value in result["transforms"].values())
+
+    monkeypatch.setattr(settings.general, "postprocessing_cmd", "")
+    assert availability.capabilities()["transforms"]["command"] == {"available": False,
+                                                                   "reason": "No command is set."}
 
 
 @pytest.mark.parametrize("setting,expected", [("", None), ("en", "en")])

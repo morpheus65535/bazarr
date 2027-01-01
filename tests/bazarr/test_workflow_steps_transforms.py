@@ -168,6 +168,17 @@ def test_custom_command_ignores_global_switch_and_threshold(commands: list[tuple
     assert commands[0][1] == ["mine"]
 
 
+def test_custom_command_can_be_the_one_of_the_settings(commands: list[tuple],
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings.general, "use_postprocessing", False)
+    monkeypatch.setattr(settings.general, "postprocessing_cmd", "shared")
+
+    outcome = command_step.apply(_context(workflow_id=1), _artifact(), _transform("command", command=None))
+
+    assert outcome.status == "ok"
+    assert commands[0][1] == ["shared"]
+
+
 def test_default_command_disabled(commands: list[tuple], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings.general, "use_postprocessing", False)
 

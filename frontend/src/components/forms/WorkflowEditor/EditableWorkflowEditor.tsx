@@ -60,7 +60,9 @@ const noIssues: WorkflowValidationIssue[] = [];
 
 // A step whose removal loses something the user wrote.
 const isStepCustomized = (step: Workflow.Transform): boolean =>
-  (step.type === "command" && step.command.trim().length > 0) ||
+  (step.type === "command" &&
+    step.command !== null &&
+    step.command.trim().length > 0) ||
   (step.type === "mods" && step.mods !== null && step.mods.length > 0);
 
 const EditableWorkflowEditor: FunctionComponent<

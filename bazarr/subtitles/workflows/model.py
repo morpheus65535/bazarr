@@ -48,7 +48,7 @@ class Transform:
     :ivar required: a failure fails the attempt. A failed translation always does.
     :ivar from_language: translate only: code2 of the source language; ``None`` is the global fallback source.
     :ivar mods: mods only: modifications to apply; ``None`` is ``general.subzero_mods``.
-    :ivar command: command only: command text.
+    :ivar command: command only: command text; ``None`` is ``general.postprocessing_cmd``.
     :ivar keep_source: translate only: keep the file that was translated, downloaded or extracted. A file
         that existed before the run is never removed.
     """
