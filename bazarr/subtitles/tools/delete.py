@@ -148,7 +148,8 @@ def delete_subtitles(media_type, language, forced, hi, media_path, subtitles_pat
             event_stream(type='movie-wanted', action='update', payload=radarr_id)
 
             if settings.general.use_plex and settings.plex.update_movie_library and metadata:
-                plex_refresh_item(metadata.imdbId, is_movie=True)
+                plex_refresh_item(metadata.imdbId, is_movie=True,
+                                  tmdb_id=metadata.tmdbId)
             if settings.general.use_jellyfin and settings.jellyfin.update_movie_library and metadata:
                 jellyfin_refresh_item(metadata.imdbId, is_movie=True,
                                       tmdb_id=metadata.tmdbId)

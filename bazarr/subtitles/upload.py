@@ -288,7 +288,8 @@ def manual_upload_subtitle(path, language, forced, hi, media_type, subtitle, fil
                 send_notifications_movie(radarrId, result.message)
             if settings.general.use_plex:
                 if settings.plex.update_movie_library:
-                    plex_refresh_item(movie_metadata.imdbId, is_movie=True)
+                    plex_refresh_item(movie_metadata.imdbId, is_movie=True,
+                                      tmdb_id=movie_metadata.tmdbId)
                 if settings.plex.set_movie_added:
                     plex_set_movie_added_date_now(movie_metadata)
             if settings.general.use_jellyfin and settings.jellyfin.update_movie_library:

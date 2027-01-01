@@ -317,7 +317,7 @@ def extract_embedded_subtitle(subtitles_id, media_type, job_id=None, filename_su
         refresh_sports_media_servers(video_path)
     else:
         if settings.general.use_plex and settings.plex.update_movie_library:
-            plex_refresh_item(data.imdbId, is_movie=True)
+            plex_refresh_item(data.imdbId, is_movie=True, tmdb_id=data.tmdbId)
         if settings.general.use_jellyfin and settings.jellyfin.update_movie_library:
             jellyfin_refresh_item(data.imdbId, is_movie=True, tmdb_id=data.tmdbId)
 
