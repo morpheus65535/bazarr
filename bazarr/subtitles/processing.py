@@ -172,7 +172,8 @@ def process_subtitle(subtitle, media_type, audio_language, path, max_score, is_u
                     plex_set_movie_added_date_now(movie_metadata)
                 if settings.plex.update_movie_library is True:
                     # Use specific item refresh instead of full library scan
-                    plex_refresh_item(movie_metadata.imdbId, is_movie=True)
+                    plex_refresh_item(movie_metadata.imdbId, is_movie=True,
+                                      tmdb_id=movie_metadata.tmdbId)
             if settings.general.use_jellyfin is True:
                 if settings.jellyfin.update_movie_library is True:
                     jellyfin_refresh_item(movie_metadata.imdbId, is_movie=True,
