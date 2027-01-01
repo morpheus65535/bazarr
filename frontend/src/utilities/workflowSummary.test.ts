@@ -253,6 +253,23 @@ describe("workflowSummary", () => {
     ).toEqual([]);
   });
 
+  it("names the languages that get nothing at import", () => {
+    const attempt = (languages: string[] | null, missingDays: number) =>
+      ({
+        ...customWorkflow.attempts[0],
+        languages,
+        missingDays,
+        triggers: ["scheduled", "import", "manual"],
+        transforms: [],
+      }) as Workflow.AttemptDefinition;
+
+    expect(
+      coverageWarnings([attempt(["fr"], 0), attempt(null, 3)], resolve),
+    ).toEqual([
+      "Languages other than French get nothing at import: every attempt that runs then waits for days first.",
+    ]);
+  });
+
   it("counts the media using a workflow", () => {
     expect(describeUsage({ series: 0, movie: 0, sports: 0 })).toBeNull();
     expect(describeUsage({ series: 1, movie: 2, sports: 1 })).toBe(

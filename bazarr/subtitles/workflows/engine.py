@@ -202,7 +202,9 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
                 return None
     elif not providers:
         if not runs_without_providers(workflow) and not _has_file_to_translate(workflow, media_type, media_id):
-            logging.info("BAZARR All providers are throttled")
+            # With a translating attempt, callers keep looping over the media: one line each would flood the log.
+            level = logging.DEBUG if _translating_providers_attempts(workflow) else logging.INFO
+            logging.log(level, "BAZARR All providers are throttled")
             return None
         logging.debug("BAZARR All providers are throttled: only the steps that need no provider will run")
 
@@ -619,7 +621,7 @@ def _run_language(ctx: RunContext,
                 continue
             if status == "translated":
                 # A translation succeeds even if the media is gone from the database and nothing is yielded.
-                succeeded = True
+                succeeded = saved = True
                 translated = _process_translation(ctx, attempt, artifact)
                 if translated:
                     yield translated

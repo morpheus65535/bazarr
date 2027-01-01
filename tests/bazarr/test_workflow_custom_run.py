@@ -83,6 +83,8 @@ class _Pool:
 @pytest.fixture
 def harness(tmp_path, mocker, monkeypatch):
     """Run a movie search through the engine with a custom workflow. Files are real, in ``tmp_path``."""
+    for name in ("get_subtitles", "get_sports_subtitles"):
+        mocker.patch(f"subtitles.workflows.steps.existing.{name}", return_value=[])
     for key, value in {"translator__translate_fallback_enabled": False,
                        "translator__default_score": 50,
                        "translator__translator_type": "google_translate",
@@ -537,7 +539,8 @@ def test_an_existing_source_is_translated_instead_of_a_download(mocker: MockerFi
                         score=None, max_score=360, subtitle=None)
     mocker.patch.object(custom.ExistingSource, "search", return_value=artifact)
     download = mocker.patch.object(custom, "_obtain_download")
-    ctx = SimpleNamespace(intermediates={}, rejected_subtitles=set(), save_mods=())
+    ctx = SimpleNamespace(intermediates={}, rejected_subtitles=set(), save_mods=(),
+                          language=SimpleNamespace(language=Language("fra")))
     attempt = Attempt(id="a", source=source, transforms=(_translate(),))
 
     obtained = custom._obtain(ctx, attempt, None)

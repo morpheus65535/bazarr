@@ -444,7 +444,7 @@ def test_without_providers_and_nothing_else_to_run_the_video_is_not_read(run, mo
     run.pool.providers = []
     attempted: set = set()
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         assert _run(attempted_languages=attempted) == []
 
     run.download.assert_not_called()

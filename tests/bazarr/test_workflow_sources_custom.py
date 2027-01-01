@@ -233,7 +233,7 @@ def test_existing_never_translates_a_full_file_into_a_forced_one(mocker: MockerF
     full = media_files("Movie.en.srt")
     mocker.patch(f"{EXISTING}.get_subtitles", return_value=[_row(full)])
     ctx = _context(language=Language("fra", forced=True))
-    ctx.intermediates["en"] = Artifact(path=full, language=Language("eng"), source="providers", provider="prov",
+    ctx.intermediates[("en", False)] = Artifact(path=full, language=Language("eng"), source="providers", provider="prov",
                                        score=90, max_score=120, subtitle=None)
 
     assert ExistingSource().search(ctx, Attempt(id="e", source="existing", transforms=(TRANSLATION,))) is None
@@ -257,13 +257,13 @@ def test_existing_reuses_an_intermediate_of_the_run_without_owning_it(mocker, me
     get = mocker.patch(f"{EXISTING}.get_subtitles")
     path = media_files("Movie.en.srt")
     ctx = _context()
-    ctx.intermediates["en"] = Artifact(path=path, language=Language("eng"), source="providers", provider="prov",
+    ctx.intermediates[("en", False)] = Artifact(path=path, language=Language("eng"), source="providers", provider="prov",
                                        score=90, max_score=120, subtitle=None, created_paths=[path])
 
     artifact = ExistingSource().search(ctx, Attempt(id="e", source="existing", transforms=(TRANSLATION,)))
 
     assert (artifact.path, artifact.source, artifact.created_paths) == (path, "existing", [])
-    assert ctx.intermediates["en"].created_paths == [path]
+    assert ctx.intermediates[("en", False)].created_paths == [path]
     get.assert_not_called()
 
 

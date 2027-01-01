@@ -59,6 +59,16 @@ def source_for(language: Language, wanted: Language) -> Language:
     return Language.rebuild(language, forced=True) if wanted.forced else language
 
 
+def intermediate_key(source_language: str, wanted: Language) -> tuple[str, bool]:
+    """Return the key of a translation source in ``RunContext.intermediates``.
+
+    :param source_language: code2 of the source language.
+    :param wanted: wanted language, with its forced flag.
+    :return: the source language and whether the source is a forced one.
+    """
+    return source_language, bool(wanted.forced)
+
+
 def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: str, to_lang: str, forced: bool,
                               hi: bool, media_type: str, sonarr_series_id: int | None,
                               sonarr_episode_id: int | None, radarr_id: int | None, original_format: bool,

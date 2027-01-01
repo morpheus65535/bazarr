@@ -50,7 +50,7 @@ from subtitles.workflows.rollback import AttemptFiles, normalized
 from subtitles.workflows.steps.embedded import DirectEmbeddedSource, ExtractedSource
 from subtitles.workflows.steps.existing import ExistingSource
 from subtitles.workflows.steps.providers import save_downloaded, search_pool
-from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, source_for,
+from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, intermediate_key, source_for,
                                                  translation_source_language)
 from subtitles.workflows.steps.whisper import WhisperSource
 
@@ -302,10 +302,9 @@ def _reusable_intermediate(ctx: RunContext, attempt: Attempt) -> Artifact | None
     transform = attempt.translate_transform
     if transform is None:
         return None
-    intermediate = ctx.intermediates.get(translation_source_language(transform))
+    key = intermediate_key(translation_source_language(transform), ctx.language.language)
+    intermediate = ctx.intermediates.get(key)
     if intermediate is None or intermediate.source != attempt.source or not os.path.isfile(intermediate.path):
-        return None
-    if bool(intermediate.language.forced) != bool(ctx.language.language.forced):
         return None
     return replace(intermediate, created_paths=[], backups={}, history_action=None, description=None)
 
@@ -326,7 +325,8 @@ def _obtain(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> _Obtained
             if reused is not None:
                 ctx.found_sources.add(attempt.id)
                 logging.debug(f"BAZARR workflow attempt {attempt.id} reuses the translation source {reused.path}")
-                rejected = ctx.intermediate_rejections.get(translation_source_language(attempt.translate_transform))
+                rejected = ctx.intermediate_rejections.get(intermediate_key(
+                    translation_source_language(attempt.translate_transform), ctx.language.language))
                 return _Obtained([reused], reused=True, rejection={reused.path: rejected} if rejected else {})
 
         if attempt.source in ("providers", "whisper"):
@@ -594,10 +594,11 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
                 for path in {source.path, source.subtitle.storage_path or source.path}:
                     files.detach(path)()
                 source = moved
-        if source_language not in ctx.intermediates:
-            ctx.intermediates[source_language] = replace(source, source=attempt.source)
+        key = intermediate_key(source_language, ctx.language.language)
+        if key not in ctx.intermediates:
+            ctx.intermediates[key] = replace(source, source=attempt.source)
             if rejection is not None:
-                ctx.intermediate_rejections[source_language] = rejection
+                ctx.intermediate_rejections[key] = rejection
 
     with translation_limiter.acquire(ctx.job_id), publishing._preserved_job_state(ctx.job_id):
         return translator.apply(ctx, source, step)

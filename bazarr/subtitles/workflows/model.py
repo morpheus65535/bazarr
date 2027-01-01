@@ -231,8 +231,8 @@ class RunContext:
     :ivar previous_subtitles_to_delete: upgrade only: subtitle replaced by the new one.
     :ivar save_mods: mods the providers source applies while saving.
     :ivar language: wanted language being processed, set by the engine before each language.
-    :ivar intermediates: translation source files by code2, reused for other target languages.
-    :ivar intermediate_rejections: what identifies the subtitle of each translation source, by code2, so a rejected
+    :ivar intermediates: translation source files by ``(code2, forced)``, reused for other target languages.
+    :ivar intermediate_rejections: what identifies the subtitle of each source, by the same key, so a rejected
         one is not reused.
     :ivar found_sources: ids of attempts whose source found a subtitle for the current language, even if
         saving or translating it failed. Added by the source steps, cleared by the engine per language.
@@ -269,8 +269,8 @@ class RunContext:
     previous_subtitles_to_delete: str | None = None
     save_mods: tuple[str, ...] = ()
     language: WantedLanguage | None = None
-    intermediates: dict[str, Artifact] = field(default_factory=dict)
-    intermediate_rejections: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    intermediates: dict[tuple[str, bool], Artifact] = field(default_factory=dict)
+    intermediate_rejections: dict[tuple[str, bool], tuple[str | None, str]] = field(default_factory=dict)
     found_sources: set[str] = field(default_factory=set)
     rejected_subtitles: set[tuple[str | None, str]] = field(default_factory=set)
     cleanups: list[Callable[[], None]] = field(default_factory=list)

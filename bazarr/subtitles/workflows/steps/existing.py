@@ -13,7 +13,7 @@ from subzero.language import Language
 
 from app.database import get_sports_subtitles, get_subtitles
 from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext
-from subtitles.workflows.steps.translate import translation_source_language
+from subtitles.workflows.steps.translate import intermediate_key, translation_source_language
 
 
 def _external_files(media_type: MediaType, media_id: int | None) -> list[dict]:
@@ -82,9 +82,8 @@ class ExistingSource:
             return None
         wanted = ctx.language.language
 
-        intermediate = ctx.intermediates.get(source_language)
-        if intermediate is not None and bool(intermediate.language.forced) == bool(wanted.forced) \
-                and os.path.isfile(intermediate.path):
+        intermediate = ctx.intermediates.get(intermediate_key(source_language, wanted))
+        if intermediate is not None and os.path.isfile(intermediate.path):
             ctx.found_sources.add(attempt.id)
             return replace(intermediate, source=attempt.source, created_paths=[], backups={}, history_action=None,
                            description=None)

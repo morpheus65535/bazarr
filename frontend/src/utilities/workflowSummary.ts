@@ -346,23 +346,52 @@ export const coverageWarnings = (
   const warnings: string[] = [];
 
   const never = allTriggers.filter((trigger) => !anywhere.includes(trigger));
-  const onImport = attempts.filter((attempt) =>
-    attempt.triggers.includes("import"),
-  );
-
   // Without any kind of search, each attempt already says it never runs.
   if (never.length > 0 && anywhere.length > 0) {
     warnings.push(`Nothing is searched during ${phrases(never)}.`);
   }
 
   // A subtitle goes missing when the file arrives: a delayed attempt waits.
-  if (
-    onImport.length > 0 &&
-    onImport.every((attempt) => attempt.missingDays > 0)
-  ) {
-    warnings.push(
-      "New files get nothing at import: every attempt that runs then waits for days first.",
+  const isDelayed = (covering: readonly DescribedAttempt[]) => {
+    const onImport = covering.filter((attempt) =>
+      attempt.triggers.includes("import"),
     );
+
+    return (
+      onImport.length > 0 &&
+      onImport.every((attempt) => attempt.missingDays > 0)
+    );
+  };
+  const waiting = listed.filter((code) =>
+    isDelayed(
+      attempts.filter(
+        (attempt) => !isLimited(attempt) || attempt.languages?.includes(code),
+      ),
+    ),
+  );
+  const othersWait = isDelayed(unlimited);
+  const reason = "every attempt that runs then waits for days first.";
+
+  if (
+    (unlimited.length === 0 || othersWait) &&
+    waiting.length === listed.length &&
+    isDelayed(attempts)
+  ) {
+    warnings.push(`New files get nothing at import: ${reason}`);
+  } else {
+    if (othersWait && listed.length > 0) {
+      warnings.push(
+        `Languages other than ${names} get nothing at import: ${reason}`,
+      );
+    }
+
+    if (waiting.length > 0) {
+      const verb = waiting.length === 1 ? "gets" : "get";
+
+      warnings.push(
+        `${joinWords(waiting.map(resolveLanguageName))} ${verb} nothing at import: ${reason}`,
+      );
+    }
   }
 
   if (unlimited.length === 0 && listed.length > 0) {
