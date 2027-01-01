@@ -48,7 +48,7 @@ from subtitles.workflows.limits import translation_limiter
 from subtitles.workflows.model import Artifact, Attempt, RunContext, StepOutcome, Transform, Workflow
 from subtitles.workflows.rollback import AttemptFiles, normalized
 from subtitles.workflows.steps.embedded import DirectEmbeddedSource, ExtractedSource
-from subtitles.workflows.steps.existing import ExistingSource
+from subtitles.workflows.steps.existing import ExistingSource, blocks_download
 from subtitles.workflows.steps.providers import save_downloaded, search_pool
 from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, intermediate_key, source_for,
                                                  translation_source_language)
@@ -336,6 +336,8 @@ def _obtain(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> _Obtained
                 existing = ExistingSource().search(ctx, attempt)
                 if existing is not None:
                     return _use_existing(ctx, existing)
+                if blocks_download(ctx, attempt):
+                    return "miss"
             return _obtain_download(ctx, attempt, files)
         if attempt.source == "existing":
             artifact = ExistingSource().search(ctx, attempt)

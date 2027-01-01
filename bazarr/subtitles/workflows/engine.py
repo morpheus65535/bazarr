@@ -47,7 +47,7 @@ from subtitles.workflows.model import (Artifact, Attempt, HiMode, MediaType, Ori
                                        Transform, WantedLanguage, Workflow)
 from subtitles.workflows.repository import list_workflows, resolve_workflow
 from subtitles.workflows.steps.embedded import EmbeddedSource
-from subtitles.workflows.steps.existing import ExistingSource, has_source_file
+from subtitles.workflows.steps.existing import ExistingSource, blocks_download, has_source_file
 from subtitles.workflows.steps.providers import ProvidersSource, SaveResult, parse_language_object, save_downloaded
 from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, profile_code2,
                                                  translation_source_language)
@@ -665,6 +665,8 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
             existing = ExistingSource().search(ctx, attempt)
             if existing is not None:
                 return SaveResult([replace(existing, source=attempt.source)], False)
+            if blocks_download(ctx, attempt):
+                return SaveResult()
         source = EmbeddedSource() if attempt.source == "embedded" else ProvidersSource()
         downloaded = source.search(ctx, attempt)
     except JobCanceled:

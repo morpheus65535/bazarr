@@ -418,6 +418,8 @@ def test_existing_source_is_translated_and_never_removed(harness, mocker):
         {"code2": "en", "forced": False, "hi": False, "path": str(harness.tmp / "Movie.en.srt"),
          "embedded_track_id": None}])
     mocker.patch("subtitles.embedded._language_from_alpha2", side_effect=lambda code: Language("eng"))
+    # The content of the file is a marker followed through the translation, not a subtitle.
+    mocker.patch("subtitles.workflows.steps.existing.read_text", return_value="mine")
     harness.workflow = _workflow(Attempt(id="x", source="existing", transforms=(_translate(keep=False),)))
 
     results = _run(harness, "fra")

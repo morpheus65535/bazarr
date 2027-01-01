@@ -4,6 +4,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from pathlib import Path
 from collections.abc import Callable
 from pytest_mock import MockerFixture
 from fese.stream import FFprobeSubtitleStream
@@ -13,6 +14,8 @@ import subtitles.embedded as embedded
 import subtitles.pool as pool_module
 from app.jobs_queue import JobCanceled
 from subtitles.tools.translate.main import TranslatedFile
+from subtitles.workflows.steps.existing import blocks_download
+from subtitles.workflows.steps.source_text import read_text, utf8_source
 from subtitles.workflows.steps import whisper as whisper_step
 from subtitles.workflows.steps.translate import source_for
 from subtitles.workflows.model import (Artifact, Attempt, RunContext, ScoreCondition, Transform, WantedLanguage,
@@ -251,6 +254,39 @@ def test_whisper_cannot_make_the_source_of_a_forced_subtitle(mocker: MockerFixtu
 def test_translation_source_follows_the_forced_flag() -> None:
     assert source_for(Language("eng"), Language("fra", forced=True)).forced
     assert not source_for(Language("eng"), Language("fra")).forced
+
+
+@pytest.mark.parametrize("name, content, blocks", [
+    ("Movie.en.srt", b"\x00\x01\x02 not a subtitle", True),
+    ("Movie.en.sub", b"\x00\x00\x01\xba\x44\x00", False),
+])
+def test_an_unreadable_file_is_no_source_and_is_not_overwritten(mocker: MockerFixture, tmp_path: Path, name: str,
+                                                                 content: bytes, blocks: bool) -> None:
+    path = tmp_path / name
+    path.write_bytes(content)
+    mocker.patch(f"{EXISTING}.get_subtitles", return_value=[_row(str(path))])
+    ctx = _context()
+    attempt = Attempt(id="e", source="providers", transforms=(TRANSLATION,))
+
+    assert ExistingSource().search(ctx, attempt) is None
+    assert blocks_download(ctx, attempt) is blocks
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16"])
+def test_a_source_in_any_encoding_is_given_to_the_translator_as_utf8(tmp_path: Path, encoding: str) -> None:
+    content = "1\n00:00:01,000 --> 00:00:02,000\nCafé déjà vu\n"
+    path = tmp_path / "Movie.en.srt"
+    path.write_bytes(content.encode(encoding))
+    original = path.read_bytes()
+
+    assert read_text(str(path), Language("eng")) is not None
+    with utf8_source(str(path), Language("eng")) as source:
+        assert Path(source).name == path.name
+        assert "Café déjà vu" in Path(source).read_text(encoding="utf-8-sig")
+        assert (source == str(path)) is encoding.startswith("utf-8")
+
+    assert path.read_bytes() == original
+    assert Path(source).exists() is encoding.startswith("utf-8")
 
 
 def test_existing_reuses_an_intermediate_of_the_run_without_owning_it(mocker, media_files):

@@ -11,6 +11,7 @@ from languages.custom_lang import CustomLanguage
 from languages.get_languages import alpha2_from_alpha3
 from subtitles.tools.translate.main import TranslatedFile, translate_to_file
 from subtitles.workflows.model import Artifact, MediaType, RunContext, StepOutcome, Transform
+from subtitles.workflows.steps.source_text import utf8_source
 
 #: History action of a translated subtitle.
 TRANSLATED_ACTION = 6
@@ -96,21 +97,24 @@ def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: 
     :return: the translated file with its history description; ``None`` if the translator wrote nothing.
     :raises JobCanceled: if the job is canceled during the translation.
     """
-    translated = translate_to_file(
-        video_path=video_path,
-        source_srt_file=source_srt_file,
-        from_lang=from_lang,
-        to_lang=to_lang,
-        forced=forced,
-        hi=hi,
-        media_type=media_type,
-        sonarr_series_id=sonarr_series_id,
-        sonarr_episode_id=sonarr_episode_id,
-        radarr_id=radarr_id,
-        original_format=original_format,
-        job_id=job_id,
-        sportarr_league_id=sportarr_league_id,
-        sports_event_id=sports_event_id)
+    # Imported here: subtitles.embedded imports the workflow steps.
+    from subtitles.embedded import _language_from_alpha2
+    with utf8_source(source_srt_file, _language_from_alpha2(from_lang)) as readable_file:
+        translated = translate_to_file(
+            video_path=video_path,
+            source_srt_file=readable_file,
+            from_lang=from_lang,
+            to_lang=to_lang,
+            forced=forced,
+            hi=hi,
+            media_type=media_type,
+            sonarr_series_id=sonarr_series_id,
+            sonarr_episode_id=sonarr_episode_id,
+            radarr_id=radarr_id,
+            original_format=original_format,
+            job_id=job_id,
+            sportarr_league_id=sportarr_league_id,
+            sports_event_id=sports_event_id)
     if not translated or not translated.path or translated.history is None:
         return None
     return translated

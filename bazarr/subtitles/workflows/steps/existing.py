@@ -13,7 +13,12 @@ from subzero.language import Language
 
 from app.database import get_sports_subtitles, get_subtitles
 from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext
+from subtitles.workflows.steps.source_text import read_text
 from subtitles.workflows.steps.translate import intermediate_key, translation_source_language
+
+
+#: Extensions a downloaded subtitle can be saved with.
+_DOWNLOADED_EXTENSIONS = frozenset({".srt", ".ass", ".ssa", ".vtt"})
 
 
 def _external_files(media_type: MediaType, media_id: int | None) -> list[dict]:
@@ -58,6 +63,39 @@ def has_source_file(media_type: MediaType, media_id: int | None, code2: str) -> 
     return any(row['code2'] == code2 for row in _external_files(media_type, media_id))
 
 
+def _source_rows(ctx: RunContext, source_language: str) -> list[dict]:
+    """Read the indexed files that could be the translation source of the wanted subtitle.
+
+    :param ctx: run state.
+    :param source_language: code2 of the source language.
+    :return: the rows in that language, forced ones for a forced wanted subtitle and full ones for a full one.
+    """
+    forced = bool(ctx.language.language.forced)
+    return [row for row in _indexed_files(ctx)
+            if row['code2'] == source_language and bool(row['forced']) == forced]
+
+
+def blocks_download(ctx: RunContext, attempt: Attempt) -> bool:
+    """Tell whether downloading a translation source could replace a file that cannot be translated.
+
+    :param ctx: run state.
+    :param attempt: translating attempt for which :meth:`ExistingSource.search` found nothing.
+    :return: ``True`` if the media has an unreadable file in the source language, in a format a download writes.
+    """
+    transform = attempt.translate_transform
+    if transform is None:
+        return False
+    source_language = translation_source_language(transform)
+    if source_language == ctx.language.code2:
+        return False
+    for row in _source_rows(ctx, source_language):
+        if os.path.splitext(row['path'])[1].lower() in _DOWNLOADED_EXTENSIONS:
+            logging.warning(f"BAZARR not downloading a {source_language} subtitle to translate: it could replace "
+                            f"{row['path']}, which cannot be read")
+            return True
+    return False
+
+
 class ExistingSource:
     """Use a subtitle the media already has as the source of the translation."""
 
@@ -89,15 +127,14 @@ class ExistingSource:
                            description=None)
 
         from subtitles.embedded import _language_from_alpha2
-        rows = [row for row in _indexed_files(ctx)
-                if row['code2'] == source_language and bool(row['forced']) == bool(wanted.forced)]
+        language = _language_from_alpha2(source_language)
+        rows = [row for row in _source_rows(ctx, source_language) if read_text(row['path'], language) is not None]
         if not rows:
             logging.debug(f"BAZARR no existing {source_language} subtitle to translate for {ctx.path}")
             return None
         row = min(rows, key=lambda item: (bool(item['hi']) != bool(wanted.hi), item['path']))
         ctx.found_sources.add(attempt.id)
-        language = Language.rebuild(_language_from_alpha2(source_language), forced=bool(row['forced']),
-                                    hi=bool(row['hi']))
+        language = Language.rebuild(language, forced=bool(row['forced']), hi=bool(row['hi']))
         return Artifact(path=row['path'],
                         language=language,
                         source=attempt.source,
