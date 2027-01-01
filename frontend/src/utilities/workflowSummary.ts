@@ -134,24 +134,49 @@ export const translationSourceName = (
     : "the default source language";
 };
 
+// What a synchronization aligns to, as chosen in the subtitle processing
+// settings. Same rules for both engines.
+const describeSync = (subsync: Settings.Subsync | undefined): string => {
+  if (subsync === undefined) {
+    return "Realign the timing of the subtitle.";
+  }
+
+  const realign = "Realign the timing with";
+
+  if (subsync.force_audio) {
+    return subsync.use_original_language
+      ? `${realign} the original language audio track.`
+      : `${realign} the audio track.`;
+  }
+
+  const fallback =
+    "the embedded subtitles, or the audio track if there are none";
+
+  return subsync.use_original_language || subsync.auto_use_original_language
+    ? `${realign} the original language audio track. Without one, it uses ${fallback}.`
+    : `${realign} ${fallback}.`;
+};
+
 /**
  * Describe what a step does, in one sentence.
  *
  * @param step - Transform or final step.
  * @param resolveLanguageName - Code to name lookup.
  * @param defaultSource - Global fallback source language, when known.
+ * @param subsync - Synchronization settings, when known.
  * @returns The sentence.
  */
 export const describeStep = (
   step: Workflow.Transform,
   resolveLanguageName: LanguageNameResolver,
   defaultSource?: string | null,
+  subsync?: Settings.Subsync,
 ): string => {
   switch (step.type) {
     case "translate":
       return `Translate from ${translationSourceName(step, resolveLanguageName, defaultSource)} to the wanted language.`;
     case "sync":
-      return "Realign the timing with the audio track.";
+      return describeSync(subsync);
     case "mods":
       return "Apply the selected subtitle modifications.";
     case "command":

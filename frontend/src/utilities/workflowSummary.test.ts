@@ -138,6 +138,38 @@ describe("workflowSummary", () => {
     expect(stepWarning({ ...step, command: "echo" }, capabilities)).toBeNull();
   });
 
+  it.each([
+    [undefined, "of the subtitle."],
+    [{ force_audio: true }, "with the audio track."],
+    [
+      { force_audio: true, use_original_language: true },
+      "with the original language audio track.",
+    ],
+    [
+      { force_audio: true, auto_use_original_language: true },
+      "with the audio track.",
+    ],
+    [
+      { force_audio: false },
+      "with the embedded subtitles, or the audio track if there are none.",
+    ],
+    [
+      { force_audio: false, auto_use_original_language: true },
+      "with the original language audio track. Without one, it uses the embedded subtitles, or the audio track if there are none.",
+    ],
+  ])("names the synchronization reference of %o", (subsync, ending) => {
+    const step: Workflow.SyncStep = {
+      id: "f1",
+      type: "sync",
+      required: false,
+      maxScore: { episode: null, movie: null, operator: "lte" },
+    };
+
+    expect(describeStep(step, resolve, null, subsync as Settings.Subsync)).toBe(
+      `Realign the timing ${ending}`,
+    );
+  });
+
   it("keeps a modifications step with its own modifications available", () => {
     const capabilities: Workflow.Capabilities = {
       ...workflowCapabilities,

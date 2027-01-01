@@ -22,6 +22,7 @@ import {
   faTriangleExclamation,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { useSystemSettings } from "@/apis/hooks";
 import { Action } from "@/components";
 import { colorOptions } from "@/pages/Settings/SubtitleProcessing/options";
 import { LanguageNameResolver } from "@/utilities/languages";
@@ -102,6 +103,7 @@ const StepCard: FunctionComponent<StepCardProps> = ({
   title,
   warning,
 }) => {
+  const { data: settings } = useSystemSettings();
   const issueFor = (control: WorkflowValidationIssue["control"]) =>
     issues.find((issue) => issue.control === control)?.message;
   const otherIssues = issues.filter(
@@ -423,7 +425,12 @@ const StepCard: FunctionComponent<StepCardProps> = ({
         </Group>
 
         <Text size="sm" c="dimmed">
-          {describeStep(step, resolveLanguageName, defaultSource)}
+          {describeStep(
+            step,
+            resolveLanguageName,
+            defaultSource,
+            settings?.subsync,
+          )}
         </Text>
 
         {warning && (

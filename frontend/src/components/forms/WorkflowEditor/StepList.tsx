@@ -37,7 +37,7 @@ export interface StepListProps {
 
 const addDescriptions: Record<Workflow.TransformType, string> = {
   translate: "Translate the subtitle from another language.",
-  sync: "Realign the timing with the audio track.",
+  sync: "Realign the timing of the subtitle.",
   mods: "Apply subtitle modifications.",
   command: "Run a command on the file.",
 };
