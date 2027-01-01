@@ -307,7 +307,8 @@ def postprocess_subtitles(subtitles_path, media_type, metadata, id):
         event_stream(type='movie', payload=id)
 
         if settings.general.use_plex and settings.plex.update_movie_library:
-            plex_refresh_item(metadata.imdbId, is_movie=True)
+            plex_refresh_item(metadata.imdbId, is_movie=True,
+                              tmdb_id=metadata.tmdbId)
         if settings.general.use_jellyfin and settings.jellyfin.update_movie_library:
             jellyfin_refresh_item(metadata.imdbId, is_movie=True,
                                   tmdb_id=metadata.tmdbId)
