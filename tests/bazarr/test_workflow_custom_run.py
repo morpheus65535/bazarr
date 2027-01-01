@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pytest_mock import MockerFixture
 from subzero.language import Language
 
 import languages.get_languages as get_languages
@@ -18,7 +19,7 @@ from app.jobs_queue import JobCanceled
 from subtitles.tools.translate.main import TranslatedFile
 from subtitles.workflows import custom, engine, finalize
 from subtitles.workflows.limits import translation_limiter
-from subtitles.workflows.model import Attempt, ScoreCondition, Transform, Workflow
+from subtitles.workflows.model import Artifact, Attempt, ScoreCondition, Transform, Workflow
 from subtitles.workflows.steps import sync as sync_step
 
 ENGINE = "subtitles.workflows.engine"
@@ -507,6 +508,26 @@ def test_translating_from_a_custom_language_searches_it(mocker, code2, code3, ex
 
 
 # --- extracted tracks -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("source", ["providers", "whisper"])
+def test_an_existing_source_is_translated_instead_of_a_download(mocker: MockerFixture, source: str) -> None:
+    artifact = Artifact(path="/media/video.en.srt", language=Language("eng"), source="existing", provider=None,
+                        score=None, max_score=360, subtitle=None)
+    mocker.patch.object(custom.ExistingSource, "search", return_value=artifact)
+    download = mocker.patch.object(custom, "_obtain_download")
+    ctx = SimpleNamespace(intermediates={}, rejected_subtitles=set(), save_mods=())
+    attempt = Attempt(id="a", source=source, transforms=(_translate(),))
+
+    obtained = custom._obtain(ctx, attempt, None)
+
+    assert obtained.reused is True
+    assert obtained.artifacts == [artifact]
+    download.assert_not_called()
+
+    ctx.rejected_subtitles.add(("existing", artifact.path))
+    assert custom._obtain(ctx, attempt, None) == "miss"
+    download.assert_not_called()
 
 
 @pytest.fixture

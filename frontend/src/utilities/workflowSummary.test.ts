@@ -280,7 +280,7 @@ describe("workflowSummary", () => {
 
     expect(summary.attempts.map((attempt) => attempt.text)).toEqual([
       "During scheduled searches, for French, after 7 days: search your providers.",
-      "If that fails, during scheduled searches, for French, after 7 days: search your providers for an English subtitle and translate it.",
+      "If that fails, during scheduled searches, for French, after 7 days: search your providers for an English subtitle and translate it. A subtitle you already have in the source language is translated instead of getting a new one.",
     ]);
     expect(summary.finalSteps).toBe(
       "Once found: synchronize it if the score is 90% or lower for episodes and sports and 70% or lower for movies.",

@@ -71,6 +71,8 @@ const triggerShortLabels: Record<Workflow.Trigger, string> = {
 };
 
 const skippedAttempt = "This attempt will be skipped.";
+const existingSourceRule =
+  "A subtitle you already have in the source language is translated instead of getting a new one.";
 const skippedStep = "This step will be skipped.";
 const noSourceLanguage = "No source language is selected for the translation.";
 
@@ -747,6 +749,9 @@ export const summarizeWorkflow = (
     const rules = [
       onlyIfNoSourceRule(attempt, workflow, options),
       whisperLastResortRule(attempt),
+      translate && ["providers", "whisper"].includes(attempt.source)
+        ? existingSourceRule
+        : null,
       attempt.triggers.length === 0
         ? "It never runs: no kind of search is selected."
         : null,
@@ -975,6 +980,10 @@ export const defaultAttemptRules = (
 
   if (onlyIf !== null) {
     rules.push(onlyIf);
+  }
+
+  if (translate && attempt.source === "providers") {
+    rules.push(existingSourceRule);
   }
 
   if (translate) {

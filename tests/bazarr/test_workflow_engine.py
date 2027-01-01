@@ -13,7 +13,7 @@ from app.jobs_queue import JobCanceled
 from constants import HI_EXCLUDED
 from subtitles.tools.translate.main import TranslatedFile
 from subtitles.workflows import engine, finalize
-from subtitles.workflows.model import (DEFAULT_WORKFLOW_ID, Artifact, RunContext, ScoreCondition, Transform,
+from subtitles.workflows.model import (DEFAULT_WORKFLOW_ID, Artifact, Attempt, RunContext, ScoreCondition, Transform,
                                        Workflow)
 from subtitles.workflows.steps import sync as sync_step
 
@@ -92,6 +92,7 @@ def run(mocker, monkeypatch):
         save=mocker.patch(f"{PROVIDERS}.save_subtitles", side_effect=save),
         blacklist=mocker.patch(f"{PROVIDERS}.blacklist_subtitle"),
         translate=mocker.patch(f"{TRANSLATE}.translate_to_file", return_value=_translated()),
+        existing=mocker.patch.object(engine.ExistingSource, "search", return_value=None),
         find_source=mocker.patch(f"{EMBEDDED}.find_embedded_fallback_source", return_value=None),
         extract=mocker.patch(f"{EMBEDDED}.extract_and_translate_embedded_fallback", return_value=_translated()),
         process=mocker.patch("subtitles.processing.process_subtitle",
@@ -291,6 +292,28 @@ def test_downloaded_translation_source_is_yielded_then_its_translation(run, capl
     assert "BAZARR translating fallback subtitle en to fr" in caplog.text
     # The source counts as saved: the run ends normally.
     run.region.region.backend.sync.assert_called_once()
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["translated", "translation fails"])
+def test_an_existing_source_is_translated_instead_of_a_download(run: SimpleNamespace, fails: bool) -> None:
+    artifact = Artifact(path="/media/Movie.en.srt", language=Language("eng"), source="existing", provider=None,
+                        score=None, max_score=120, subtitle=None)
+
+    def find(ctx: RunContext, attempt: Attempt) -> Artifact:
+        ctx.found_sources.add(attempt.id)
+        return artifact
+
+    run.existing.side_effect = find
+    if fails:
+        run.translate.side_effect = RuntimeError("quota")
+
+    assert _names(_run()) == ([] if fails else ["translation:/media/Movie.fr.srt:providers-translate:60"])
+
+    # Only the wanted language is searched: neither the source nor its embedded track is obtained again.
+    assert _searched(run) == [(run.pool, "fra")]
+    run.save.assert_not_called()
+    run.find_source.assert_not_called()
+    assert run.translate.call_args.kwargs["source_srt_file"] == "/media/Movie.en.srt"
 
 
 @pytest.mark.parametrize("error", [RuntimeError("quota"), None], ids=["raised", "nothing written"])

@@ -315,12 +315,16 @@ def _obtain(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> _Obtained
                 return _Obtained([reused], reused=True, rejection={reused.path: rejected} if rejected else {})
 
         if attempt.source in ("providers", "whisper"):
+            if attempt.translate_transform is not None:
+                # A subtitle the media already has is translated: a download would replace it. One rejected by a
+                # required step is not replaced either.
+                existing = ExistingSource().search(ctx, attempt)
+                if existing is not None:
+                    return _use_existing(ctx, existing)
             return _obtain_download(ctx, attempt, files)
         if attempt.source == "existing":
             artifact = ExistingSource().search(ctx, attempt)
-            if artifact is None or ("existing", artifact.path) in ctx.rejected_subtitles:
-                return "miss"
-            return _Obtained([artifact], reused=True, rejection={artifact.path: ("existing", artifact.path)})
+            return "miss" if artifact is None else _use_existing(ctx, artifact)
         return _obtain_embedded(ctx, attempt, files)
     except JobCanceled:
         raise
@@ -328,6 +332,19 @@ def _obtain(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> _Obtained
         logging.exception(f'BAZARR Error obtaining subtitles for this file {ctx.path} with workflow attempt '
                           f'{attempt.id}: {e}')
         return "failed"
+
+
+def _use_existing(ctx: RunContext, artifact: Artifact) -> _Obtained | AttemptStatus:
+    """Give a subtitle the media already has to the attempt, which neither records nor removes it.
+
+    :param ctx: run state.
+    :param artifact: the existing file.
+    :return: the file, or ``miss`` if a required step rejected it earlier in the run.
+    """
+    rejection = ("existing", artifact.path)
+    if rejection in ctx.rejected_subtitles:
+        return "miss"
+    return _Obtained([artifact], reused=True, rejection={artifact.path: rejection})
 
 
 def _obtain_download(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> _Obtained | AttemptStatus:

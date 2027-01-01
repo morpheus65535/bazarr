@@ -30,7 +30,7 @@ import os
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 import subliminal
@@ -60,6 +60,7 @@ from subtitles.workflows.steps import command as command_step
 from subtitles.workflows.steps import mods as mods_step
 from subtitles.workflows.steps import sync as sync_step
 from subtitles.workflows.steps.embedded import EXTRACTED_ACTION, EmbeddedSource
+from subtitles.workflows.steps.existing import ExistingSource
 from subtitles.workflows.steps.providers import (ProvidersSource, SaveResult, parse_language_object,
                                                  save_downloaded)
 from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, profile_code2,
@@ -646,6 +647,11 @@ def _obtain(ctx: RunContext, attempt: Attempt) -> SaveResult:
             with _preserved_job_state(ctx.job_id):
                 artifacts = EmbeddedSource().fetch(ctx, attempt)
             return SaveResult(artifacts, bool(artifacts))
+        if attempt.translate_transform is not None:
+            # A subtitle the media already has is translated: a download would replace it.
+            existing = ExistingSource().search(ctx, attempt)
+            if existing is not None:
+                return SaveResult([replace(existing, source=attempt.source)], False)
         source = EmbeddedSource() if attempt.source == "embedded" else ProvidersSource()
         downloaded = source.search(ctx, attempt)
     except JobCanceled:
