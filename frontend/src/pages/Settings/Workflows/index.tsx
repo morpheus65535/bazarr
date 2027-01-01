@@ -5,21 +5,11 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  Alert,
-  Button,
-  Container,
-  Group,
-  Loader,
-  Stack,
-  Text,
-} from "@mantine/core";
-import { useDocumentTitle } from "@mantine/hooks";
+import { Alert, Button, Group, Loader, Stack, Text } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { showNotification } from "@mantine/notifications";
 import { isAxiosError } from "axios";
 import { isEqual } from "lodash";
-import { useInstanceName } from "@/apis/hooks/site";
 import {
   getWorkflowValidationErrors,
   useCreateWorkflow,
@@ -37,10 +27,10 @@ import {
 } from "@/components/forms/WorkflowEditor/workflowDraft";
 import { DefaultWorkflowId } from "@/constants";
 import { notification } from "@/modules/task";
-import { Section } from "@/pages/Settings/components";
+import { Layout, Section } from "@/pages/Settings/components";
 import { useEnabledLanguages } from "@/utilities/languages";
-import { usePrompt } from "@/utilities/routers";
 import { createActionId, editActionId, viewDefaultActionId } from "./actionIds";
+import DefaultWorkflows from "./DefaultWorkflows";
 import WorkflowsList from "./WorkflowsList";
 
 const noErrors: readonly Workflow.ValidationError[] = [];
@@ -90,13 +80,6 @@ const SettingsWorkflowsView: FunctionComponent = () => {
   const [isDraftDirty, setDraftDirty] = useState(false);
   const sessionCountRef = useRef(0);
   const returnFocusRef = useRef<string | null>(null);
-
-  useDocumentTitle(`Workflows - ${useInstanceName()} (Settings)`);
-
-  usePrompt(
-    session !== null && isDraftDirty,
-    "You have an unsaved workflow edit, are you sure you want to leave?",
-  );
 
   const nextKey = useCallback(() => {
     sessionCountRef.current += 1;
@@ -414,19 +397,27 @@ const SettingsWorkflowsView: FunctionComponent = () => {
   };
 
   return (
-    <Container size="xl" mx={0} py="xs">
+    <Layout
+      name="Workflows"
+      isEditorActive={session !== null}
+      isDraftDirty={isDraftDirty}
+      draftMessage="You have an unsaved workflow edit, are you sure you want to leave?"
+    >
       {session ? (
         renderEditor(session)
       ) : (
-        <Section header="Subtitle Workflows">
-          <Text size="sm" c="dimmed">
-            A workflow is how Bazarr gets a subtitle. Choose one for each
-            series, movie or league.
-          </Text>
-          {renderList()}
-        </Section>
+        <>
+          <Section header="Subtitle Workflows">
+            <Text size="sm" c="dimmed">
+              A workflow is how Bazarr gets a subtitle. Choose one for each
+              series, movie or league.
+            </Text>
+            {renderList()}
+          </Section>
+          <DefaultWorkflows></DefaultWorkflows>
+        </>
       )}
-    </Container>
+    </Layout>
   );
 };
 

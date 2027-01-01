@@ -24,6 +24,8 @@ interface Props {
   isEditorActive?: boolean;
   /** True when that editor holds changes that have not been applied yet. */
   isDraftDirty?: boolean;
+  /** Asked when leaving would lose the editor draft. */
+  draftMessage?: string;
 }
 
 const Layout: FunctionComponent<Props> = (props) => {
@@ -32,6 +34,7 @@ const Layout: FunctionComponent<Props> = (props) => {
     name,
     isEditorActive = false,
     isDraftDirty = false,
+    draftMessage = "You have an unsaved profile edit, are you sure you want to leave?",
   } = props;
 
   const { data: settings, isLoading } = useSystemSettings();
@@ -107,7 +110,7 @@ const Layout: FunctionComponent<Props> = (props) => {
     isLeaveBlocked,
     totalStagedCount > 0
       ? `You have ${totalStagedCount} unsaved changes, are you sure you want to leave?`
-      : "You have an unsaved profile edit, are you sure you want to leave?",
+      : draftMessage,
   );
 
   // Wait for the unsaved-changes unload listener to be removed before reloading.

@@ -18,11 +18,7 @@ import {
 } from "@/pages/Settings/components";
 import { enabledLanguageKey, languageProfileKey } from "@/pages/Settings/keys";
 import { useStagedValues } from "@/pages/Settings/utilities/FormValues";
-import {
-  LanguageSelector,
-  ProfileSelector,
-  WorkflowSelector,
-} from "./components";
+import { LanguageSelector, ProfileSelector } from "./components";
 import { createEnhancedProfile } from "./profileModel";
 import ProfilesList from "./ProfilesList";
 import { useLatestEnabledLanguages } from "./useLatestLanguages";
@@ -223,13 +219,9 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
         </Message>
       </Section>
       <Section
-        header="Default Profiles and Workflows For Newly Added Shows"
-        summary="Apply a language profile and a subtitle workflow automatically to new content"
+        header="Default Profiles For Newly Added Shows"
+        summary="Apply a language profile automatically to new content"
       >
-        <Message>
-          New content always gets the workflow selected below, whether or not a
-          default profile is enabled. A matching workflow tag takes precedence.
-        </Message>
         <Check
           label="Series"
           settingKey="settings-general-serie_default_enabled"
@@ -245,10 +237,6 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
             settingKey="settings-general-serie_default_profile"
           ></ProfileSelector>
         </CollapseBox>
-        <WorkflowSelector
-          label="Series workflow"
-          settingKey="settings-general-serie_default_workflow"
-        ></WorkflowSelector>
 
         <Check
           label="Movies"
@@ -265,10 +253,6 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
             settingKey="settings-general-movie_default_profile"
           ></ProfileSelector>
         </CollapseBox>
-        <WorkflowSelector
-          label="Movies workflow"
-          settingKey="settings-general-movie_default_workflow"
-        ></WorkflowSelector>
 
         {settings?.general.use_sportarr && (
           <>
@@ -288,10 +272,6 @@ const ProfilesSections: FunctionComponent<ProfilesSectionsProps> = ({
                 settingKey="settings-general-league_default_profile"
               ></ProfileSelector>
             </CollapseBox>
-            <WorkflowSelector
-              label="Leagues workflow"
-              settingKey="settings-general-league_default_workflow"
-            ></WorkflowSelector>
           </>
         )}
       </Section>

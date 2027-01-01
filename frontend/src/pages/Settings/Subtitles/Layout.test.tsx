@@ -35,12 +35,13 @@ describe("SettingsSubtitlesLayout", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the three tab labels", () => {
+  it("renders the four tab labels", () => {
     mountAt("/settings/subtitles/files");
 
     expect(screen.getByText("Files")).toBeInTheDocument();
     expect(screen.getByText("Search")).toBeInTheDocument();
     expect(screen.getByText("Processing")).toBeInTheDocument();
+    expect(screen.getByText("Workflows")).toBeInTheDocument();
   });
 
   it("navigates to the clicked tab's nested route", async () => {

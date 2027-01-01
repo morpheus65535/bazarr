@@ -6,6 +6,7 @@ const tabs: readonly SegmentedTab[] = [
   { value: "files", label: "Files" },
   { value: "search", label: "Search" },
   { value: "processing", label: "Processing" },
+  { value: "workflows", label: "Workflows" },
 ];
 
 const SettingsSubtitlesLayout: FunctionComponent = () => {

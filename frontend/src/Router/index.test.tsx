@@ -219,11 +219,15 @@ describe("Workflow routes", () => {
     vi.clearAllMocks();
   });
 
-  it("lists the workflows page in the settings", () => {
-    const route = getSettingsRoutes().find((item) => item.path === "workflows");
+  it("has the workflows page as a tab of the subtitles settings", () => {
+    const routes = getSettingsRoutes();
+    const subtitles = routes.find((item) => item.path === "subtitles");
+    const tab = (subtitles?.children as CustomRouteObject[] | undefined)?.find(
+      (item) => item.path === "workflows",
+    );
 
-    expect(route?.name).toBe("Workflows");
-    expect(route?.hidden).toBeUndefined();
+    expect(tab?.name).toBe("Workflows");
+    expect(routes.map((item) => item.path)).not.toContain("workflows");
   });
 
   it("has a page for every setting link of the default workflow", () => {

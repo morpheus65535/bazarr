@@ -355,11 +355,6 @@ const useRoutes = (): CustomRouteObject[] => {
                 ],
               },
               {
-                path: "workflows",
-                name: "Workflows",
-                element: <SettingsWorkflowsView></SettingsWorkflowsView>,
-              },
-              {
                 path: "providers",
                 name: "Providers",
                 element: <SettingsProvidersLayout></SettingsProvidersLayout>,
@@ -442,6 +437,12 @@ const useRoutes = (): CustomRouteObject[] => {
                     element: (
                       <SettingsSubtitleProcessingView></SettingsSubtitleProcessingView>
                     ),
+                  },
+                  {
+                    path: "workflows",
+                    name: "Workflows",
+                    hidden: true,
+                    element: <SettingsWorkflowsView></SettingsWorkflowsView>,
                   },
                   {
                     path: "general",
