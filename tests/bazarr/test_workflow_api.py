@@ -371,4 +371,4 @@ def test_capabilities(client: FlaskClient) -> None:
     assert set(response.json['sources']) == {'providers', 'embedded', 'whisper', 'existing'}
     assert set(response.json['transforms']) == {'translate', 'sync', 'mods', 'command'}
     assert response.json['sources']['providers'] == {'available': False,
-                                                     'reason': 'No online subtitle provider is enabled.'}
+                                                     'reason': 'No subtitle provider is available.'}

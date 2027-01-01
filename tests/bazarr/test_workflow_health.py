@@ -152,7 +152,7 @@ def test_real_availability_is_used(db: Session, general: SimpleNamespace, monkey
 
     assert health._workflow_issues() == [{
         "object": "Subtitle workflow: Anime",
-        "issue": "No online subtitle provider is enabled. This attempt will be skipped. "
+        "issue": "No subtitle provider is available. This attempt will be skipped. "
                  "No command is set. This step will be skipped."}]
 
 

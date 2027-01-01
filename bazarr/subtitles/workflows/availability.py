@@ -98,7 +98,7 @@ def source_availability(attempt: Attempt, workflow: Workflow) -> Availability:
         else:
             usable = enabled - _LOCAL_PROVIDERS
         if not usable:
-            return Availability("No online subtitle provider is enabled.")
+            return Availability("No subtitle provider is available.")
     elif attempt.source == "whisper":
         if "whisperai" not in enabled:
             return Availability("Whisper is not enabled.")
