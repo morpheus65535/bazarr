@@ -215,7 +215,8 @@ def test_mods_rename_updates_the_artifact(monkeypatch: pytest.MonkeyPatch) -> No
     assert outcome.artifact.created_paths == ["/media/video.en.new.srt"]
     assert outcome.artifact.language.hi is False
     assert calls == [{"language": "en", "subtitle_path": "/media/video.en.srt", "mods": ["remove_HI"],
-                      "video_path": "/media/video.mkv", "in_place": False}]
+                      "video_path": "/media/video.mkv", "in_place": False,
+                      "keep_existing": True}]
 
 
 def test_mods_failure(monkeypatch: pytest.MonkeyPatch) -> None:

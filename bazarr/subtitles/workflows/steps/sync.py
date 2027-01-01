@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable
 
 from app.config import settings, sync_checker
+from app.jobs_queue import running_job_id
 from languages.get_languages import alpha2_from_alpha3
 from subliminal_patch.subtitle import Subtitle
 from subtitles.sync import perform_sync, sync_subtitles
@@ -169,14 +170,16 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
         return StepOutcome("skipped", artifact)
 
     code3, forced, hi = language_details(artifact)
-    with sync_limiter.acquire(ctx.job_id):
+    # After a queued synchronization, this step runs in that job and not in the one of the run.
+    job_id = running_job_id.get() or ctx.job_id
+    with sync_limiter.acquire(job_id):
         status = perform_sync(video_path=ctx.path,
                               srt_path=artifact.path,
                               srt_lang=alpha2_from_alpha3(code3),
                               forced=forced,
                               hi=hi,
                               percent_score=percent_score(artifact.score, artifact.max_score),
-                              job_id=ctx.job_id,
+                              job_id=job_id,
                               apply_global_threshold=not custom,
                               enabled_by_workflow=custom,
                               **media_ids(ctx))

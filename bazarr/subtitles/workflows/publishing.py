@@ -14,14 +14,14 @@ caller.
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from subliminal_patch.subtitle import Subtitle
 
 from app.config import get_array_from, settings, sync_checker
 from app.database import TableEpisodes, TableMovies, TableShows, TableSportsEvents, database, select
-from app.jobs_queue import jobs_queue
+from app.jobs_queue import jobs_queue, running_job_id
 from languages.get_languages import alpha2_from_alpha3, language_from_alpha3
 from subtitles.utils import _get_download_code3, _get_scores
 from utilities.analytics import event_tracker
@@ -207,7 +207,7 @@ def process_download(ctx: RunContext, artifact: Artifact, final_steps: bool = Tr
 
     current = artifact
     if final_steps:
-        pending, current = _run_final_steps(ctx, artifact, _publish, steps=steps)
+        pending, current = run_final_steps_and_file(ctx, artifact, _publish, steps=steps)
         if pending is None and stop_on_failure:
             return Processed(None, failed=True, artifact=current)
     else:
@@ -300,7 +300,7 @@ def process_produced(ctx: RunContext, attempt: Attempt, artifact: Artifact,
         """
         finalize.publish(ctx.media_type, ctx.path, metadata, subtitle_path=final.path, language=language_name)
 
-    pending, current = _run_final_steps(ctx, artifact, _publish, steps=steps)
+    pending, current = run_final_steps_and_file(ctx, artifact, _publish, steps=steps)
     if pending is None and stop_on_failure:
         return Processed(None, failed=True, artifact=current)
     hearing_impaired = bool(language.hi)
@@ -412,13 +412,13 @@ def run_final_steps(ctx: RunContext, artifact: Artifact, publish: Publisher,
     :return: the pending publication to run after the recording, or ``None`` if a required step failed: nothing
         is published then.
     """
-    return _run_final_steps(ctx, artifact, publish, overrides, hand_off)[0]
+    return run_final_steps_and_file(ctx, artifact, publish, overrides, hand_off)[0]
 
 
-def _run_final_steps(ctx: RunContext, artifact: Artifact, publish: Publisher,
-                     overrides: Mapping[str, StepRunner] | None = None, hand_off: HandOff | None = None,
-                     steps: tuple[Transform, ...] | None = None) -> tuple[finalize.PendingPublication | None,
-                                                                          Artifact]:
+def run_final_steps_and_file(
+        ctx: RunContext, artifact: Artifact, publish: Publisher, overrides: Mapping[str, StepRunner] | None = None,
+        hand_off: HandOff | None = None,
+        steps: tuple[Transform, ...] | None = None) -> tuple[finalize.PendingPublication | None, Artifact]:
     """Body of :func:`run_final_steps`, also returning the subtitle after the steps that ran before the recording.
 
     :param ctx: run state, with the media ids filled.
@@ -495,6 +495,8 @@ def _run_then_publish(ctx: RunContext, artifact: Artifact, steps: tuple[Transfor
     :return: None
     """
     current = artifact
+    # A copy: other languages of the run still use the context.
+    ctx = replace(ctx, recorded=True)
     try:
         for step in steps:
             current = _apply_step(ctx, current, step, overrides).artifact
@@ -529,7 +531,7 @@ def _apply_step(ctx: RunContext, artifact: Artifact, step: Transform,
         return StepOutcome("skipped", artifact)
     runner = (overrides or {}).get(step.type) or _TRANSFORMS[step.type]
     if step.type == "sync":
-        with _preserved_job_state(ctx.job_id):
+        with _preserved_job_state(running_job_id.get() or ctx.job_id):
             return runner(ctx, artifact, step)
     return runner(ctx, artifact, step)
 

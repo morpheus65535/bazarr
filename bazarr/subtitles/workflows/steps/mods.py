@@ -43,7 +43,8 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
 
     try:
         path = subtitles_apply_mods(language=_mods_code2(artifact.language), subtitle_path=artifact.path,
-                                    mods=mods, video_path=ctx.path, in_place=artifact.temporary)
+                                    mods=mods, video_path=ctx.path,
+                                    in_place=artifact.temporary or ctx.recorded, keep_existing=True)
     except Exception as e:
         logging.exception(f'BAZARR Error applying modifications to this subtitle file: {artifact.path}')
         return StepOutcome("failed", artifact, str(e))

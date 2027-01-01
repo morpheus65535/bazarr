@@ -313,8 +313,10 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     if sub.mods is None:
         # An invalid file is saved without modifications and none are applied afterwards.
         overrides["mods"] = _skip_step
-    pending = publishing.run_final_steps(ctx, artifact, _publish_upload, overrides=overrides,
-                                         hand_off=_queue_upload_sync)
+    pending, final = publishing.run_final_steps_and_file(ctx, artifact, _publish_upload, overrides=overrides,
+                                                         hand_off=_queue_upload_sync)
+    # A step may have renamed the file.
+    subtitle_path = final.path
 
     try:
         if media_type == 'series':

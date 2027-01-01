@@ -115,10 +115,11 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
                          audio_language_code2=alpha2_from_language(ctx.audio_language),
                          audio_language_code3=alpha3_from_language(ctx.audio_language),
                          score=to_percent(artifact.score, artifact.max_score),
-                         subtitle_id=subtitle.id if subtitle is not None else None,
-                         provider=subtitle.provider_name if subtitle is not None else artifact.provider,
-                         uploader=subtitle.uploader if subtitle is not None else None,
-                         release_info=subtitle.release_info if subtitle is not None else None,
+                         # A missing value is an empty one: None would reach the command as a text.
+                         subtitle_id=subtitle.id if subtitle is not None else "",
+                         provider=(subtitle.provider_name if subtitle is not None else artifact.provider) or "",
+                         uploader=(subtitle.uploader if subtitle is not None else None) or "",
+                         release_info=(subtitle.release_info if subtitle is not None else None) or "",
                          series_id=series_id,
                          episode_id=episode_id,
                          apply_global_threshold=is_default and ctx.origin != "upload")

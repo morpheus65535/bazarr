@@ -268,6 +268,8 @@ class RunContext:
     providers_available: bool = True
     previous_subtitles_to_delete: str | None = None
     save_mods: tuple[str, ...] = ()
+    #: The result is recorded: the following steps must not rename its file.
+    recorded: bool = False
     language: WantedLanguage | None = None
     intermediates: dict[tuple[str, bool], Artifact] = field(default_factory=dict)
     intermediate_rejections: dict[tuple[str, bool], tuple[str | None, str]] = field(default_factory=dict)
