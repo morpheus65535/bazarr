@@ -81,7 +81,8 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
     """Run the command of a step on an artifact.
 
     The default workflow keeps the global enable setting and score thresholds, except that an upload has no
-    threshold. A custom workflow's score condition is checked by the engine only. Errors building the command or setting permissions are not caught.
+    threshold. A custom workflow's score condition is checked by the engine only. Errors building
+    the command or setting permissions are not caught.
 
     :param ctx: run state.
     :param artifact: file given to the command.

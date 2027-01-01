@@ -430,7 +430,7 @@ def test_sports_embedded_translation_fallback_keeps_the_sports_ids(mocker):
 
     _run_sports_search()
 
-    ctx.find_source.assert_called_once_with(ctx.video, "en", "sports")
+    ctx.find_source.assert_called_once_with(ctx.video, "en", "sports", False)
     kwargs = ctx.extract.call_args.kwargs
     assert kwargs["media_type"] == "sports"
     assert (kwargs["sportarr_league_id"], kwargs["sports_event_id"]) == (5, 11)

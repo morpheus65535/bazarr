@@ -4,6 +4,8 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from collections.abc import Callable
+from pytest_mock import MockerFixture
 from fese.stream import FFprobeSubtitleStream
 from subzero.language import Language
 
@@ -11,6 +13,8 @@ import subtitles.embedded as embedded
 import subtitles.pool as pool_module
 from app.jobs_queue import JobCanceled
 from subtitles.tools.translate.main import TranslatedFile
+from subtitles.workflows.steps import whisper as whisper_step
+from subtitles.workflows.steps.translate import source_for
 from subtitles.workflows.model import (Artifact, Attempt, RunContext, ScoreCondition, Transform, WantedLanguage,
                                        Workflow)
 from subtitles.workflows.steps.embedded import DirectEmbeddedSource, EmbeddedSource, source_tracks, wanted_tracks
@@ -224,6 +228,31 @@ def test_existing_never_uses_only_a_forced_file_for_a_full_target(mocker, media_
     assert ctx.found_sources == set()
 
 
+def test_existing_never_translates_a_full_file_into_a_forced_one(mocker: MockerFixture,
+                                                                 media_files: Callable[[str], str]) -> None:
+    full = media_files("Movie.en.srt")
+    mocker.patch(f"{EXISTING}.get_subtitles", return_value=[_row(full)])
+    ctx = _context(language=Language("fra", forced=True))
+    ctx.intermediates["en"] = Artifact(path=full, language=Language("eng"), source="providers", provider="prov",
+                                       score=90, max_score=120, subtitle=None)
+
+    assert ExistingSource().search(ctx, Attempt(id="e", source="existing", transforms=(TRANSLATION,))) is None
+
+
+def test_whisper_cannot_make_the_source_of_a_forced_subtitle(mocker: MockerFixture) -> None:
+    mocker.patch.object(whisper_step, "get_whisper_pool", return_value="pool")
+    download = mocker.patch.object(whisper_step, "download_best_subtitles")
+    ctx = _context(language=Language("fra", forced=True))
+
+    assert WhisperSource().search(ctx, Attempt(id="w", source="whisper", transforms=(TRANSLATION,))) is None
+    download.assert_not_called()
+
+
+def test_translation_source_follows_the_forced_flag() -> None:
+    assert source_for(Language("eng"), Language("fra", forced=True)).forced
+    assert not source_for(Language("eng"), Language("fra")).forced
+
+
 def test_existing_reuses_an_intermediate_of_the_run_without_owning_it(mocker, media_files):
     get = mocker.patch(f"{EXISTING}.get_subtitles")
     path = media_files("Movie.en.srt")
@@ -324,7 +353,7 @@ def test_source_tracks_use_forced_only_for_a_forced_target():
     tracks = [_track(1, alpha3="eng", forced=True), _track(2, alpha3="eng"), _track(3)]
 
     assert [t.index for t in source_tracks(tracks, Language("eng"), Language("fra"))] == [2]
-    assert [t.index for t in source_tracks(tracks, Language("eng"), Language("fra", forced=True))] == [1, 2]
+    assert [t.index for t in source_tracks(tracks, Language("eng"), Language("fra", forced=True))] == [1]
 
 
 # --- direct embedded source -----------------------------------------------------------------------------------

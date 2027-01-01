@@ -223,7 +223,7 @@ def test_generate_subtitles_uses_embedded_fallback_when_providers_miss(mocker):
 
     _run_fallback_search()
 
-    ctx.find_source.assert_called_once_with(ctx.video, "en", "movie")
+    ctx.find_source.assert_called_once_with(ctx.video, "en", "movie", False)
     ctx.extract.assert_called_once_with(
         subtitles_id=7,
         video_path="/media/Movie.mkv",
@@ -296,7 +296,7 @@ def test_generate_subtitles_skips_fallback_when_no_source_is_available(mocker):
 
     _run_fallback_search()
 
-    ctx.find_source.assert_called_once_with(ctx.video, "en", "movie")
+    ctx.find_source.assert_called_once_with(ctx.video, "en", "movie", False)
     ctx.extract.assert_not_called()
     ctx.save.assert_not_called()
     ctx.translate.assert_not_called()

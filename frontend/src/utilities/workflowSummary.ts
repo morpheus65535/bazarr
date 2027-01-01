@@ -346,10 +346,23 @@ export const coverageWarnings = (
   const warnings: string[] = [];
 
   const never = allTriggers.filter((trigger) => !anywhere.includes(trigger));
+  const onImport = attempts.filter((attempt) =>
+    attempt.triggers.includes("import"),
+  );
 
   // Without any kind of search, each attempt already says it never runs.
   if (never.length > 0 && anywhere.length > 0) {
     warnings.push(`Nothing is searched during ${phrases(never)}.`);
+  }
+
+  // A subtitle goes missing when the file arrives: a delayed attempt waits.
+  if (
+    onImport.length > 0 &&
+    onImport.every((attempt) => attempt.missingDays > 0)
+  ) {
+    warnings.push(
+      "New files get nothing at import: every attempt that runs then waits for days first.",
+    );
   }
 
   if (unlimited.length === 0 && listed.length > 0) {

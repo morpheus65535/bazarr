@@ -60,7 +60,7 @@ from subtitles.workflows.steps import command as command_step
 from subtitles.workflows.steps import mods as mods_step
 from subtitles.workflows.steps import sync as sync_step
 from subtitles.workflows.steps.embedded import EXTRACTED_ACTION, EmbeddedSource
-from subtitles.workflows.steps.existing import ExistingSource
+from subtitles.workflows.steps.existing import ExistingSource, has_source_file
 from subtitles.workflows.steps.providers import (ProvidersSource, SaveResult, parse_language_object,
                                                  save_downloaded)
 from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, profile_code2,
@@ -226,7 +226,7 @@ def _run_download(path: str, languages: Any, audio_language: str | None, scene_n
                 logging.debug(f"BAZARR the workflow {workflow.name} has no providers attempt for this upgrade")
                 return None
     elif not providers:
-        if not runs_without_providers(workflow):
+        if not runs_without_providers(workflow) and not _has_file_to_translate(workflow, media_type, media_id):
             logging.info("BAZARR All providers are throttled")
             return None
         logging.debug("BAZARR All providers are throttled: only the steps that need no provider will run")
@@ -520,19 +520,43 @@ def runs_without_providers(workflow: Workflow) -> bool:
     return False
 
 
+def _translating_providers_attempts(workflow: Workflow) -> list[Attempt]:
+    """Return the providers attempts of a workflow which translate.
+
+    :param workflow: workflow to check.
+    :return: the attempts: they need no provider for a media that has the source subtitle.
+    """
+    return [attempt for attempt in workflow.attempts
+            if attempt.source == "providers" and attempt.translate_transform is not None]
+
+
+def _has_file_to_translate(workflow: Workflow, media_type: MediaType, media_id: int | None) -> bool:
+    """Tell whether the default workflow has a subtitle file of this media to translate.
+
+    :param workflow: default workflow of the run.
+    :param media_type: series, movie or sports.
+    :param media_id: id of the media, if known.
+    :return: ``True`` if the run can do something without a provider.
+    """
+    return any(has_source_file(media_type, media_id, translation_source_language(attempt.translate_transform))
+               for attempt in _translating_providers_attempts(workflow))
+
+
 def can_run_without_providers(origin: Origin, media_type: MediaType) -> bool:
     """Tell whether a search can do anything while no provider is enabled and unthrottled.
 
     Callers looping over many media use it to stop when nothing can run, as they did before any search could run
     without a provider. Besides the default workflow, a custom workflow with an ``embedded`` or ``existing``
-    attempt needs no provider, for the origins that follow the workflow of the media. An upgrade of a custom
+    attempt, or one translating, needs no provider, for the origins that follow the workflow of the media. An
+    upgrade of a custom
     workflow only searches the providers.
 
     :param origin: what starts the searches.
     :param media_type: series, movie or sports.
     :return: ``True`` if at least one attempt may run without a provider.
     """
-    if runs_without_providers(build_default_workflow(origin, media_type, fallback_allowed=False)):
+    default = build_default_workflow(origin, media_type, fallback_allowed=False)
+    if runs_without_providers(default) or _translating_providers_attempts(default):
         return True
     if origin == "upgrade" or not uses_media_workflow(origin):
         return False
@@ -541,7 +565,19 @@ def can_run_without_providers(origin: Origin, media_type: MediaType) -> bool:
     except Exception:
         logging.exception('BAZARR unable to read the subtitle workflows')
         return False
-    return any(attempt.source in ("embedded", "existing") for workflow in workflows for attempt in workflow.attempts)
+    return any(attempt.source in ("embedded", "existing") or attempt.translate_transform is not None
+               for workflow in workflows for attempt in workflow.attempts)
+
+
+def _translates_an_existing_file(ctx: RunContext, attempt: Attempt) -> bool:
+    """Tell whether a providers attempt of the default workflow translates a subtitle the media already has.
+
+    :param ctx: run state, with its current language.
+    :param attempt: applicable attempt.
+    :return: ``True`` if it needs no provider for this language.
+    """
+    return (attempt.source == "providers" and attempt.translate_transform is not None
+            and ExistingSource().search(ctx, attempt) is not None)
 
 
 def _applicable_attempts(ctx: RunContext) -> list[Attempt]:
@@ -590,7 +626,7 @@ def _run_language(ctx: RunContext,
     progress = progress if progress is not None else _LanguageProgress()
     saved = False
     for attempt in _applicable_attempts(ctx):
-        if not ctx.providers_available and needs_providers(attempt):
+        if not ctx.providers_available and needs_providers(attempt) and not _translates_an_existing_file(ctx, attempt):
             logging.debug(f"BAZARR workflow attempt {attempt.id} skipped: no enabled or unthrottled provider")
             progress.skipped_without_providers = True
             continue

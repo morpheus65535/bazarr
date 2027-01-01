@@ -182,6 +182,7 @@ describe("workflowSummary", () => {
         languages,
         triggers,
         transforms: [],
+        missingDays: 0,
       }) as Workflow.AttemptDefinition;
     const all: Workflow.Trigger[] = ["scheduled", "import", "manual"];
 
@@ -217,6 +218,7 @@ describe("workflowSummary", () => {
       ...customWorkflow.attempts[0],
       languages: null,
       triggers: ["scheduled", "import", "manual"],
+      missingDays: 0,
       transforms: [
         {
           id: "t1",
@@ -232,6 +234,23 @@ describe("workflowSummary", () => {
     expect(coverageWarnings([translating], resolve, "en")).toEqual([
       "English is never searched.",
     ]);
+  });
+
+  it("warns when every attempt that runs on imports waits", () => {
+    const delayed: Workflow.AttemptDefinition = {
+      ...customWorkflow.attempts[0],
+      languages: null,
+      triggers: ["scheduled", "import", "manual"],
+      transforms: [],
+      missingDays: 3,
+    };
+
+    expect(coverageWarnings([delayed], resolve)).toEqual([
+      "New files get nothing at import: every attempt that runs then waits for days first.",
+    ]);
+    expect(
+      coverageWarnings([delayed, { ...delayed, missingDays: 0 }], resolve),
+    ).toEqual([]);
   });
 
   it("counts the media using a workflow", () => {

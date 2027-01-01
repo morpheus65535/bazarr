@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pytest_mock import MockerFixture
 from subzero.language import Language
 
 from app.config import settings
@@ -365,7 +366,7 @@ def test_embedded_translation_runs_when_no_source_was_found_online(run, caplog):
         # Gap fix G2: the translation is yielded; the extracted track is not a result.
         assert _run() == ["translation:/media/Movie.fr.srt:embedded-translate:60"]
 
-    run.find_source.assert_called_once_with(run.video, "en", "movie")
+    run.find_source.assert_called_once_with(run.video, "en", "movie", False)
     assert run.extract.call_args.kwargs["subtitles_id"] == 5
     assert run.extract.call_args.kwargs["to_lang"] == "fr"
     run.save.assert_not_called()
@@ -470,12 +471,31 @@ def test_without_providers_only_the_embedded_translation_runs(run, monkeypatch, 
     run.embedded_pool.assert_not_called()
     run.get_video.assert_called_once_with("/media/Movie.mkv", "Movie", "scene", providers=[], media_type="movie",
                                           media_id=None)
-    run.find_source.assert_called_once_with(run.video, "en", "movie")
+    run.find_source.assert_called_once_with(run.video, "en", "movie", False)
     assert run.extract.call_args.kwargs["to_lang"] == "fr"
     assert "skipped: no enabled or unthrottled provider" in caplog.text
     # The provider attempts were not tried: the language must not count as a failed search.
     assert attempted == set()
     run.region.region.backend.sync.assert_called_once()
+
+
+@pytest.mark.parametrize("has_file", [True, False])
+def test_without_providers_an_existing_file_is_translated(run: SimpleNamespace, mocker: MockerFixture,
+                                                          monkeypatch: pytest.MonkeyPatch, has_file: bool) -> None:
+    monkeypatch.setattr(settings.general, "use_embedded_subs", False)
+    run.pool.providers = []
+    mocker.patch.object(engine, "has_source_file", return_value=has_file)
+    artifact = Artifact(path="/media/Movie.en.srt", language=Language("eng"), source="existing", provider=None,
+                        score=None, max_score=120, subtitle=None)
+
+    def find(ctx: RunContext, attempt: Attempt) -> Artifact | None:
+        return artifact if has_file and attempt.source == "providers" else None
+
+    run.existing.side_effect = find
+
+    assert _names(_run()) == (["translation:/media/Movie.fr.srt:providers-translate:60"] if has_file else [])
+    assert run.get_video.call_count == (1 if has_file else 0)
+    run.download.assert_not_called()
 
 
 def test_without_providers_an_upgrade_does_nothing(run, monkeypatch):
@@ -492,7 +512,7 @@ def test_without_providers_an_upgrade_does_nothing(run, monkeypatch):
     ("scheduled", True, True, True),
     ("manual_series", True, True, True),
     ("scheduled", False, True, False),
-    ("scheduled", True, False, False),
+    ("scheduled", True, False, True),
     ("upgrade", True, True, False),
     ("manual_pick", True, True, False),
 ])

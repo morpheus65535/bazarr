@@ -38,12 +38,14 @@ if TYPE_CHECKING:
 EXTRACTED_ACTION = 7
 
 
-def find_embedded_fallback_source(video: Any, source_language: str, media_type: MediaType) -> dict | None:
+def find_embedded_fallback_source(video: Any, source_language: str, media_type: MediaType,
+                                  forced: bool = False) -> dict | None:
     """Find the indexed embedded track for the translation source language.
 
     :param video: video object carrying the media ids.
     :param source_language: code2 of the source language.
     :param media_type: series, movie or sports.
+    :param forced: whether the wanted subtitle is forced: only a track with the same flag is a source.
     :return: the indexed subtitles record, or ``None``.
     """
     source_alpha3 = alpha3_from_alpha2(source_language)
@@ -67,7 +69,8 @@ def find_embedded_fallback_source(video: Any, source_language: str, media_type: 
         subtitles = get_subtitles(radarr_id=radarr_id)
 
     return next((subtitle for subtitle in subtitles
-                 if subtitle['embedded_track_id'] is not None and subtitle['code3'] == source_alpha3), None)
+                 if subtitle['embedded_track_id'] is not None and subtitle['code3'] == source_alpha3
+                 and bool(subtitle.get('forced')) == bool(forced)), None)
 
 
 def extract_and_translate_embedded_fallback(subtitles_id: int, video_path: str, from_lang: str, to_lang: str,
@@ -191,7 +194,8 @@ class EmbeddedSource:
         return save_downloaded(ctx, attempt, self.search(ctx, attempt)).artifacts
 
     def _fetch_translated(self, ctx: RunContext, attempt: Attempt, transform: Transform) -> list[Artifact]:
-        """Extract the indexed track in the source language and translate it. Errors are logged, not raised, except a cancellation.
+        """Extract the indexed track in the source language and translate it. Errors are logged, not
+        raised, except a cancellation.
 
         The track is extracted to a temporary folder and removed after use. If the translate step keeps its
         source, the track is also kept under its normal name, recorded and published, but it is not returned
@@ -205,7 +209,8 @@ class EmbeddedSource:
         """
         source_language = translation_source_language(transform)
         video = ctx.video
-        embedded_source = find_embedded_fallback_source(video, source_language, ctx.media_type)
+        embedded_source = find_embedded_fallback_source(video, source_language, ctx.media_type,
+                                                        bool(ctx.language.language.forced))
         if not embedded_source:
             logging.info(f'BAZARR no indexed embedded {source_language} subtitle found for {ctx.path}')
             return []
@@ -305,7 +310,7 @@ def wanted_tracks(tracks: list["VideoTrack"], wanted: Language, hi_mode: HiMode)
 def source_tracks(tracks: list["VideoTrack"], source: Language, wanted: Language) -> list["VideoTrack"]:
     """Select the tracks that can be translated into the wanted subtitle, best first.
 
-    A forced track holds only a few lines: it is a source only for a forced wanted subtitle, which then prefers it.
+    A forced track holds only a few lines: it is the only source of a forced wanted subtitle, and of no other.
     A track with the hearing impaired flag of the wanted subtitle comes first, then the default track, then the
     stream order.
 
@@ -316,9 +321,8 @@ def source_tracks(tracks: list["VideoTrack"], source: Language, wanted: Language
     """
     selected = [track for track in tracks
                 if track.language.basename == source.basename and not _is_commentary(track)
-                and (wanted.forced or not track.language.forced)]
-    return sorted(selected, key=lambda track: (bool(track.language.forced) != bool(wanted.forced),
-                                               bool(track.language.hi) != bool(wanted.hi), not track.default,
+                and bool(track.language.forced) == bool(wanted.forced)]
+    return sorted(selected, key=lambda track: (bool(track.language.hi) != bool(wanted.hi), not track.default,
                                                track.index))
 
 

@@ -17,7 +17,7 @@ from app.config import settings
 from app.get_providers import blacklist_subtitle
 from subtitles.embedded import _language_from_alpha2
 from subtitles.workflows.model import Artifact, Attempt, MediaType, RunContext
-from subtitles.workflows.steps.translate import translation_source_language
+from subtitles.workflows.steps.translate import source_for, translation_source_language
 from utilities.helper import force_unicode, get_target_folder
 
 
@@ -268,7 +268,7 @@ class ProvidersSource:
         transform = attempt.translate_transform
         if transform is not None:
             source_language = translation_source_language(transform)
-            language = _language_from_alpha2(source_language)
+            language = source_for(_language_from_alpha2(source_language), ctx.language.language)
 
         downloaded = search_pool(ctx, attempt, ctx.pool, language)
         if downloaded and any(downloaded.values()):

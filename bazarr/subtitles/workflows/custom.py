@@ -50,7 +50,8 @@ from subtitles.workflows.rollback import AttemptFiles, normalized
 from subtitles.workflows.steps.embedded import DirectEmbeddedSource, ExtractedSource
 from subtitles.workflows.steps.existing import ExistingSource
 from subtitles.workflows.steps.providers import save_downloaded, search_pool
-from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, translation_source_language)
+from subtitles.workflows.steps.translate import (TRANSLATED_ACTION, TranslateStep, source_for,
+                                                 translation_source_language)
 from subtitles.workflows.steps.whisper import WhisperSource
 
 if TYPE_CHECKING:
@@ -158,7 +159,7 @@ def save_time_mods(steps: tuple[Transform, ...]) -> tuple[str, ...]:
 
 
 def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Generator["ProcessSubtitlesResult", None,
-                                                                                         bool]:
+                                                                                     bool]:
     """Run the attempts of a custom workflow for the current language, until one gives a result.
 
     An upgrade runs only :func:`upgrade_attempt`, whatever its trigger and missing days conditions.
@@ -175,12 +176,12 @@ def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Gener
     for attempt in workflow.attempts:
         if not attempt_applies(attempt, ctx.language.code2, ctx.origin, ctx.language.missing_since, now):
             continue
-        availability = attempt_availability(attempt, ctx.workflow)
-        if not availability.available:
-            logging.debug(f"BAZARR workflow attempt {attempt.id} skipped: {availability.reason}")
-            continue
         transform = attempt.translate_transform
         if transform is not None and translation_source_language(transform) == ctx.language.code2:
+            continue
+        availability = attempt_availability(attempt, ctx.workflow)
+        if not availability.available and not _translates_an_existing_file(ctx, attempt):
+            logging.debug(f"BAZARR workflow attempt {attempt.id} skipped: {availability.reason}")
             continue
 
         status = yield from run_attempt(ctx, attempt, workflow.final_steps)
@@ -193,6 +194,19 @@ def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Gener
         if status == "ok":
             return True
     return False
+
+
+def _translates_an_existing_file(ctx: RunContext, attempt: Attempt) -> bool:
+    """Tell whether an attempt whose source is unavailable can still translate a subtitle the media already has.
+
+    :param ctx: run state, with its current language.
+    :param attempt: applicable attempt.
+    :return: ``True`` for a providers or Whisper attempt with a usable translation and such a file.
+    """
+    transform = attempt.translate_transform
+    return (transform is not None and attempt.source in ("providers", "whisper")
+            and step_availability(transform, ctx.workflow).available
+            and ExistingSource().search(ctx, attempt) is not None)
 
 
 def _run_upgrade(ctx: RunContext, progress: "engine._LanguageProgress",
@@ -259,7 +273,8 @@ def _search_language(ctx: RunContext, attempt: Attempt) -> Language:
     transform = attempt.translate_transform
     if transform is None:
         return ctx.language.language
-    return _language_from_alpha2(translation_source_language(transform))
+    language = _language_from_alpha2(translation_source_language(transform))
+    return source_for(language, ctx.language.language)
 
 
 def _save_mods(ctx: RunContext, attempt: Attempt, final_steps: tuple[Transform, ...]) -> tuple[str, ...]:
@@ -290,7 +305,7 @@ def _reusable_intermediate(ctx: RunContext, attempt: Attempt) -> Artifact | None
     intermediate = ctx.intermediates.get(translation_source_language(transform))
     if intermediate is None or intermediate.source != attempt.source or not os.path.isfile(intermediate.path):
         return None
-    if intermediate.language.forced and not ctx.language.language.forced:
+    if bool(intermediate.language.forced) != bool(ctx.language.language.forced):
         return None
     return replace(intermediate, created_paths=[], backups={}, history_action=None, description=None)
 

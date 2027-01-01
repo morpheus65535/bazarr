@@ -286,13 +286,14 @@ const AttemptCard: FunctionComponent<AttemptCardProps> = ({
               </Checkbox.Group>
               <Text size="xs" c="dimmed" mt={4}>
                 Imports are the searches started when a new file arrives.
+                Upgrades ignore these boxes and the delay.
               </Text>
             </div>
             <NumberInput
               id={workflowElementIds.control(attempt.id, "missingDays")}
               label="Only after missing for"
               aria-label={`${title} days missing`}
-              description='Days since the subtitle went missing. 0 runs it at once. Manual searches never wait, but "Search All" on Wanted counts as a scheduled search.'
+              description='Days since the subtitle went missing. 0 runs it at once. Manual searches never wait, but "Run Scheduled Search Now" on Wanted counts as a scheduled search.'
               suffix=" days"
               min={0}
               allowDecimal={false}

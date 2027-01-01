@@ -47,6 +47,18 @@ def translation_source_language(transform: Transform) -> str:
     return transform.from_language or settings.translator.translate_fallback_source_language
 
 
+def source_for(language: Language, wanted: Language) -> Language:
+    """Return the language to obtain as a translation source: forced for a forced wanted subtitle.
+
+    A forced subtitle holds only the foreign parts, so a full one is never translated into it.
+
+    :param language: translation source language.
+    :param wanted: wanted language, with its forced flag.
+    :return: the source language, with the forced flag of the wanted one.
+    """
+    return Language.rebuild(language, forced=True) if wanted.forced else language
+
+
 def translate_fallback_source(video_path: str, source_srt_file: str, from_lang: str, to_lang: str, forced: bool,
                               hi: bool, media_type: str, sonarr_series_id: int | None,
                               sonarr_episode_id: int | None, radarr_id: int | None, original_format: bool,

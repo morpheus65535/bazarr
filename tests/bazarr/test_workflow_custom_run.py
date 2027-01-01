@@ -262,6 +262,25 @@ def test_unavailable_attempt_is_skipped_and_not_counted(harness, monkeypatch):
     assert attempted == set()
 
 
+@pytest.mark.parametrize("has_file", [True, False])
+def test_without_providers_an_existing_file_is_still_translated(harness: SimpleNamespace, mocker: MockerFixture,
+                                                                monkeypatch: pytest.MonkeyPatch,
+                                                                has_file: bool) -> None:
+    monkeypatch.setattr(settings.general, "enabled_providers", [])
+    source = harness.tmp / "Movie.en.srt"
+    source.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+    artifact = Artifact(path=str(source), language=Language("eng"), source="existing", provider=None, score=None,
+                        max_score=120, subtitle=None)
+    mocker.patch.object(custom.ExistingSource, "search", return_value=artifact if has_file else None)
+    harness.workflow = _workflow(Attempt(id="a1", source="providers", transforms=(_translate(),)))
+
+    results = _run(harness, "fra")
+
+    assert len(results) == (1 if has_file else 0)
+    assert len(harness.translations) == (1 if has_file else 0)
+    assert source.exists()
+
+
 def test_throttled_pools_count_as_skipped(harness):
     harness.workflow = _workflow(Attempt(id="a1", source="providers"), Attempt(id="w", source="whisper"))
     harness.workflow_pool.return_value = None
@@ -502,7 +521,8 @@ def test_translating_from_a_custom_language_searches_it(mocker, code2, code3, ex
     mocker.patch("subtitles.embedded.alpha3_from_alpha2", return_value=code3)
     attempt = Attempt(id="a", source="providers", transforms=(_translate(source=code2),))
 
-    language = custom._search_language(SimpleNamespace(), attempt)
+    ctx = SimpleNamespace(language=SimpleNamespace(language=Language("fra")))
+    language = custom._search_language(ctx, attempt)
 
     assert (language.alpha3, str(language.country)) == expected
 

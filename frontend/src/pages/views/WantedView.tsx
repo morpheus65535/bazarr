@@ -33,7 +33,7 @@ const WantedView = <T extends Wanted.Base>({
           onClick={searchAll}
           icon={faSearch}
         >
-          Search All
+          Run Scheduled Search Now
         </Toolbox.Button>
       </Toolbox>
       <QueryPageTable

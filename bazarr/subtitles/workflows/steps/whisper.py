@@ -10,7 +10,6 @@ limit of one transcription at a time is held by the provider itself (``download_
 import logging
 
 from subliminal_patch.core_persistent import download_best_subtitles
-from subzero.language import Language
 
 from subtitles.embedded import _language_from_alpha2
 from subtitles.pool import get_whisper_pool
@@ -41,6 +40,9 @@ class WhisperSource:
         language = ctx.language.language
         transform = attempt.translate_transform
         if transform is not None:
+            if language.forced:
+                # Whisper transcribes everything: it cannot make the source of a forced subtitle.
+                return None
             language = _language_from_alpha2(translation_source_language(transform))
 
         downloaded = download_best_subtitles(videos={ctx.video},

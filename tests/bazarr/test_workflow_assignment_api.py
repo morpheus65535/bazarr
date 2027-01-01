@@ -138,6 +138,8 @@ def api(request: pytest.FixtureRequest, api_client: FlaskClient, api_key: str, m
     """
     media = MEDIA[request.param]
     module = import_module(media.module)
+    # The desired languages come from a cache of the profiles that other tests fill.
+    monkeypatch.setattr(import_module('api.utils').settings.general, 'embedded_subs_show_desired', False)
     for name in ('app.database', 'api.utils', 'subtitles.wanted_state', 'subtitles.workflows.repository',
                  media.module):
         monkeypatch.setattr(import_module(name), 'database', memory_session)
