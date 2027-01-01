@@ -401,7 +401,8 @@ const SettingsWorkflowsView: FunctionComponent = () => {
       name="Workflows"
       isEditorActive={session !== null}
       isToolbarHidden={session !== null}
-      isDraftDirty={isDraftDirty}
+      // The default view holds no draft, whatever the last editor left.
+      isDraftDirty={isDraftDirty && session?.kind !== "default"}
       draftMessage="You have an unsaved workflow edit, are you sure you want to leave?"
     >
       {session ? (

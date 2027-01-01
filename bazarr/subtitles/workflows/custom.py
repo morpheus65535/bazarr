@@ -193,6 +193,7 @@ def run_language(ctx: RunContext, progress: "engine._LanguageProgress") -> Gener
         progress.ran = True
         if status == "ok":
             return True
+        progress.translation_failed |= transform is not None
     return False
 
 
@@ -465,6 +466,8 @@ def _run_chain(ctx: RunContext, attempt: Attempt, artifact: Artifact, obtained: 
     transforms = attempt.transforms
     inline = _inline_length(transforms)
     current = artifact
+    # The steps that run before the recording need the media ids (command placeholders, synchronization history).
+    publishing._media_metadata(ctx)
     # Before the first write of the steps, for a source that wrote nothing itself.
     files.snapshot()
     if obtained.reused and any(step.type == "translate" for step in transforms[1:inline]):

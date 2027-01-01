@@ -11,7 +11,9 @@ from subzero.language import Language
 from app.config import settings
 from app.jobs_queue import running_job_id
 from subtitles.tools import mods
+from subtitles.workflows.engine import _LanguageProgress
 from subtitles.workflows.model import Artifact, RunContext, ScoreCondition, Transform, Workflow
+from subtitles.workflows.rollback import AttemptFiles
 from subtitles.workflows.steps import sync as sync_step
 
 CONTENT = "1\n00:00:01,000 --> 00:00:02,000\n[door slams]\nHello.\n"
@@ -73,3 +75,30 @@ def test_a_sync_after_a_queued_one_uses_the_job_it_runs_in(mocker: MockerFixture
 
     acquire.assert_called_once_with(9)
     assert perform.call_args.kwargs["job_id"] == 9
+
+
+@pytest.mark.parametrize("failed, counted", [(True, True), (False, False)])
+def test_a_failed_translation_counts_as_searched_without_providers(failed: bool, counted: bool) -> None:
+    progress = _LanguageProgress(ran=True, skipped_without_providers=True, translation_failed=failed)
+
+    assert progress.counts_as_attempted is counted
+
+
+def test_a_rollback_keeps_a_file_another_run_wrote_since(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings.general, "subfolder", "current")
+    ctx = SimpleNamespace(path=str(tmp_path / "Movie.mkv"), recorded_paths=set())
+    path = tmp_path / "Movie.en.srt"
+    first, second = AttemptFiles(ctx), AttemptFiles(ctx)
+    first.snapshot()
+    path.write_text("first")
+    first.register(str(path))
+    second.snapshot()
+    path.write_text("second")
+    second.register(str(path))
+    second.commit()
+
+    first.rollback()
+
+    assert path.read_text() == "second"
+    first.close()
+    second.close()

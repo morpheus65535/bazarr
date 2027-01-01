@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable
 
 from subtitles.workflows.model import RunContext
@@ -19,6 +20,33 @@ from utilities.helper import get_target_folder
 
 #: Extensions of the subtitle files copied before an attempt writes.
 _SUBTITLE_EXTENSIONS = ('.srt', '.sub', '.smi', '.txt', '.ssa', '.ass', '.mpl', '.vtt')
+
+
+#: Last attempt that wrote each subtitle file, so a rollback does not undo the work of a run that wrote it since.
+_writers: dict[str, object] = {}
+_writers_lock = threading.Lock()
+
+
+def _claim(path: str, writer: object) -> None:
+    """Note the attempt which wrote a file last.
+
+    :param path: local path.
+    :param writer: token of the attempt.
+    :return: None
+    """
+    with _writers_lock:
+        _writers[normalized(path)] = writer
+
+
+def _written_by_another(path: str, writer: object) -> bool:
+    """Tell whether another attempt wrote a file after this one.
+
+    :param path: local path.
+    :param writer: token of the attempt.
+    :return: ``True`` if the file is no longer this attempt's to restore or remove.
+    """
+    with _writers_lock:
+        return _writers.get(normalized(path), writer) is not writer
 
 
 def normalized(path: str) -> str:
@@ -56,6 +84,7 @@ class AttemptFiles:
         :return: None
         """
         self._ctx = ctx
+        self._token = object()
         self._directory: str | None = None
         self._backups: dict[str, str] | None = None
         self._registered: list[str] = []
@@ -114,7 +143,10 @@ class AttemptFiles:
         :param path: local path; ``None`` is ignored.
         :return: None
         """
-        if path and normalized(path) not in {normalized(item) for item in self._registered}:
+        if not path:
+            return
+        _claim(path, self._token)
+        if normalized(path) not in {normalized(item) for item in self._registered}:
             self._registered.append(path)
 
     def unregister(self, path: str) -> None:
@@ -143,6 +175,7 @@ class AttemptFiles:
             shutil.move(backup, moved)
             backup = moved
         ctx = self._ctx
+        token = self._token
 
         def _remove() -> None:
             """Remove the source, or put back the file it replaced, unless it was recorded meanwhile.
@@ -150,7 +183,7 @@ class AttemptFiles:
             :return: None
             """
             try:
-                if normalized(path) not in ctx.recorded_paths:
+                if normalized(path) not in ctx.recorded_paths and not _written_by_another(path, token):
                     _restore_or_remove(path, backup)
             finally:
                 if backup is not None:
@@ -167,6 +200,9 @@ class AttemptFiles:
         :return: None
         """
         for path in reversed(self._registered):
+            if _written_by_another(path, self._token):
+                logging.debug(f'BAZARR not rolling back {path}: it was written again since')
+                continue
             backup = self._backups.get(normalized(path)) if self._backups is not None else None
             logging.debug(f'BAZARR rolling back the subtitle file {path}')
             _restore_or_remove(path, backup)

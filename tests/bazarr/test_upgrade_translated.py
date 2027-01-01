@@ -196,12 +196,22 @@ def test_later_manual_replacement_protects_the_file(media: Any, manual_action: i
     assert _upgradable(media) == expected
 
 
-@pytest.mark.parametrize("action", [6, 7])
-def test_later_workflow_translation_or_extraction_does_not_protect_the_file(media: Any, action: int) -> None:
-    automatic_id = media.history(age=2, action=1, workflowId=None)
-    later_id = media.history(action=action)
+def test_later_workflow_translation_is_the_one_upgraded(media: Any) -> None:
+    media.history(age=2, action=1, workflowId=None)
+    translation_id = media.history(action=6)
 
-    assert _upgradable(media) == {later_id if action == 6 else automatic_id: None}
+    assert _upgradable(media) == {translation_id: None}
+
+
+@pytest.mark.parametrize("upgrade_manual", [False, True])
+def test_later_workflow_extraction_protects_the_file(media: Any, upgrade_manual: bool,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    # A workflow only extracts to a free name, so the earlier download is gone: never upgrade over the track.
+    monkeypatch.setattr(settings.general, "upgrade_manual", upgrade_manual)
+    media.history(age=2, action=1, workflowId=None)
+    media.history(action=7)
+
+    assert _upgradable(media) == {}
 
 
 def test_download_after_a_manual_replacement_is_upgradable_again(media: Any) -> None:

@@ -452,6 +452,7 @@ class _LanguageProgress:
 
     ran: bool = False
     skipped_without_providers: bool = False
+    translation_failed: bool = False
 
     @property
     def counts_as_attempted(self) -> bool:
@@ -462,7 +463,8 @@ class _LanguageProgress:
 
         :return: ``True`` if the language was searched.
         """
-        return self.ran and not self.skipped_without_providers
+        # A failed translation is recorded even so: it costs quota, and adaptive searching must back off.
+        return self.ran and (self.translation_failed or not self.skipped_without_providers)
 
 
 def needs_providers(attempt: Attempt) -> bool:
@@ -618,6 +620,7 @@ def _run_language(ctx: RunContext,
         for artifact in result.artifacts:
             artifact, status = yield from _apply_attempt_transforms(ctx, attempt, artifact)
             if status == "failed":
+                progress.translation_failed |= attempt.translate_transform is not None
                 continue
             if status == "translated":
                 # A translation succeeds even if the media is gone from the database and nothing is yielded.

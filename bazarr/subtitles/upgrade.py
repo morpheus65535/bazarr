@@ -440,18 +440,19 @@ def _upgradable_actions_condition(table: type, query_actions: list[int]) -> Colu
 def _superseding_condition(table: type, query_actions: list[int]) -> ColumnElement[bool]:
     """Select the history rows after which the earlier rows of the same path and language are not upgradable.
 
-    A deletion always does. When manual actions are not upgraded, so does a manual replacement (manual download,
+    A deletion always does, and so does a track a workflow extracted: its score is 100%. When manual actions are
+    not upgraded, so does a manual replacement (manual download,
     upload, manual translation or extraction), so an upgrade never overwrites the file the user chose.
 
     :param table: history table model.
     :param query_actions: actions allowed by the settings, from ``get_queries_condition_parameters``.
     :return: the SQL condition.
     """
-    deleted = table.action == 0
+    replaced = or_(table.action == 0, and_(table.action == 7, table.workflowId.is_not(None)))
     if 2 in query_actions:
-        return deleted
+        return replaced
     # A translation or extraction made by a workflow has a ``workflowId``, a manual one does not.
-    return or_(deleted, table.action.in_([2, 4]), and_(table.action.in_([6, 7]), table.workflowId.is_(None)))
+    return or_(replaced, table.action.in_([2, 4]), and_(table.action.in_([6, 7]), table.workflowId.is_(None)))
 
 
 def _upgrade_searches(media_type: MediaType, media_id: int | None, language: str,

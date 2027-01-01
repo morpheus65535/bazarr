@@ -285,8 +285,9 @@ const AttemptCard: FunctionComponent<AttemptCardProps> = ({
                 </Stack>
               </Checkbox.Group>
               <Text size="xs" c="dimmed" mt={4}>
-                Imports are the searches started when a new file arrives.
-                Upgrades ignore these boxes and the delay.
+                Imports are the searches started when a new file arrives, or
+                when you play an item in Plex. Upgrades ignore these boxes and
+                the delay.
               </Text>
             </div>
             <NumberInput
