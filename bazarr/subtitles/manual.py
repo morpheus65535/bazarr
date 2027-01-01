@@ -22,7 +22,7 @@ from app.database import (database, get_profiles_list, select, TableEpisodes, Ta
                           get_profile_id, TableMovies)
 from app.jobs_queue import JobCanceled, JobFailed, jobs_queue
 from subtitles.processing import ProcessSubtitlesResult
-from subtitles.workflows import custom as custom_workflow
+from subtitles.workflows import custom as custom_workflow, publishing
 from subtitles.workflows import engine, finalize
 from subtitles.workflows.model import MediaType
 
@@ -267,8 +267,8 @@ def manual_download_subtitle(path: str, audio_language: str | None, hi: str, for
                     for saved_subtitle in saved_subtitles:
                         context = None
                         if workflow is not None:
-                            context = engine.final_steps_context("manual_pick", media_type, path, audio_language,
-                                                                 job_id, workflow=workflow)
+                            context = publishing.final_steps_context("manual_pick", media_type, path, audio_language,
+                                                                     job_id, workflow=workflow)
                             context.save_mods = tuple(subtitle.mods)
                         processed_subtitle = process_subtitle(subtitle=saved_subtitle, media_type=media_type,
                                                               audio_language=audio_language, is_upgrade=False,

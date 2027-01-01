@@ -62,10 +62,10 @@ def process_subtitle(subtitle: Any, media_type: str, audio_language: str | None,
     :return: the result, or ``None`` if the media is not in the database.
     """
     # Imported here: the engine imports, through the translator, this module.
-    from subtitles.workflows import engine
+    from subtitles.workflows import publishing
 
     if context is not None:
-        return engine.process_artifact(context, engine.subtitle_artifact(subtitle, max_score))
+        return publishing.process_artifact(context, publishing.subtitle_artifact(subtitle, max_score))
 
     if is_upgrade:
         origin = "upgrade"
@@ -73,5 +73,5 @@ def process_subtitle(subtitle: Any, media_type: str, audio_language: str | None,
         origin = "manual_pick"
     else:
         origin = "scheduled"
-    return engine.process_artifact(engine.final_steps_context(origin, media_type, path, audio_language, job_id),
-                                   engine.subtitle_artifact(subtitle, max_score))
+    return publishing.process_artifact(publishing.final_steps_context(origin, media_type, path, audio_language, job_id),
+                                       publishing.subtitle_artifact(subtitle, max_score))

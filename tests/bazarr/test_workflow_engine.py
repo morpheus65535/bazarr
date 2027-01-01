@@ -13,12 +13,13 @@ from app.config import settings
 from app.jobs_queue import JobCanceled
 from constants import HI_EXCLUDED
 from subtitles.tools.translate.main import TranslatedFile
-from subtitles.workflows import engine, finalize
+from subtitles.workflows import engine, finalize, publishing
 from subtitles.workflows.model import (DEFAULT_WORKFLOW_ID, Artifact, Attempt, RunContext, ScoreCondition, Transform,
                                        Workflow)
 from subtitles.workflows.steps import sync as sync_step
 
 ENGINE = "subtitles.workflows.engine"
+PUBLISHING = "subtitles.workflows.publishing"
 PROVIDERS = "subtitles.workflows.steps.providers"
 EMBEDDED = "subtitles.workflows.steps.embedded"
 TRANSLATE = "subtitles.workflows.steps.translate"
@@ -656,10 +657,10 @@ def steps(mocker):
     def runner(kind: str):
         def run_step(ctx, artifact, transform):
             calls.append(kind)
-            return engine.StepOutcome("ok", artifact)
+            return publishing.StepOutcome("ok", artifact)
         return run_step
 
-    mocker.patch.dict(engine._TRANSFORMS, {kind: runner(kind) for kind in ("mods", "command", "sync")})
+    mocker.patch.dict(publishing._TRANSFORMS, {kind: runner(kind) for kind in ("mods", "command", "sync")})
     handed_off: list = []
 
     def hand_off(ctx, artifact, callback):
@@ -675,7 +676,7 @@ def steps(mocker):
 def test_sync_is_handed_off_after_the_recording_with_the_remaining_steps_and_publish(steps):
     published: list = []
 
-    pending = engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(),
+    pending = publishing.run_final_steps(_final_context("mods", "sync", "command"), _artifact(),
                                      lambda artifact: published.append(artifact.path))
 
     # Before the recording: only the steps that precede the synchronization.
@@ -691,7 +692,7 @@ def test_sync_is_handed_off_after_the_recording_with_the_remaining_steps_and_pub
 def test_pending_publication_runs_once(steps):
     published: list = []
 
-    pending = engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(), published.append)
+    pending = publishing.run_final_steps(_final_context("mods", "sync", "command"), _artifact(), published.append)
     pending.run()
     pending.run()
     steps.handed_off[0]()
@@ -705,7 +706,7 @@ def test_sync_that_will_not_be_queued_lets_the_following_steps_run_before_the_re
     steps.will_hand_off.return_value = False
     published: list = []
 
-    pending = engine.run_final_steps(_final_context("mods", "sync", "command"), _artifact(), published.append)
+    pending = publishing.run_final_steps(_final_context("mods", "sync", "command"), _artifact(), published.append)
 
     assert steps.calls == ["mods", "command"]
     assert published == []
@@ -723,7 +724,7 @@ def test_hand_off_override_queues_the_synchronization(steps):
         return True
 
     published: list = []
-    pending = engine.run_final_steps(_final_context("sync", "command"), _artifact(), published.append,
+    pending = publishing.run_final_steps(_final_context("sync", "command"), _artifact(), published.append,
                                      hand_off=queue)
     pending.run()
 
@@ -738,7 +739,7 @@ def test_failing_hand_off_still_runs_the_remaining_steps_and_publishes(steps, ca
         raise RuntimeError("queue down")
 
     published: list = []
-    pending = engine.run_final_steps(_final_context("sync", "command"), _artifact(), published.append,
+    pending = publishing.run_final_steps(_final_context("sync", "command"), _artifact(), published.append,
                                      hand_off=queue)
     with caplog.at_level(logging.ERROR):
         pending.run()
@@ -753,17 +754,17 @@ def test_default_sync_is_handed_off_whatever_the_score(steps):
     ctx.workflow = Workflow(id=DEFAULT_WORKFLOW_ID, name="w", final_steps=(
         Transform(id="sync", type="sync", max_score=ScoreCondition(episode=10, movie=10)),))
 
-    engine.run_final_steps(ctx, _artifact(score=120), lambda artifact: None).run()
+    publishing.run_final_steps(ctx, _artifact(score=120), lambda artifact: None).run()
 
     assert steps.calls == ["hand_off"]
 
 
 def test_without_sync_publish_follows_the_steps_even_if_one_raises(steps, mocker):
     published: list = []
-    mocker.patch.dict(engine._TRANSFORMS, {"command": mocker.Mock(side_effect=RuntimeError("boom"))})
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": mocker.Mock(side_effect=RuntimeError("boom"))})
 
     with pytest.raises(RuntimeError, match="boom"):
-        engine.run_final_steps(_final_context("mods", "command"), _artifact(), published.append)
+        publishing.run_final_steps(_final_context("mods", "command"), _artifact(), published.append)
 
     assert steps.calls == ["mods"]
     assert len(published) == 1
@@ -772,9 +773,9 @@ def test_without_sync_publish_follows_the_steps_even_if_one_raises(steps, mocker
 def test_override_replaces_a_step(steps):
     calls: list[str] = []
 
-    pending = engine.run_final_steps(_final_context("command"), _artifact(), lambda artifact: calls.append("publish"),
+    pending = publishing.run_final_steps(_final_context("command"), _artifact(), lambda artifact: calls.append("publish"),
                                      overrides={"command": lambda ctx, artifact, transform: (
-                                         calls.append("upload command") or engine.StepOutcome("ok", artifact))})
+                                         calls.append("upload command") or publishing.StepOutcome("ok", artifact))})
 
     assert calls == ["upload command"]
     pending.run()
@@ -784,11 +785,11 @@ def test_override_replaces_a_step(steps):
 
 def test_custom_required_sync_runs_inline_and_restores_the_job(steps, mocker):
     job = SimpleNamespace(job_name="Searching", progress_value=3, progress_max=9, progress_message="Movie")
-    jobs = mocker.patch(f"{ENGINE}.jobs_queue")
+    jobs = mocker.patch(f"{PUBLISHING}.jobs_queue")
     jobs.get_job.return_value = job
     published: list = []
 
-    pending = engine.run_final_steps(_final_context("sync", "command", workflow_id=1, required=("sync",)),
+    pending = publishing.run_final_steps(_final_context("sync", "command", workflow_id=1, required=("sync",)),
                                      _artifact(), published.append)
 
     assert steps.calls == ["sync", "command"]
@@ -801,12 +802,12 @@ def test_custom_required_sync_runs_inline_and_restores_the_job(steps, mocker):
 
 
 def test_custom_required_failure_publishes_nothing(steps, mocker):
-    mocker.patch(f"{ENGINE}.jobs_queue").get_job.return_value = None
-    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
-                                           engine.StepOutcome("failed", artifact)})
+    mocker.patch(f"{PUBLISHING}.jobs_queue").get_job.return_value = None
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           publishing.StepOutcome("failed", artifact)})
     published: list = []
 
-    assert engine.run_final_steps(_final_context("command", workflow_id=1, required=("command",)), _artifact(),
+    assert publishing.run_final_steps(_final_context("command", workflow_id=1, required=("command",)), _artifact(),
                                   published.append) is None
     assert published == []
 
@@ -816,7 +817,7 @@ def test_custom_score_condition_skips_a_step(steps):
     ctx.workflow = Workflow(id=1, name="w", final_steps=(
         Transform(id="command", type="command", max_score=ScoreCondition(movie=40, operator="lt")),))
 
-    engine.run_final_steps(ctx, _artifact(score=60), lambda artifact: None)
+    publishing.run_final_steps(ctx, _artifact(score=60), lambda artifact: None)
 
     assert steps.calls == []
 
@@ -831,27 +832,27 @@ def process(mocker, monkeypatch):
     monkeypatch.setattr(settings.general, "subzero_mods", "")
     monkeypatch.setattr(settings.general, "use_postprocessing", False)
     monkeypatch.setattr(settings.subsync, "use_subsync", False)
-    mocker.patch(f"{ENGINE}.language_from_alpha3", return_value="French")
-    mocker.patch(f"{ENGINE}.alpha2_from_alpha3", return_value="fr")
-    mocker.patch(f"{ENGINE}._get_scores", return_value=(0, 120, {"title": 1, "year": 1}))
-    mocker.patch(f"{ENGINE}.path_mappings", SimpleNamespace(path_replace_reverse_movie=lambda path: f"r{path}"))
-    database = mocker.patch(f"{ENGINE}.database")
+    mocker.patch(f"{PUBLISHING}.language_from_alpha3", return_value="French")
+    mocker.patch(f"{PUBLISHING}.alpha2_from_alpha3", return_value="fr")
+    mocker.patch(f"{PUBLISHING}._get_scores", return_value=(0, 120, {"title": 1, "year": 1}))
+    mocker.patch(f"{PUBLISHING}.path_mappings", SimpleNamespace(path_replace_reverse_movie=lambda path: f"r{path}"))
+    database = mocker.patch(f"{PUBLISHING}.database")
     database.execute.return_value.first.return_value = SimpleNamespace(radarrId=42, imdbId="tt1", tmdbId=9)
     events: list = []
     mocker.patch("subtitles.workflows.finalize.publish",
                  side_effect=lambda *args, **kwargs: events.append(("publish", args, kwargs)))
     mocker.patch("subtitles.workflows.finalize.announce",
                  side_effect=lambda *args, **kwargs: events.append(("announce", args)))
-    mocker.patch(f"{ENGINE}.event_tracker").track_subtitles.side_effect = \
+    mocker.patch(f"{PUBLISHING}.event_tracker").track_subtitles.side_effect = \
         lambda **kwargs: events.append(("track", kwargs))
     return SimpleNamespace(database=database, events=events)
 
 
 def _process(origin: str = "scheduled"):
-    ctx = engine.final_steps_context(origin, "movie", "/media/Movie.mkv", "English", job_id=7)
+    ctx = publishing.final_steps_context(origin, "movie", "/media/Movie.mkv", "English", job_id=7)
     subtitle = _subtitle()
     subtitle.matches = {"title"}
-    return ctx, engine.process_artifact(ctx, engine.subtitle_artifact(subtitle, 120))
+    return ctx, engine.process_artifact(ctx, publishing.subtitle_artifact(subtitle, 120))
 
 
 def test_process_announces_returns_the_result_and_publishes_once_it_is_completed(process):
@@ -885,7 +886,7 @@ def test_process_action_wording(process, origin, action):
 
 
 def test_process_publishes_if_building_the_result_raises(process, mocker):
-    mocker.patch(f"{ENGINE}.event_tracker").track_subtitles.side_effect = RuntimeError("tracker down")
+    mocker.patch(f"{PUBLISHING}.event_tracker").track_subtitles.side_effect = RuntimeError("tracker down")
 
     with pytest.raises(RuntimeError, match="tracker down"):
         _process()

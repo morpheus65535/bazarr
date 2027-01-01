@@ -107,16 +107,16 @@ def test_sports_full_scan_is_cancellable(monkeypatch):
 def test_sports_download_refreshes_media_servers_without_a_sportarr_scan(monkeypatch):
     import requests
     from subtitles import processing
-    from subtitles.workflows import engine, finalize
+    from subtitles.workflows import engine, finalize, publishing
 
     refreshed = []
     metadata = SimpleNamespace(id=11, sportarrLeagueId=5, season=2024, episode=3)
     monkeypatch.setattr(engine.database, "execute", lambda statement: SimpleNamespace(first=lambda: metadata))
-    monkeypatch.setattr(engine.path_mappings, "path_replace_reverse_sports", lambda path: path)
+    monkeypatch.setattr(publishing.path_mappings, "path_replace_reverse_sports", lambda path: path)
     monkeypatch.setattr(finalize, "refresh_sports_media_servers", refreshed.append)
     monkeypatch.setattr(finalize, "call_external_webhook", lambda **kwargs: None)
     monkeypatch.setattr(finalize, "event_stream", lambda **kwargs: None)
-    monkeypatch.setattr(engine.event_tracker, "track_subtitles", lambda **kwargs: None)
+    monkeypatch.setattr(publishing.event_tracker, "track_subtitles", lambda **kwargs: None)
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: pytest.fail("Sportarr must not be called"))
     monkeypatch.setattr(engine.settings.general, "use_postprocessing", False)
     monkeypatch.setattr(engine.settings.subsync, "use_subsync", False)

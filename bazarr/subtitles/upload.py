@@ -24,7 +24,7 @@ from app.database import (TableEpisodes, TableMovies, TableShows, TableSportsEve
 from app.jobs_queue import jobs_queue
 from subtitles.processing import ProcessSubtitlesResult
 from subtitles.sync import sync_subtitles
-from subtitles.workflows import custom as custom_workflow
+from subtitles.workflows import custom as custom_workflow, publishing
 from subtitles.workflows import engine, finalize
 from subtitles.workflows.model import Artifact, MediaType, RunContext, StepOutcome, Transform
 from subtitles.workflows.steps import command as command_step
@@ -223,8 +223,8 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     uploaded_language = language_from_alpha3(language) + modifier_string
     uploaded_language_code2 = alpha2_from_alpha3(language) + modifier_code
 
-    ctx = engine.final_steps_context("upload", media_type, path, audio_language['name'] or None, job_id,
-                                     workflow=workflow)
+    ctx = publishing.final_steps_context("upload", media_type, path, audio_language['name'] or None, job_id,
+                                         workflow=workflow)
     # A custom workflow enables its synchronization itself and has already checked its score condition.
     sync_flags = {'apply_global_threshold': False, 'enabled_by_workflow': True} if workflow is not None else {}
     ctx.save_mods = tuple(sub.mods) if sub.mods else ()
@@ -313,7 +313,8 @@ def manual_upload_subtitle(path: str, language: str, forced: bool, hi: bool, med
     if sub.mods is None:
         # An invalid file is saved without modifications and none are applied afterwards.
         overrides["mods"] = _skip_step
-    pending = engine.run_final_steps(ctx, artifact, _publish_upload, overrides=overrides, hand_off=_queue_upload_sync)
+    pending = publishing.run_final_steps(ctx, artifact, _publish_upload, overrides=overrides,
+                                         hand_off=_queue_upload_sync)
 
     try:
         if media_type == 'series':

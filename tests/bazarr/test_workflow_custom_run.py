@@ -17,12 +17,13 @@ import languages.get_languages as get_languages
 from app.config import settings
 from app.jobs_queue import JobCanceled
 from subtitles.tools.translate.main import TranslatedFile
-from subtitles.workflows import custom, engine, finalize
+from subtitles.workflows import custom, engine, finalize, publishing
 from subtitles.workflows.limits import translation_limiter
 from subtitles.workflows.model import Artifact, Attempt, ScoreCondition, Transform, Workflow
 from subtitles.workflows.steps import sync as sync_step
 
 ENGINE = "subtitles.workflows.engine"
+PUBLISHING = "subtitles.workflows.publishing"
 CUSTOM = "subtitles.workflows.custom"
 PROVIDERS = "subtitles.workflows.steps.providers"
 TRANSLATE = "subtitles.workflows.steps.translate"
@@ -144,9 +145,9 @@ def harness(tmp_path, mocker, monkeypatch):
     mocker.patch(f"{ENGINE}._get_scores", return_value=(60, 120, {}))
     mocker.patch(f"{ENGINE}.get_profiles_list", return_value={"originalFormat": "1", "items": []})
     mocker.patch(f"{ENGINE}.subliminal")
-    mocker.patch(f"{ENGINE}._media_metadata", side_effect=metadata)
-    mocker.patch(f"{ENGINE}.event_tracker")
-    mocker.patch(f"{ENGINE}.path_mappings", SimpleNamespace(path_replace_reverse_movie=lambda path: path))
+    mocker.patch(f"{PUBLISHING}._media_metadata", side_effect=metadata)
+    mocker.patch(f"{PUBLISHING}.event_tracker")
+    mocker.patch(f"{PUBLISHING}.path_mappings", SimpleNamespace(path_replace_reverse_movie=lambda path: path))
     h.workflow_pool = mocker.patch(f"{CUSTOM}.get_workflow_pool", return_value=h.pool)
     h.whisper_pool = mocker.patch(f"{CUSTOM}.get_whisper_pool", return_value="whisper-pool")
     h.download = mocker.patch(f"{PROVIDERS}.download_best_subtitles", side_effect=download)
@@ -326,8 +327,8 @@ def test_miss_and_provider_error_fall_through_to_the_next_attempt(harness):
 def test_required_failure_rolls_back_restores_and_excludes_the_subtitle(harness, mocker):
     (harness.tmp / "Movie.fr.srt").write_text("mine")
     statuses = iter(["failed", "ok"])
-    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
-                                           engine.StepOutcome(next(statuses), artifact)})
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           publishing.StepOutcome(next(statuses), artifact)})
     harness.workflow = _workflow(Attempt(id="a1", source="providers", transforms=(
                                      _step("command", required=True, command="check"),)),
                                  Attempt(id="a2", source="providers"))
@@ -343,8 +344,8 @@ def test_required_failure_rolls_back_restores_and_excludes_the_subtitle(harness,
 
 
 def test_required_final_step_failure_removes_a_created_file(harness, mocker):
-    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
-                                           engine.StepOutcome("failed", artifact)})
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           publishing.StepOutcome("failed", artifact)})
     harness.workflow = _workflow(Attempt(id="a1", source="providers"),
                                  final=(_step("command", required=True, command="check"),))
     harness.offers = {"fra": [_subtitle("fra", "s1")]}
@@ -485,8 +486,8 @@ def test_mods_on_an_extracted_temporary_track_never_write_next_to_the_video(harn
 
 def test_a_rejected_translation_source_is_not_reused(harness, mocker):
     statuses = iter(["failed", "ok"])
-    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
-                                           engine.StepOutcome(next(statuses), artifact)})
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           publishing.StepOutcome(next(statuses), artifact)})
     harness.workflow = _workflow(
         Attempt(id="a1", source="providers",
                 transforms=(_translate(keep=False), _step("command", required=True, command="check"))),
@@ -505,9 +506,9 @@ def test_kept_source_renamed_by_the_mods_is_recorded_under_its_new_name(harness,
     def rename(ctx, artifact, transform):
         path = str(harness.tmp / "Movie.en.renamed.srt")
         os.replace(artifact.path, path)
-        return engine.StepOutcome("ok", replace(artifact, path=path))
+        return publishing.StepOutcome("ok", replace(artifact, path=path))
 
-    mocker.patch.dict(engine._TRANSFORMS, {"mods": rename})
+    mocker.patch.dict(publishing._TRANSFORMS, {"mods": rename})
     harness.workflow = _workflow(Attempt(id="a1", source="providers", transforms=(_remove_hi(), _translate())))
     harness.offers = {"eng": [_subtitle("eng", "e1")]}
 
@@ -686,14 +687,14 @@ def _capture(errors: list, function) -> None:
 
 def test_translation_renamed_by_the_mods_is_recorded_under_its_new_name(mocker):
     renamed = Transform(id="mods", type="mods", max_score=ScoreCondition())
-    ctx = engine.final_steps_context("scheduled", "movie", "/media/Movie.mkv", "English")
+    ctx = publishing.final_steps_context("scheduled", "movie", "/media/Movie.mkv", "English")
     ctx.workflow = Workflow(id=65535, name="Default workflow", final_steps=(renamed,))
     ctx.language = SimpleNamespace(language=Language("fra", hi=True), code2="fr")
-    mocker.patch(f"{ENGINE}._media_metadata", return_value=SimpleNamespace(radarrId=42))
-    mocker.patch(f"{ENGINE}.language_from_alpha3", return_value="French")
-    mocker.patch(f"{ENGINE}.path_mappings", SimpleNamespace(path_replace_reverse_movie=lambda path: path))
+    mocker.patch(f"{PUBLISHING}._media_metadata", return_value=SimpleNamespace(radarrId=42))
+    mocker.patch(f"{PUBLISHING}.language_from_alpha3", return_value="French")
+    mocker.patch(f"{PUBLISHING}.path_mappings", SimpleNamespace(path_replace_reverse_movie=lambda path: path))
     mocker.patch("subtitles.workflows.finalize.announce")
-    mocker.patch.dict(engine._TRANSFORMS, {"mods": lambda c, artifact, transform: engine.StepOutcome(
+    mocker.patch.dict(publishing._TRANSFORMS, {"mods": lambda c, artifact, transform: publishing.StepOutcome(
         "ok", engine.Artifact(path="/media/Movie.fr.srt", language=Language("fra"), source="providers",
                               provider=None, score=60, max_score=120, subtitle=None, history_action=6))})
     artifact = engine.Artifact(path="/media/Movie.fr.hi.srt", language=Language("fra", hi=True),
@@ -736,8 +737,8 @@ def _upgrade(h: SimpleNamespace, alpha3: str, previous: str | None = None, minim
 
 def test_upgrade_ignores_trigger_and_missing_days_and_runs_the_transforms(harness, mocker):
     ran = []
-    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform: ran.append(transform.id)
-                                           or engine.StepOutcome("ok", artifact)})
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": lambda ctx, artifact, transform: ran.append(transform.id)
+                                           or publishing.StepOutcome("ok", artifact)})
     harness.workflow = _workflow(
         Attempt(id="a1", source="providers", triggers=frozenset({"import"}), missing_days=30,
                 transforms=(_step("command", "attempt", command="run"),)),
@@ -778,8 +779,8 @@ def test_upgrade_never_translates_a_source_language_result(harness):
 
 
 def test_upgrade_rollback_restores_the_replaced_subtitle(harness, mocker):
-    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
-                                           engine.StepOutcome("failed", artifact)})
+    mocker.patch.dict(publishing._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           publishing.StepOutcome("failed", artifact)})
     previous = harness.tmp / "Movie.fr.ass"
     previous.write_text("old")
     harness.workflow = _workflow(Attempt(id="a1", source="providers"),

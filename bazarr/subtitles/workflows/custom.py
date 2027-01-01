@@ -41,7 +41,7 @@ from app.config import get_array_from, settings
 from app.jobs_queue import JobCanceled
 from subtitles.embedded import _language_from_alpha2
 from subtitles.pool import get_whisper_pool, get_workflow_pool
-from subtitles.workflows import engine
+from subtitles.workflows import engine, publishing
 from subtitles.workflows.availability import attempt_availability, step_availability
 from subtitles.workflows.conditions import attempt_applies, matches_language
 from subtitles.workflows.limits import translation_limiter
@@ -477,7 +477,7 @@ def _run_chain(ctx: RunContext, attempt: Attempt, artifact: Artifact, obtained: 
                 files.rollback()
                 return "failed"
         else:
-            outcome = engine._apply_step(ctx, current, step)
+            outcome = publishing._apply_step(ctx, current, step)
             if outcome.status == "failed" and step.required:
                 return _fail_required(ctx, attempt, step, None, files, rejection)
         # A new file is rolled back; a file changed in place only if it existed before the attempt (it is then
@@ -487,10 +487,10 @@ def _run_chain(ctx: RunContext, attempt: Attempt, artifact: Artifact, obtained: 
         current = outcome.artifact
 
     remaining = transforms[inline:] + final_steps
-    if current.history_action in (TRANSLATED_ACTION, engine.EXTRACTED_ACTION):
-        processed = engine.process_produced(ctx, attempt, current, steps=remaining, stop_on_failure=True)
+    if current.history_action in (TRANSLATED_ACTION, publishing.EXTRACTED_ACTION):
+        processed = publishing.process_produced(ctx, attempt, current, steps=remaining, stop_on_failure=True)
     else:
-        processed = engine.process_download(ctx, current, attempt=attempt, steps=remaining, stop_on_failure=True)
+        processed = publishing.process_download(ctx, current, attempt=attempt, steps=remaining, stop_on_failure=True)
     if processed.failed:
         return _fail_required(ctx, attempt, None, processed.artifact or current, files, rejection)
     if processed.result is None:
@@ -575,7 +575,7 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
     if not obtained.reused:
         if obtained.extracted is not None:
             if step.keep_source:
-                with engine._preserved_job_state(ctx.job_id):
+                with publishing._preserved_job_state(ctx.job_id):
                     kept = obtained.extracted.keep(workflow_id=ctx.workflow.id,
                                                    workflow_attempt=attempt.snapshot())
                 if kept:
@@ -583,7 +583,7 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
         elif source.subtitle is not None:
             if step.keep_source:
                 files.unregister(source.path)
-                kept_result = engine.process_download(ctx, source, final_steps=False, attempt=attempt).result
+                kept_result = publishing.process_download(ctx, source, final_steps=False, attempt=attempt).result
                 if kept_result is not None:
                     kept_result.history_action = engine.DOWNLOADED_ACTION
                     ctx.recorded_paths.add(normalized(source.path))
@@ -599,5 +599,5 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
             if rejection is not None:
                 ctx.intermediate_rejections[source_language] = rejection
 
-    with translation_limiter.acquire(ctx.job_id), engine._preserved_job_state(ctx.job_id):
+    with translation_limiter.acquire(ctx.job_id), publishing._preserved_job_state(ctx.job_id):
         return translator.apply(ctx, source, step)
