@@ -216,7 +216,8 @@ def plex_update_library(is_movie_library: bool) -> None:
         logger.error(f"Error in plex_update_library: {e}")
 
 
-def plex_refresh_item(imdb_id: str, is_movie: bool, season: int = None, episode: int = None) -> None:
+def plex_refresh_item(imdb_id: str, is_movie: bool, season: int = None, episode: int = None,
+                      tmdb_id: int = None) -> None:
     """
     Refresh a specific item in Plex instead of scanning the entire library.
     This is much more efficient than a full library scan when subtitles are added.
@@ -226,6 +227,7 @@ def plex_refresh_item(imdb_id: str, is_movie: bool, season: int = None, episode:
     :param is_movie: True for movie, False for TV episode
     :param season: Season number for TV episodes
     :param episode: Episode number for TV episodes
+    :param tmdb_id: TMDB ID of the movie, tried when the IMDb ID does not resolve
     """
     try:
         plex = get_plex_server()
@@ -240,33 +242,38 @@ def plex_refresh_item(imdb_id: str, is_movie: bool, season: int = None, episode:
             logger.debug(f"No {library_type} libraries configured in Plex settings")
             return
         
+        # Movies are looked up by IMDb ID first, then by TMDB ID: the IMDb ID
+        # can resolve to a TV episode for shorts that exist as both, while the
+        # standalone movie only matches by TMDB ID.
+        guids = [f"imdb://{imdb_id}"]
+        if is_movie and tmdb_id:
+            guids.append(f"tmdb://{tmdb_id}")
+
         # Search through all configured libraries
-        for library_name in library_names:
-            if not library_name:  # Skip empty strings
-                continue
-                
-            try:
-                library = plex.library.section(library_name)
-                
-                if is_movie:
-                    # Refresh specific movie
-                    item = library.getGuid(f"imdb://{imdb_id}")
-                    item.refresh()
-                    logger.info(f"Refreshed movie in '{library_name}': {item.title} (IMDB: {imdb_id})")
-                    return  # Success - no need to check other libraries
-                else:
-                    # Refresh specific episode
-                    show = library.getGuid(f"imdb://{imdb_id}")
-                    episode_item = show.episode(season=season, episode=episode)
-                    episode_item.refresh()
-                    logger.info(f"Refreshed episode in '{library_name}': {show.title} S{season:02d}E{episode:02d} (IMDB: {imdb_id})")
-                    return  # Success - no need to check other libraries
-                    
-            except Exception as lib_error:
-                # Item not found in this library, try next one
-                logger.debug(f"Item not found in library '{library_name}': {lib_error}")
-                continue
-        
+        for guid in guids:
+            for library_name in library_names:
+                if not library_name:  # Skip empty strings
+                    continue
+                try:
+                    library = plex.library.section(library_name)
+                    if is_movie:
+                        # Refresh specific movie
+                        item = library.getGuid(guid)
+                        item.refresh()
+                        logger.info(f"Refreshed movie in '{library_name}': {item.title} ({guid})")
+                        return  # Success - no need to check other libraries
+                    else:
+                        # Refresh specific episode
+                        show = library.getGuid(f"imdb://{imdb_id}")
+                        episode_item = show.episode(season=season, episode=episode)
+                        episode_item.refresh()
+                        logger.info(f"Refreshed episode in '{library_name}': {show.title} S{season:02d}E{episode:02d} (IMDB: {imdb_id})")
+                        return  # Success - no need to check other libraries
+                except Exception as lib_error:
+                    # Item not found in this library, try next one
+                    logger.debug(f"Item not found in library '{library_name}': {lib_error}")
+                    continue
+
         # If we get here, item wasn't found in any library - fall back to full update
         logger.warning(f"Item (IMDB: {imdb_id}) not found in any configured library, falling back to library update")
         plex_update_library(is_movie)
