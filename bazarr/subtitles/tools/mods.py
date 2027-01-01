@@ -13,7 +13,7 @@ from languages.get_languages import alpha3_from_alpha2
 from subtitles.indexer.utils import get_external_subtitles_path
 
 
-def subtitles_apply_mods(language, subtitle_path, mods, video_path):
+def subtitles_apply_mods(language, subtitle_path, mods, video_path, in_place=False):
     language = alpha3_from_alpha2(language)
     custom = CustomLanguage.from_value(language, "alpha3")
     if custom is None:
@@ -32,7 +32,8 @@ def subtitles_apply_mods(language, subtitle_path, mods, video_path):
 
     content = sub.get_modified_content(format=sub.format)
     if content:
-        if hasattr(sub, 'mods') and isinstance(sub.mods, list) and 'remove_HI' in sub.mods:
+        # a temporary file keeps its path: a renamed one would be written next to the video
+        if not in_place and hasattr(sub, 'mods') and isinstance(sub.mods, list) and 'remove_HI' in sub.mods:
             # get the modded subtitles path if the subtitles are alongside the video
             modded_subtitles_path_if_alongside_video = get_subtitle_path(
                 video_path,

@@ -150,6 +150,7 @@ class Artifact:
     :ivar history_action: history action, 6 translated or 7 extracted; ``None`` for a download.
     :ivar backups: files the attempt overwrote, as original path to backup path, restored on rollback.
     :ivar description: history and notification message of a translation, from the translator.
+    :ivar temporary: the file is a working copy outside the media folders: steps change it in place.
     """
 
     path: str
@@ -163,6 +164,7 @@ class Artifact:
     history_action: int | None = None
     backups: dict[str, str] = field(default_factory=dict)
     description: str | None = None
+    temporary: bool = False
 
 
 @dataclass(frozen=True)
@@ -230,6 +232,8 @@ class RunContext:
     :ivar save_mods: mods the providers source applies while saving.
     :ivar language: wanted language being processed, set by the engine before each language.
     :ivar intermediates: translation source files by code2, reused for other target languages.
+    :ivar intermediate_rejections: what identifies the subtitle of each translation source, by code2, so a rejected
+        one is not reused.
     :ivar found_sources: ids of attempts whose source found a subtitle for the current language, even if
         saving or translating it failed. Added by the source steps, cleared by the engine per language.
     :ivar rejected_subtitles: ``(provider, subtitle id)`` pairs excluded for the rest of the run. An embedded
@@ -266,6 +270,7 @@ class RunContext:
     save_mods: tuple[str, ...] = ()
     language: WantedLanguage | None = None
     intermediates: dict[str, Artifact] = field(default_factory=dict)
+    intermediate_rejections: dict[str, tuple[str | None, str]] = field(default_factory=dict)
     found_sources: set[str] = field(default_factory=set)
     rejected_subtitles: set[tuple[str | None, str]] = field(default_factory=set)
     cleanups: list[Callable[[], None]] = field(default_factory=list)

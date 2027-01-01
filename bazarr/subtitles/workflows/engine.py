@@ -896,7 +896,7 @@ def process_download(ctx: RunContext, artifact: Artifact, final_steps: bool = Tr
         pending = finalize.PendingPublication(lambda: _publish(artifact))
 
     recorded_path = downloaded_path
-    if current.path != artifact.path:
+    if current.path != downloaded_path:
         recorded_path = current.path
         language_hi = bool(current.language.hi)
 

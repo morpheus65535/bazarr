@@ -16,9 +16,10 @@ runs the attempts of one language, in order, until one gives a result:
 - everything up to the last translation or required transform runs inline; the rest of the transforms joins the
   final steps, where a synchronization after the last required step is handed off to its own job once the result
   is recorded;
-- a translation source is reused by the other wanted languages of the run. A translate step that keeps its source
-  records it (a download, or an extracted track) before translating; one that does not removes a downloaded or
-  extracted source when the run ends. A file that existed before the run is never removed;
+- a translation source is reused by the other wanted languages of the run, unless a required step rejected it. A
+  translate step that keeps its source records it (a download, or an extracted track) before translating; one that
+  does not moves a downloaded source out of the media folders, to a temporary folder removed when the run ends. A
+  file that existed before the run is never removed, and the steps before a translation work on a copy of it;
 - every result carries the workflow and the attempt, for its history row;
 - an upgrade runs one provider search (:func:`upgrade_attempt`) with the transforms of that attempt, then the
   final steps. A manual pick or an upload only runs the final steps (:func:`final_steps_only`).
@@ -26,16 +27,19 @@ runs the attempts of one language, in order, until one gives a result:
 
 import logging
 import os
+import shutil
+import tempfile
 import time
 from collections.abc import Generator
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from subzero.language import Language
 
 from app.config import get_array_from, settings
 from app.jobs_queue import JobCanceled
-from languages.get_languages import alpha3_from_alpha2
+from subtitles.embedded import _language_from_alpha2
 from subtitles.pool import get_whisper_pool, get_workflow_pool
 from subtitles.workflows import engine
 from subtitles.workflows.availability import attempt_availability, step_availability
@@ -255,7 +259,7 @@ def _search_language(ctx: RunContext, attempt: Attempt) -> Language:
     transform = attempt.translate_transform
     if transform is None:
         return ctx.language.language
-    return Language(alpha3_from_alpha2(translation_source_language(transform)))
+    return _language_from_alpha2(translation_source_language(transform))
 
 
 def _save_mods(ctx: RunContext, attempt: Attempt, final_steps: tuple[Transform, ...]) -> tuple[str, ...]:
@@ -307,7 +311,8 @@ def _obtain(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> _Obtained
             if reused is not None:
                 ctx.found_sources.add(attempt.id)
                 logging.debug(f"BAZARR workflow attempt {attempt.id} reuses the translation source {reused.path}")
-                return _Obtained([reused], reused=True)
+                rejected = ctx.intermediate_rejections.get(translation_source_language(attempt.translate_transform))
+                return _Obtained([reused], reused=True, rejection={reused.path: rejected} if rejected else {})
 
         if attempt.source in ("providers", "whisper"):
             return _obtain_download(ctx, attempt, files)
@@ -428,10 +433,13 @@ def _run_chain(ctx: RunContext, attempt: Attempt, artifact: Artifact, obtained: 
     current = artifact
     # Before the first write of the steps, for a source that wrote nothing itself.
     files.snapshot()
+    if obtained.reused and any(step.type == "translate" for step in transforms[1:inline]):
+        # The steps before the translation must not change a file this attempt did not obtain.
+        current = _working_copy(ctx, current)
 
     for step in transforms[:inline]:
         if step.type == "translate":
-            outcome = yield from _translate(ctx, attempt, step, current, obtained, files)
+            outcome = yield from _translate(ctx, attempt, step, current, obtained, files, rejection)
             if outcome.status != "ok":
                 logging.info(f"BAZARR workflow attempt {attempt.id} failed: the translation failed")
                 files.rollback()
@@ -485,17 +493,37 @@ def _fail_required(ctx: RunContext, attempt: Attempt, step: Transform | None, ar
     files.rollback()
     if rejection is not None:
         ctx.rejected_subtitles.add(rejection)
+        for language, rejected in list(ctx.intermediate_rejections.items()):
+            if rejected == rejection:
+                del ctx.intermediate_rejections[language]
+                ctx.intermediates.pop(language, None)
     return "failed"
 
 
+def _working_copy(ctx: RunContext, artifact: Artifact) -> Artifact:
+    """Copy a file to a temporary folder, removed when the run ends.
+
+    :param ctx: run state.
+    :param artifact: file to copy.
+    :return: the temporary copy.
+    """
+    directory = tempfile.mkdtemp(prefix="bazarr_source_")
+    ctx.cleanups.append(partial(shutil.rmtree, directory, ignore_errors=True))
+    path = os.path.join(directory, os.path.basename(artifact.path))
+    shutil.copyfile(artifact.path, path)
+    return replace(artifact, path=path, temporary=True, created_paths=[])
+
+
 def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artifact, obtained: _Obtained,
-               files: AttemptFiles) -> Generator["ProcessSubtitlesResult", None, StepOutcome]:
+               files: AttemptFiles, rejection: tuple[str | None, str] | None
+               ) -> Generator["ProcessSubtitlesResult", None, StepOutcome]:
     """Translate a source, after keeping or planning the removal of the source as the step says.
 
     The source is reused by the other wanted languages of the run. A kept downloaded source is yielded first, to be
     recorded and published like any download, without final steps; a kept extracted track is recorded by the
-    extraction itself. A source that is not kept is removed when the run ends. A reused source (an earlier
-    language's, or an existing subtitle) is neither recorded nor removed here.
+    extraction itself. A downloaded source that is not kept is moved to a temporary folder before the translation,
+    so that recording the result does not index it. A reused source (an earlier language's, or an existing
+    subtitle) is neither recorded nor removed here.
 
     :param ctx: run state.
     :param attempt: translating attempt.
@@ -503,6 +531,7 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
     :param source: file to translate.
     :param obtained: what the source of the attempt gave.
     :param files: files of the attempt.
+    :param rejection: what identifies the subtitle the source found, if anything.
     :return: generator of the recorded source, returning the outcome of the translation.
     :raises JobCanceled: if the job is canceled while waiting for the translator or translating.
     """
@@ -512,7 +541,6 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
 
     source_language = translation_source_language(step)
     if not obtained.reused:
-        ctx.intermediates.setdefault(source_language, replace(source, source=attempt.source))
         if obtained.extracted is not None:
             if step.keep_source:
                 with engine._preserved_job_state(ctx.job_id):
@@ -529,7 +557,15 @@ def _translate(ctx: RunContext, attempt: Attempt, step: Transform, source: Artif
                     ctx.recorded_paths.add(normalized(source.path))
                     yield kept_result
             else:
-                ctx.cleanups.append(files.detach(source.path))
+                moved = _working_copy(ctx, source)
+                # Removes the download, and puts back what saving or the steps overwrote.
+                for path in {source.path, source.subtitle.storage_path or source.path}:
+                    files.detach(path)()
+                source = moved
+        if source_language not in ctx.intermediates:
+            ctx.intermediates[source_language] = replace(source, source=attempt.source)
+            if rejection is not None:
+                ctx.intermediate_rejections[source_language] = rejection
 
     with translation_limiter.acquire(ctx.job_id), engine._preserved_job_state(ctx.job_id):
         return translator.apply(ctx, source, step)

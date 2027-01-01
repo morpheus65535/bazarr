@@ -66,7 +66,7 @@ def run(mocker, monkeypatch):
 
     video = _Video()
     pool = SimpleNamespace(providers=["prov"])
-    mocker.patch(f"{PROVIDERS}.alpha3_from_alpha2", side_effect=lambda code: CODE3[code])
+    mocker.patch(f"{PROVIDERS}._language_from_alpha2", side_effect=lambda code: Language(CODE3[code]))
     mocker.patch(f"{TRANSLATE}.alpha2_from_alpha3", side_effect=lambda code: CODE2[code])
     mocker.patch(f"{EMBEDDED}.alpha3_from_alpha2", side_effect=lambda code: CODE3[code])
     mocker.patch(f"{ENGINE}._get_pool", return_value=pool)

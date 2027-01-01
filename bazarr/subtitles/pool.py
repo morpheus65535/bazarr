@@ -5,6 +5,7 @@ import logging
 import time
 
 from inspect import getfullargspec
+from subliminal_patch.core import SZProviderPool
 
 from radarr.blacklist import get_blacklist_movie
 from sportarr.blacklist import get_blacklist_sports
@@ -98,7 +99,8 @@ _workflow_pools = {}
 _whisper_pools = {}
 
 
-def _restricted_pool(cache: dict, providers: list[str], media_type: str, profile_id: int | None = None):
+def _restricted_pool(cache: dict, providers: list[str], media_type: str,
+                     profile_id: int | None = None) -> SZProviderPool:
     """Return a cached provider pool limited to some providers, brought up to date with the settings.
 
     :param cache: pools of this kind, by media type and profile; filled here.
@@ -124,7 +126,7 @@ def _restricted_pool(cache: dict, providers: list[str], media_type: str, profile
     return pool
 
 
-def get_workflow_pool(media_type: str, profile_id: int | None = None):
+def get_workflow_pool(media_type: str, profile_id: int | None = None) -> SZProviderPool | None:
     """Return the pool of the ``providers`` source of a custom workflow.
 
     It holds the enabled and unthrottled providers except the embedded subtitles and Whisper providers, which a
@@ -141,7 +143,7 @@ def get_workflow_pool(media_type: str, profile_id: int | None = None):
     return _restricted_pool(_workflow_pools, providers, media_type, profile_id)
 
 
-def get_whisper_pool(media_type: str, profile_id: int | None = None):
+def get_whisper_pool(media_type: str, profile_id: int | None = None) -> SZProviderPool | None:
     """Return a pool restricted to the Whisper provider, for the ``whisper`` source of a custom workflow.
 
     The Whisper concurrency limit is part of the provider configuration (see :func:`_provider_configs`).

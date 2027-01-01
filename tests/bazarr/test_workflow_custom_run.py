@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -401,6 +402,108 @@ def test_existing_source_is_translated_and_never_removed(harness, mocker):
     assert [(r.history_action, json.loads(r.workflow_attempt)) for r in results] == \
         [(6, {"id": "x", "source": "existing"})]
     assert _files(harness) == {"Movie.en.srt": "mine", "Movie.fr.srt": "translated from mine"}
+
+
+HI_SUBTITLE = "1\n00:00:01,000 --> 00:00:02,000\nHello.\n\n2\n00:00:03,000 --> 00:00:04,000\n[door slams]\n"
+
+
+def _remove_hi() -> Transform:
+    return Transform(id="m", type="mods", max_score=ScoreCondition(), mods=("remove_HI",))
+
+
+def test_source_not_kept_is_outside_the_media_folder_when_the_translation_is_recorded(harness):
+    harness.workflow = _workflow(Attempt(id="a1", source="providers", transforms=(_translate(keep=False),)))
+    harness.offers = {"eng": [_subtitle("eng", "e1")]}
+    seen = []
+
+    def missing(path, media_type):
+        seen.append(sorted(_files(harness)))
+        return [Language("fra"), Language("deu")]
+
+    _run(harness, "fra", "deu", missing=missing)
+
+    # Recording French indexes the media folder: the English source must not be there by then.
+    assert seen == [[], ["Movie.fr.srt"]]
+    assert not os.path.exists(os.path.dirname(harness.translations[0][2]))
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("translator down")])
+def test_steps_before_a_translation_never_change_an_existing_source(harness, mocker, error):
+    existing = harness.tmp / "Movie.en.hi.srt"
+    existing.write_text(HI_SUBTITLE)
+    mocker.patch("subtitles.workflows.steps.existing._indexed_files", return_value=[
+        {"code2": "en", "forced": False, "hi": True, "path": str(existing), "embedded_track_id": None}])
+    mocker.patch("subtitles.embedded._language_from_alpha2", side_effect=lambda code: Language("eng"))
+    harness.workflow = _workflow(Attempt(id="x", source="existing",
+                                         transforms=(_remove_hi(), _translate(keep=False))))
+    harness.translate_error = error
+
+    _run(harness, "fra")
+
+    files = _files(harness)
+    assert existing.read_text() == HI_SUBTITLE
+    assert "Movie.en.srt" not in files
+    assert ("Movie.fr.srt" in files) is (error is None)
+    if error is None:
+        assert "door slams" not in files["Movie.fr.srt"]
+
+
+def test_mods_on_an_extracted_temporary_track_never_write_next_to_the_video(harness, tracks, mocker):
+    from subtitles.embedded import VideoTrack
+    (harness.tmp / "Movie.en.srt").write_text("mine")
+    tracks.tracks = [VideoTrack(index=4, language=Language("eng"), codec="subrip")]
+    apply_mods = mocker.patch("subtitles.workflows.steps.mods.subtitles_apply_mods",
+                              side_effect=lambda **kwargs: kwargs["subtitle_path"])
+    harness.workflow = _workflow(Attempt(id="e", source="embedded",
+                                         transforms=(_remove_hi(), _translate(keep=False))))
+
+    _run(harness, "fra")
+
+    assert apply_mods.call_args.kwargs["in_place"] is True
+    assert _files(harness)["Movie.en.srt"] == "mine"
+
+
+def test_a_rejected_translation_source_is_not_reused(harness, mocker):
+    statuses = iter(["failed", "ok"])
+    mocker.patch.dict(engine._TRANSFORMS, {"command": lambda ctx, artifact, transform:
+                                           engine.StepOutcome(next(statuses), artifact)})
+    harness.workflow = _workflow(
+        Attempt(id="a1", source="providers",
+                transforms=(_translate(keep=False), _step("command", required=True, command="check"))),
+        Attempt(id="a2", source="providers",
+                transforms=(_translate("t2", keep=False), _step("command", "c2", required=True, command="check"))))
+    harness.offers = {"eng": [_subtitle("eng", "best", score=110), _subtitle("eng", "second", score=100)]}
+
+    results = _run(harness, "fra")
+
+    assert [saved for saved, _ in harness.saved] == ["best", "second"]
+    assert [json.loads(r.workflow_attempt)["id"] for r in results] == ["a2"]
+    assert _files(harness) == {"Movie.fr.srt": "translated from downloaded second"}
+
+
+def test_kept_source_renamed_by_the_mods_is_recorded_under_its_new_name(harness, mocker):
+    def rename(ctx, artifact, transform):
+        path = str(harness.tmp / "Movie.en.renamed.srt")
+        os.replace(artifact.path, path)
+        return engine.StepOutcome("ok", replace(artifact, path=path))
+
+    mocker.patch.dict(engine._TRANSFORMS, {"mods": rename})
+    harness.workflow = _workflow(Attempt(id="a1", source="providers", transforms=(_remove_hi(), _translate())))
+    harness.offers = {"eng": [_subtitle("eng", "e1")]}
+
+    results = _run(harness, "fra")
+
+    assert os.path.basename(results[0].subs_path) == "Movie.en.renamed.srt"
+
+
+@pytest.mark.parametrize("code2, code3, expected", [("pb", "pob", ("por", "BR")), ("zt", "zht", ("zho", "TW"))])
+def test_translating_from_a_custom_language_searches_it(mocker, code2, code3, expected):
+    mocker.patch("subtitles.embedded.alpha3_from_alpha2", return_value=code3)
+    attempt = Attempt(id="a", source="providers", transforms=(_translate(source=code2),))
+
+    language = custom._search_language(SimpleNamespace(), attempt)
+
+    assert (language.alpha3, str(language.country)) == expected
 
 
 # --- extracted tracks -----------------------------------------------------------------------------------------

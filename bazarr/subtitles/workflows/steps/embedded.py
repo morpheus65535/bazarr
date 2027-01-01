@@ -525,7 +525,8 @@ class DirectEmbeddedSource:
                             provider=None,
                             score=ctx.max_score,
                             max_score=ctx.max_score,
-                            subtitle=None)
+                            subtitle=None,
+                            temporary=True)
         return ExtractedSource(ctx, artifact, track, directory)
 
     def fetch(self, ctx: RunContext, attempt: Attempt) -> list[Artifact]:

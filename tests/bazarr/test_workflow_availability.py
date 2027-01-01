@@ -44,7 +44,7 @@ def test_custom_providers_need_a_real_provider(monkeypatch):
 
     result = availability.source_availability(Attempt(id="a", source="providers"), CUSTOM)
 
-    assert result.to_dict() == {"available": False, "reason": "No subtitle provider is enabled."}
+    assert result.to_dict() == {"available": False, "reason": "No online subtitle provider is enabled."}
     attempt = Attempt(id="a", source="providers", include_local_sources=True)
     assert availability.source_availability(attempt, DEFAULT).available
 

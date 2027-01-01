@@ -43,18 +43,17 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
 
     try:
         path = subtitles_apply_mods(language=_mods_code2(artifact.language), subtitle_path=artifact.path,
-                                    mods=mods, video_path=ctx.path)
+                                    mods=mods, video_path=ctx.path, in_place=artifact.temporary)
     except Exception as e:
         logging.exception(f'BAZARR Error applying modifications to this subtitle file: {artifact.path}')
         return StepOutcome("failed", artifact, str(e))
 
     if not path:
         return StepOutcome("failed", artifact, "The modifications could not be applied.")
-    if path == artifact.path:
-        return StepOutcome("ok", artifact)
-
     language = artifact.language
     if "remove_HI" in mods:
         language = Language.rebuild(language, hi=False)
+    if path == artifact.path and language == artifact.language:
+        return StepOutcome("ok", artifact)
     created_paths = [path if created == artifact.path else created for created in artifact.created_paths]
     return StepOutcome("ok", replace(artifact, path=path, language=language, created_paths=created_paths))

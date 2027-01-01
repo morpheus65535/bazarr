@@ -12,7 +12,7 @@ import logging
 from subliminal_patch.core_persistent import download_best_subtitles
 from subzero.language import Language
 
-from languages.get_languages import alpha3_from_alpha2
+from subtitles.embedded import _language_from_alpha2
 from subtitles.pool import get_whisper_pool
 from subtitles.workflows.model import Artifact, Attempt, RunContext
 from subtitles.workflows.steps.providers import save_downloaded
@@ -41,7 +41,7 @@ class WhisperSource:
         language = ctx.language.language
         transform = attempt.translate_transform
         if transform is not None:
-            language = Language(alpha3_from_alpha2(translation_source_language(transform)))
+            language = _language_from_alpha2(translation_source_language(transform))
 
         downloaded = download_best_subtitles(videos={ctx.video},
                                              languages={language},
