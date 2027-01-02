@@ -371,7 +371,8 @@ def _obtain_download(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> 
     :param ctx: run state.
     :param attempt: ``providers`` or ``whisper`` attempt.
     :param files: files of the attempt.
-    :return: the saved subtitles, or ``skipped`` (no unthrottled provider), ``miss`` or ``failed`` (not saved).
+    :return: the saved subtitles, or ``skipped`` (no unthrottled provider), ``miss`` (nothing found, or it would
+        replace the file of another variant) or ``failed`` (not saved).
     """
     if attempt.source == "whisper":
         if get_whisper_pool(ctx.media_type, ctx.profile_id) is None:
@@ -400,6 +401,13 @@ def _obtain_download(ctx: RunContext, attempt: Attempt, files: AttemptFiles) -> 
         files.register(artifact.path)
     if not saved.artifacts:
         return "failed"
+    if attempt.translate_transform is None and any(
+            artifact.language.hi != ctx.language.language.hi and artifact.path != previous
+            and files.existed(artifact.path) for artifact in saved.artifacts):
+        # A normal subtitle found for a hearing impaired language, or the opposite, is named as the other variant.
+        logging.info(f"BAZARR workflow attempt {attempt.id} keeps the existing subtitle of the other variant")
+        files.rollback()
+        return "miss"
     return _Obtained(saved.artifacts,
                      rejection={artifact.path: (artifact.provider, str(artifact.subtitle.id))
                                 for artifact in saved.artifacts if artifact.subtitle is not None})
@@ -508,7 +516,9 @@ def _run_chain(ctx: RunContext, attempt: Attempt, artifact: Artifact, obtained: 
 
     if processed.artifact is not None:
         ctx.recorded_paths.add(normalized(processed.artifact.path))
-    ctx.recorded_paths.add(normalized(current.path))
+    if os.path.isfile(current.path):
+        # A renamed file is not protected: another source may be written under its old name later.
+        ctx.recorded_paths.add(normalized(current.path))
     files.commit()
     yield processed.result
     return "ok"

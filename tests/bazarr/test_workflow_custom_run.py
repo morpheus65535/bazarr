@@ -652,6 +652,31 @@ def test_sync_is_handed_off_with_the_workflow_flags(harness, mocker):
     assert harness.events == [("record", "Movie.fr.srt", 1), ("sync", "Movie.fr.srt"), ("publish", "Movie.fr.srt")]
 
 
+@pytest.mark.parametrize("source", ["providers", "whisper"])
+def test_a_normal_subtitle_never_replaces_the_file_for_a_hearing_impaired_language(
+        harness: SimpleNamespace, mocker: MockerFixture, source: str) -> None:
+    existing = harness.tmp / "Movie.fr.srt"
+    existing.write_text("mine")
+    harness.workflow = _workflow(Attempt(id="a1", source=source))
+    harness.offers = {"fra": [_subtitle("fra", "s1")]}
+    mocker.patch("subtitles.workflows.steps.whisper.get_whisper_pool", return_value="whisper-pool")
+    mocker.patch("subtitles.workflows.steps.whisper.download_best_subtitles",
+                 return_value={harness.video: [_subtitle("fra", "w1", provider="whisperai")]})
+
+    def parse(languages: list, language_items_by_object: dict | None = None) -> list:
+        language = Language.rebuild(Language("fra"), hi=True)
+        if language_items_by_object is not None:
+            language_items_by_object[language] = ("fr", "False", "True")
+        return [language]
+
+    results = list(engine.run_download(harness.video_path, [("fr", "True", "False")], "English", "scene", "Movie",
+                                       "movie", 1, origin="scheduled", language_parser=parse, job_id=7, media_id=42))
+
+    assert harness.download.called or source == "whisper"
+    assert results == []
+    assert existing.read_text() == "mine"
+
+
 @pytest.mark.parametrize("keep", [False, True])
 def test_synchronizing_a_source_which_is_not_kept_writes_no_history(harness: SimpleNamespace,
                                                                     mocker: MockerFixture, keep: bool) -> None:
