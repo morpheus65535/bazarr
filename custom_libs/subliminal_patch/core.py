@@ -192,6 +192,10 @@ class _Banlist:
         return True
 
 
+class OperationCanceled(Exception):
+    """Raised from inside a provider when the application abandons the operation. It is not a provider error."""
+
+
 class _Blacklist(list):
     def is_valid(self, provider, subtitle):
         blacklisted = (str(provider), str(subtitle.id)) in self
@@ -552,6 +556,8 @@ class SZProviderPool(ProviderPool):
                     self.post_download_hook(subtitle)
 
                 break
+            except OperationCanceled:
+                raise
             except (requests.ConnectionError,
                     requests.exceptions.ProxyError,
                     requests.exceptions.SSLError,

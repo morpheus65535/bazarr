@@ -9,6 +9,7 @@ import time
 from time import sleep
 from datetime import datetime, timezone
 from collections import deque
+from contextvars import ContextVar
 from typing import Union
 from threading import Thread, Lock, RLock, Event
 
@@ -17,6 +18,9 @@ from app.config import settings
 from app.database import database
 
 bazarr_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+
+# Id of the job run by the current thread, for code that no job_id argument reaches (subtitle providers).
+running_job_id: ContextVar[int | None] = ContextVar("running_job_id", default=None)
 
 
 class Job:
@@ -709,8 +713,7 @@ class JobsQueue:
             if len(self.jobs_running_queue) >= settings.general.concurrent_jobs:
                 return None
 
-            running_syncs = sum(1 for job in list(self.jobs_running_queue) if job.is_sync)
-            can_run_sync = running_syncs < settings.subsync.concurrent_syncs
+            can_run_sync = self._running_syncs() < settings.subsync.concurrent_syncs
 
             for job in self.jobs_pending_queue:
                 if job.is_sync and not can_run_sync:
@@ -720,6 +723,19 @@ class JobsQueue:
                 self.jobs_running_queue.append(job)
                 return job
             return None
+
+    def _running_syncs(self) -> int:
+        """
+        Counts the synchronizations running now: the running synchronization jobs, plus the synchronizations that
+        workflows run inline in other jobs (they hold a slot of the sync limiter). A synchronization job whose own
+        callback holds a slot is counted once.
+
+        :return: The number of synchronizations in progress.
+        :rtype: int
+        """
+        # Imported here: the limiter module imports this one.
+        from subtitles.workflows.limits import sync_limiter
+        return sync_limiter.usage([job.job_id for job in list(self.jobs_running_queue) if job.is_sync])
 
     def _run_job(self, job_instance=None, reserved=False) -> bool:
         """
@@ -774,7 +790,11 @@ class JobsQueue:
             with self._import_lock:
                 module = importlib.import_module(job.module)
             
-            job.job_returned_value = getattr(module, job.func)(*job.args, **job.kwargs)
+            token = running_job_id.set(job.job_id)
+            try:
+                job.job_returned_value = getattr(module, job.func)(*job.args, **job.kwargs)
+            finally:
+                running_job_id.reset(token)
         except JobCanceled:
             logging.debug(f"Job {job.job_name} ({job.job_id}) canceled by user")
             job.status = 'canceled'

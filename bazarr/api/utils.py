@@ -5,6 +5,7 @@ import ast
 from functools import wraps
 from typing import TypeAlias
 from flask import request, abort
+from flask_restx import inputs
 
 from languages.custom_lang import CustomLanguage
 from sqlalchemy import or_, and_
@@ -46,6 +47,8 @@ def add_list_query_args(parser):
                         help='Filter by monitored status')
     parser.add_argument('profileid', type=profile_id_type, required=False,
                         help='Filter by languages profile ID or "none"')
+    parser.add_argument('workflowid', type=inputs.int_range(0, 2 ** 31 - 1), required=False,
+                        help='Filter by subtitle workflow ID')
     parser.add_argument('missing', type=str, required=False, choices=('true', 'false'),
                         help='Filter by missing subtitles')
     parser.add_argument('ended', type=str, required=False, choices=('true', 'false'),

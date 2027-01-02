@@ -37,6 +37,18 @@ const invalidateSeries = (seriesIds: Iterable<number>) => {
   });
 };
 
+// History rows carry the workflow name, so they change with the workflows.
+const invalidateWorkflows = () => {
+  for (const queryKey of [
+    [QueryKeys.System, QueryKeys.Workflows],
+    historyQueryKeys.episodes,
+    historyQueryKeys.movies,
+    [QueryKeys.SportsLeagues, QueryKeys.SportsEvents, QueryKeys.History],
+  ]) {
+    void queryClient.invalidateQueries({ queryKey });
+  }
+};
+
 const invalidateEpisodes = (episodeIds: number[]) => {
   LOG("info", "Invalidating episodes", episodeIds);
   const seriesIds = new Set<number>();
@@ -185,6 +197,11 @@ export const createDefaultReducer = (): SocketIO.Reducer[] => [
         queryKey: [QueryKeys.System, QueryKeys.Languages],
       });
     },
+  },
+  {
+    key: "workflows",
+    update: invalidateWorkflows,
+    delete: invalidateWorkflows,
   },
   {
     key: "badges",

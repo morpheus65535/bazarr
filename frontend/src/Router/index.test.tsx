@@ -1,10 +1,16 @@
 import { ReactElement } from "react";
-import { createBrowserRouter } from "react-router";
+import { createBrowserRouter, matchRoutes } from "react-router";
 import { vi } from "vitest";
 import { useBadges } from "@/apis/hooks";
 import { useEnabledStatus } from "@/apis/hooks/site";
+import { createStep } from "@/components/forms/WorkflowEditor/workflowDraft";
 import BlacklistSportsView from "@/pages/Blacklist/Sports";
 import { rawRender } from "@/tests";
+import {
+  disabledDefaultSteps,
+  sourceSettingLinks,
+  stepSettingLinks,
+} from "@/utilities/workflowSummary";
 import { Router } from "./index";
 import { CustomRouteObject } from "./type";
 
@@ -205,5 +211,60 @@ describe("Blacklist routes", () => {
     });
 
     expect(blacklist?.hidden).toBe(true);
+  });
+});
+
+describe("Workflow routes", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("has the workflows page as a tab of the subtitles settings", () => {
+    const routes = getSettingsRoutes();
+    const subtitles = routes.find((item) => item.path === "subtitles");
+    const tab = (subtitles?.children as CustomRouteObject[] | undefined)?.find(
+      (item) => item.path === "workflows",
+    );
+
+    expect(tab?.name).toBe("Workflows");
+    expect(routes.map((item) => item.path)).not.toContain("workflows");
+  });
+
+  it("has a page for every setting link of the default workflow", () => {
+    getSettingsRoutes();
+    const routes = mockedCreateBrowserRouter.mock.calls.at(-1)?.[0] ?? [];
+    const base = { id: "a1", languages: null, missingDays: 0 };
+    const attempt = (source: Workflow.SourceType) => ({
+      ...base,
+      source,
+      triggers: [],
+      transforms: [],
+      whisperLastResort: false,
+    });
+    const translate = createStep("t1", "translate");
+    const links = [
+      ...(["series", "movie", "sports"] as const).flatMap((mediaType) =>
+        (["providers", "embedded", "whisper"] as const).flatMap((source) =>
+          sourceSettingLinks(attempt(source), mediaType),
+        ),
+      ),
+      ...sourceSettingLinks(
+        { ...attempt("embedded"), transforms: [translate] },
+        "series",
+      ),
+      ...(["translate", "sync", "mods", "command"] as const).flatMap((type) =>
+        stepSettingLinks(createStep("f1", type)),
+      ),
+      ...disabledDefaultSteps({ attempts: [], finalSteps: [] }).map(
+        (step) => step.link,
+      ),
+    ];
+
+    for (const link of links) {
+      const match = matchRoutes(routes, link.to)?.at(-1);
+
+      expect(match?.route.path, link.to).not.toBe("*");
+      expect(match?.pathname, link.to).toBe(link.to);
+    }
   });
 });

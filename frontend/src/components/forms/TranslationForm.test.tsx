@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vitest } from "vitest";
 import { useSubtitleAction, useSystemSettings } from "@/apis/hooks";
 import { useModals } from "@/modules/modals";
@@ -45,7 +46,12 @@ const languages = [
   { code2: "zz", name: "Zzz" },
 ] as Language.Info[];
 
-const renderForm = (translatorType: string, geminiModel?: string) => {
+const renderForm = (
+  translatorType: string,
+  geminiModel?: string,
+  mutateAsync = vitest.fn(),
+  closeSelf = vitest.fn(),
+) => {
   mockUseSystemSettings.mockReturnValue({
     data: {
       general: { theme: "dark" },
@@ -59,11 +65,11 @@ const renderForm = (translatorType: string, geminiModel?: string) => {
     data: languages,
   } as unknown as ReturnType<typeof useEnabledLanguages>);
   mockUseSubtitleAction.mockReturnValue({
-    mutateAsync: vitest.fn(),
+    mutateAsync,
     isPending: false,
   } as unknown as ReturnType<typeof useSubtitleAction>);
   mockUseModals.mockReturnValue({
-    closeSelf: vitest.fn(),
+    closeSelf,
   } as unknown as ReturnType<typeof useModals>);
 
   customRender(<TranslationForm selections={[selection]} />);
@@ -91,5 +97,39 @@ describe("TranslationForm", () => {
     renderForm("lingarr");
 
     expect(screen.getByText(/Lingarr/)).toBeInTheDocument();
+  });
+
+  it("stays open when the user declines to replace the extracted file", async () => {
+    const mutateAsync = vitest.fn().mockResolvedValue("cancelled");
+    const closeSelf = vitest.fn();
+    renderForm("lingarr", undefined, mutateAsync, closeSelf);
+
+    await userEvent.click(screen.getByRole("combobox"));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Spanish" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    expect(mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "translate",
+        form: expect.objectContaining({ language: "es" }),
+      }),
+    );
+    expect(closeSelf).not.toHaveBeenCalled();
+  });
+
+  it("closes once the translation is sent", async () => {
+    const mutateAsync = vitest.fn().mockResolvedValue("sent");
+    const closeSelf = vitest.fn();
+    renderForm("lingarr", undefined, mutateAsync, closeSelf);
+
+    await userEvent.click(screen.getByRole("combobox"));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Spanish" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    expect(closeSelf).toHaveBeenCalledTimes(1);
   });
 });

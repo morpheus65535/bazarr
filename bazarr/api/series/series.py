@@ -13,8 +13,9 @@ from subtitles.mass_download import series_download_subtitles
 from subtitles.wanted import wanted_search_missing_subtitles_series
 from app.event_handler import event_stream
 from api.swaggerui import subtitles_model, subtitles_language_model, audio_language_model
+from subtitles.workflows.repository import workflow_exists
 
-from api.utils import authenticate, None_Keys, postprocess, add_list_query_args, profile_filter_clause, \
+from api.utils import JsonObject, authenticate, None_Keys, postprocess, add_list_query_args, profile_filter_clause, \
     monitored_filter_clause, tags_filter_clause, series_audio_language_filter_clause, apply_sort, ended_filter_clause, \
     get_series_audio_languages
 
@@ -55,6 +56,7 @@ class Series(Resource):
         'tags': fields.List(fields.String),
         'title': fields.String(),
         'tvdbId': fields.Integer(),
+        'workflowId': fields.Integer(),
         'year': fields.String(),
     })
 
@@ -67,8 +69,11 @@ class Series(Resource):
     @api_ns_series.expect(get_request_parser)
     @api_ns_series.response(200, 'Success')
     @api_ns_series.response(401, 'Not Authenticated')
-    def get(self):
-        """List series metadata for specific series"""
+    def get(self) -> JsonObject:
+        """List series metadata for specific series
+
+        :return: the series and their total count.
+        """
         args = self.get_request_parser.parse_args()
         start = args.get('start')
         length = args.get('length')
@@ -121,6 +126,7 @@ class Series(Resource):
                       TableShows.year,
                       TableShows.ended,
                       TableShows.lastAired,
+                      TableShows.workflowId,
                       episodeFileCount.c.episodeFileCount,
                       episodeMissingCount.c.episodeMissingCount) \
             .select_from(TableShows) \
@@ -135,6 +141,8 @@ class Series(Resource):
             where_clauses.append(monitored_filter_clause(TableShows.monitored, monitored))
         if profile_id is not None:
             where_clauses.append(profile_filter_clause(TableShows.profileId, profile_id))
+        if args.get('workflowid') is not None:
+            where_clauses.append(TableShows.workflowId == args['workflowid'])
         if missing is not None:
             missing_clause = func.coalesce(episodeMissingCount.c.episodeMissingCount, 0) > 0
             if missing != 'true':
@@ -178,6 +186,7 @@ class Series(Resource):
             'path': x.path,
             'poster': x.poster,
             'profileId': x.profileId,
+            'workflowId': x.workflowId,
             'seriesType': x.seriesType,
             'sonarrSeriesId': x.sonarrSeriesId,
             'tags': x.tags,
@@ -205,38 +214,72 @@ class Series(Resource):
                                      help='Sonarr series ID')
     post_request_parser.add_argument('profileid', type=str, action='append', required=False, default=[],
                                      help='Languages profile(s) ID or "none"')
+    post_request_parser.add_argument('workflowid', type=str, action='append', required=False, default=[],
+                                     help='Subtitle workflow(s) ID, 65535 for the default workflow')
 
     @authenticate
     @api_ns_series.expect(post_request_parser)
     @api_ns_series.response(204, 'Success')
     @api_ns_series.response(401, 'Not Authenticated')
-    @api_ns_series.response(404, 'Languages profile not found')
-    def post(self):
-        """Update specific series languages profile"""
+    @api_ns_series.response(400, 'A list does not have one value per series')
+    @api_ns_series.response(404, 'Languages profile or subtitle workflow not found')
+    def post(self) -> tuple[str, int]:
+        """Update specific series languages profile or subtitle workflow
+
+        ``profileid`` and ``workflowid`` are independent. Each one, when sent, has one value per ID.
+
+        :return: the response body and status code.
+        """
         args = self.post_request_parser.parse_args()
         seriesIdList = args.get('seriesid')
         profileIdList = args.get('profileid')
 
+        # Everything about the lists is checked before anything is changed
+        try:
+            workflowIdList = [int(value) for value in args.get('workflowid')]
+        except (TypeError, ValueError):
+            return 'Subtitle workflow not found', 404
+        if not all(workflow_exists(workflow_id) for workflow_id in workflowIdList):
+            return 'Subtitle workflow not found', 404
+        if workflowIdList and len(workflowIdList) != len(seriesIdList):
+            return 'workflowid must have one value per series', 400
+        if profileIdList and len(profileIdList) < len(seriesIdList):
+            return 'profileid must have one value per series', 400
+        # A workflow-only update must not do anything a profile change does
+        workflow_only = bool(workflowIdList) and not profileIdList
+
         for idx in range(len(seriesIdList)):
             seriesId = seriesIdList[idx]
-            profileId = profileIdList[idx]
 
-            if profileId in None_Keys:
-                profileId = None
-            else:
-                try:
-                    profileId = int(profileId)
-                except Exception:
-                    return 'Languages profile not found', 404
+            if profileIdList:
+                profileId = profileIdList[idx]
 
-            database.execute(
-                update(TableShows)
-                .values(profileId=profileId)
-                .where(TableShows.sonarrSeriesId == seriesId))
+                if profileId in None_Keys:
+                    profileId = None
+                else:
+                    try:
+                        profileId = int(profileId)
+                    except Exception:
+                        return 'Languages profile not found', 404
 
-            list_missing_subtitles(no=seriesId)
+            if workflowIdList:
+                database.execute(
+                    update(TableShows)
+                    .values(workflowId=workflowIdList[idx])
+                    .where(TableShows.sonarrSeriesId == seriesId))
+
+            if profileIdList:
+                database.execute(
+                    update(TableShows)
+                    .values(profileId=profileId)
+                    .where(TableShows.sonarrSeriesId == seriesId))
+
+                list_missing_subtitles(no=seriesId)
 
             event_stream(type='series', payload=seriesId)
+
+            if workflow_only:
+                continue
 
             episode_id_list = database.execute(
                 select(TableEpisodes.sonarrEpisodeId)
@@ -246,7 +289,8 @@ class Series(Resource):
             for item in episode_id_list:
                 event_stream(type='episode-wanted', payload=item.sonarrEpisodeId)
 
-        event_stream(type='badges')
+        if not workflow_only:
+            event_stream(type='badges')
 
         return '', 204
 

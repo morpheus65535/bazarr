@@ -5,6 +5,7 @@ import os
 from app.config import settings
 from languages.get_languages import audio_language_from_name
 from radarr.info import get_radarr_info
+from subtitles.workflows.repository import get_default_workflow_id, get_matching_workflow
 from utilities.video_analyzer import embedded_audio_reader
 from utilities.path_mappings import path_mappings
 
@@ -21,7 +22,20 @@ def get_matching_profile(tags, language_profiles):
     return matching_profile
 
 
-def movieParser(movie, action, tags_dict, language_profiles, movie_default_profile, audio_profiles):
+def movieParser(movie: dict, action: str, tags_dict: list[dict], language_profiles: list[tuple[int, str, str]],
+                movie_default_profile: int | None, audio_profiles: list[tuple[int, str]]) -> dict | None:
+    """Convert a Radarr movie payload into the column values of ``TableMovies``.
+
+    :param dict movie: movie payload returned by the Radarr API.
+    :param str action: ``'insert'`` also assigns the default language profile and subtitle workflow. A workflow
+        matching a tag is assigned on insert and update when movie tags are enabled.
+    :param list[dict] tags_dict: Radarr tag definitions as returned by the API.
+    :param list[tuple[int, str, str]] language_profiles: language profiles as ``(profileId, name, tag)`` tuples.
+    :param int | None movie_default_profile: profile ID assigned to new movies.
+    :param list[tuple[int, str]] audio_profiles: audio profiles as ``(profileId, name)`` tuples.
+    :return: column name to value mapping, or ``None`` when the movie has no file.
+    :rtype: dict | None
+    """
     if 'movieFile' in movie:
         try:
             overview = str(movie['overview'])
@@ -156,8 +170,12 @@ def movieParser(movie, action, tags_dict, language_profiles, movie_default_profi
 
         if action == 'insert':
             parsed_movie['profileId'] = movie_default_profile
+            parsed_movie['workflowId'] = get_default_workflow_id('movie')
 
         if settings.general.movie_tag_enabled:
+            tag_workflow = get_matching_workflow(tags)
+            if tag_workflow is not None:
+                parsed_movie['workflowId'] = tag_workflow
             tag_profile = get_matching_profile(tags, language_profiles)
             if tag_profile:
                 parsed_movie['profileId'] = tag_profile

@@ -6,17 +6,23 @@ export interface ReorderAnimation {
   capture: () => void;
 }
 
-const requirementIdAttribute = "data-requirement-id";
+const defaultIdAttribute = "data-requirement-id";
 const animationDurationMs = 200;
 
-const findRequirementElements = (container: HTMLElement): HTMLElement[] =>
-  Array.from(
-    container.querySelectorAll<HTMLElement>(`[${requirementIdAttribute}]`),
-  );
+// Only the elements of this list: a nested list uses another attribute.
+const findKeyedElements = (
+  container: HTMLElement,
+  idAttribute: string,
+): HTMLElement[] =>
+  Array.from(container.querySelectorAll<HTMLElement>(`[${idAttribute}]`));
 
 // FLIP animation for reordering a keyed list: capture positions before the
 // reorder, then translate each moved element back and let it slide into place.
-export const useReorderAnimation = (orderKey: string): ReorderAnimation => {
+// Each element of the list carries its key in `idAttribute`.
+export const useReorderAnimation = (
+  orderKey: string,
+  idAttribute: string = defaultIdAttribute,
+): ReorderAnimation => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const positionsRef = useRef<Map<string, DOMRect>>(new Map());
 
@@ -25,8 +31,8 @@ export const useReorderAnimation = (orderKey: string): ReorderAnimation => {
     const capturedPositions = new Map<string, DOMRect>();
 
     if (container) {
-      for (const element of findRequirementElements(container)) {
-        const id = element.dataset.requirementId;
+      for (const element of findKeyedElements(container, idAttribute)) {
+        const id = element.getAttribute(idAttribute);
 
         if (id) {
           capturedPositions.set(id, element.getBoundingClientRect());
@@ -35,7 +41,7 @@ export const useReorderAnimation = (orderKey: string): ReorderAnimation => {
     }
 
     positionsRef.current = capturedPositions;
-  }, []);
+  }, [idAttribute]);
 
   useLayoutEffect(() => {
     const previousPositions = positionsRef.current;
@@ -53,8 +59,8 @@ export const useReorderAnimation = (orderKey: string): ReorderAnimation => {
 
     const animatedElements: HTMLElement[] = [];
 
-    for (const element of findRequirementElements(container)) {
-      const id = element.dataset.requirementId;
+    for (const element of findKeyedElements(container, idAttribute)) {
+      const id = element.getAttribute(idAttribute);
       const firstRect = id ? previousPositions.get(id) : undefined;
 
       if (!firstRect) {
@@ -91,7 +97,7 @@ export const useReorderAnimation = (orderKey: string): ReorderAnimation => {
     });
 
     return () => cancelAnimationFrame(frame);
-  }, [orderKey]);
+  }, [idAttribute, orderKey]);
 
   return { containerRef, capture };
 };

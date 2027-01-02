@@ -26,6 +26,8 @@ from app.jobs_queue import jobs_queue, JobCanceled
 from app.config import settings
 
 from ..adaptive_searching import AdaptiveSearchPolicy, get_adaptive_search_policy
+from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers, uses_custom_workflow
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from subtitles.wanted_state import (
@@ -37,7 +39,7 @@ from subtitles.wanted_state import (
     record_failed_subtitle_attempts,
     record_failed_subtitle_attempts_map,
 )
-from .utils import WantedSportsEvent, get_language_search_items
+from .utils import wanted_search_can_run, WantedSportsEvent, get_language_search_items
 
 
 _WANTED_SPORTS_EVENT_DETAILS_SELECT = select(TableSportsEvents.path,
@@ -88,8 +90,23 @@ def _event_needs_wanted_lookup_refresh(event: WantedSportsEvent) -> bool:
     )
 
 
-def _wanted_event(event, providers_list, due_languages=None, job_id=None, adaptive_search_policy=None,
-                  fallback_allowed=None, defer_failed_attempts=False):
+def _wanted_event(event: WantedSportsEvent, providers_list: list[str] | None, due_languages: list[str] | None = None,
+                  job_id: int | None = None, adaptive_search_policy: AdaptiveSearchPolicy | None = None,
+                  fallback_allowed: bool | None = None, defer_failed_attempts: bool = False) -> list[str] | None:
+    """Search the due missing subtitles of a wanted sports event, record each result, then the failed languages.
+
+    Without an enabled and unthrottled provider, the search runs only the steps that need none, and only the
+    languages the engine reports as searched can count as failed.
+
+    :param event: wanted sports event row.
+    :param providers_list: enabled and unthrottled providers, empty or ``None`` when all are throttled.
+    :param due_languages: missing languages due for a search; read from the database when ``None``.
+    :param job_id: id of the running job.
+    :param adaptive_search_policy: adaptive searching policy deciding which languages are due.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort; the setting when ``None``.
+    :param defer_failed_attempts: return the failed languages instead of recording them.
+    :return: the failed languages when deferred, else ``None``.
+    """
     audio_language_list = get_audio_profile_languages(event.audio_language)
     audio_language = resolve_audio_language(audio_language_list)
 
@@ -118,7 +135,10 @@ def _wanted_event(event, providers_list, due_languages=None, job_id=None, adapti
         fallback_allowed = settings.general.use_whisper_fallback
 
     languages = get_language_search_items(due_missing_languages)
-    attempted_languages = set() if defer_failed_attempts else None
+    # Without a provider, only the languages that were actually searched may count as failed. So it is with a
+    # custom workflow, whose attempts can all be skipped by their conditions.
+    attempted_languages = set() if (defer_failed_attempts or not providers_list
+                                    or uses_custom_workflow('sports', event.id)) else None
 
     found_any = False
     for result in generate_subtitles(path_mappings.path_replace_sports(event.path),
@@ -131,15 +151,20 @@ def _wanted_event(event, providers_list, due_languages=None, job_id=None, adapti
                                      check_if_still_required=True,
                                      job_id=job_id,
                                      fallback_allowed=fallback_allowed,
-                                     attempted_languages=attempted_languages, media_id=event.id):
+                                     attempted_languages=attempted_languages, media_id=event.id,
+                                     origin="scheduled"):
         if result:
             found_any = True
-            store_subtitles_sports(event.id)
-            history_log_sports(1, event.sportarrLeagueId, event.id, result)
-            if hasattr(result, 'message'):
-                send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
-            event_stream(type='sports-league', action='update', payload=event.sportarrLeagueId)
-            event_stream(type='sports-event-wanted', action='delete', payload=event.id)
+            try:
+                store_subtitles_sports(event.id)
+                history_log_sports(finalize.history_action(result, 1), event.sportarrLeagueId, event.id, result)
+                if hasattr(result, 'message'):
+                    send_notifications_sports(event.sportarrLeagueId, event.id, result.message)
+                event_stream(type='sports-league', action='update', payload=event.sportarrLeagueId)
+                event_stream(type='sports-event-wanted', action='delete', payload=event.id)
+            finally:
+                # Recorded above: run the synchronization job or the publication.
+                finalize.complete(result)
 
     attempted_due_languages = due_missing_languages
     if attempted_languages is not None:
@@ -149,29 +174,28 @@ def _wanted_event(event, providers_list, due_languages=None, job_id=None, adapti
             if search_language in attempted_languages
         ]
 
-    if providers_list:
-        if found_any:
-            refreshed_event = database.execute(
-                _WANTED_SPORTS_EVENT_DETAILS_STMT,
-                {"wanted_sports_event_id": event.id},
-            ).first()
-            if not refreshed_event:
-                return
-
-            current_missing_languages = set(get_missing_languages('sports', event.id))
-            remaining_due_languages = [
-                language for language in attempted_due_languages
-                if language in current_missing_languages
-            ]
-        else:
-            remaining_due_languages = attempted_due_languages
-        if not remaining_due_languages:
+    if found_any:
+        refreshed_event = database.execute(
+            _WANTED_SPORTS_EVENT_DETAILS_STMT,
+            {"wanted_sports_event_id": event.id},
+        ).first()
+        if not refreshed_event:
             return
 
-        if defer_failed_attempts:
-            return remaining_due_languages
+        current_missing_languages = set(get_missing_languages('sports', event.id))
+        remaining_due_languages = [
+            language for language in attempted_due_languages
+            if language in current_missing_languages
+        ]
+    else:
+        remaining_due_languages = attempted_due_languages
+    if not remaining_due_languages:
+        return
 
-        record_failed_subtitle_attempts('sports', event.id, remaining_due_languages)
+    if defer_failed_attempts:
+        return remaining_due_languages
+
+    record_failed_subtitle_attempts('sports', event.id, remaining_due_languages)
 
 
 def wanted_download_subtitles_sports(
@@ -184,6 +208,20 @@ def wanted_download_subtitles_sports(
     fallback_allowed: bool | None = None,
     defer_failed_attempts: bool = False,
 ) -> list[str] | None:
+    """Search the due missing subtitles of a wanted sports event, refreshing its index and missing languages if needed.
+
+    The search runs when a provider is enabled and unthrottled, or when steps that need no provider can run.
+
+    :param sports_event_id: id of the sports event.
+    :param job_id: id of the running job.
+    :param providers_list: enabled and unthrottled providers; read when ``None``.
+    :param event_details: wanted sports event row already read by the caller.
+    :param due_languages: missing languages due for a search, given with ``event_details``.
+    :param adaptive_search_policy: adaptive searching policy deciding which languages are due.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort; the setting when ``None``.
+    :param defer_failed_attempts: return the failed languages instead of recording them.
+    :return: the failed languages when deferred, else ``None``.
+    """
     stmt_params = {"wanted_sports_event_id": sports_event_id}
 
     if event_details is not None and due_languages is not None and not _event_needs_wanted_lookup_refresh(event_details):
@@ -191,7 +229,7 @@ def wanted_download_subtitles_sports(
             providers_list = get_providers()
         if adaptive_search_policy is None:
             adaptive_search_policy = get_adaptive_search_policy()
-        if providers_list:
+        if wanted_search_can_run(providers_list, 'sports'):
             return _wanted_event(
                 event_details,
                 providers_list,
@@ -244,7 +282,7 @@ def wanted_download_subtitles_sports(
     if adaptive_search_policy is None:
         adaptive_search_policy = get_adaptive_search_policy()
 
-    if providers_list:
+    if wanted_search_can_run(providers_list, 'sports'):
         return _wanted_event(
             event_details,
             providers_list,
@@ -294,7 +332,18 @@ def wanted_search_missing_subtitles_sports(job_id=None, wait_for_completion=Fals
         raise
 
 
-def _run_wanted_search_missing_subtitles_sports(job_id, pending_failed_attempts):
+def _run_wanted_search_missing_subtitles_sports(job_id: int, pending_failed_attempts: dict[int, tuple[list[str], float]]) -> None:
+    """Search the due missing subtitles of every wanted sports event, then report the outcome on the job.
+
+    The search stops when no provider is enabled and unthrottled, unless steps that need no provider can run:
+    it then goes on with those steps only.
+
+    :param job_id: id of the running job.
+    :param pending_failed_attempts: filled with the failed languages and search time by media id, recorded per
+        batch; the caller records what is left if the search raises.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     job = jobs_queue.get_job(job_id=job_id)
     adaptive_search_policy = get_adaptive_search_policy()
     exclusion_clause = get_exclusion_clause('sports')
@@ -306,6 +355,8 @@ def _run_wanted_search_missing_subtitles_sports(job_id, pending_failed_attempts)
     throttled = False
 
     fallback_allowed = settings.general.use_whisper_fallback
+    without_providers = can_run_without_providers("scheduled", 'sports')
+    searched_without_providers = False
     processed_count = 0
     if count_events:
         eligible_media_ids = (
@@ -350,7 +401,11 @@ def _run_wanted_search_missing_subtitles_sports(job_id, pending_failed_attempts)
                 )
 
                 providers = get_providers()
-                if providers:
+                if not providers and without_providers and not searched_without_providers:
+                    logging.info("BAZARR All providers are throttled: searching only with the steps that need no "
+                                 "provider")
+                    searched_without_providers = True
+                if providers or without_providers:
                     remaining_due_languages = wanted_download_subtitles_sports(
                         event.id,
                         job_id=job_id,
@@ -377,8 +432,12 @@ def _run_wanted_search_missing_subtitles_sports(job_id, pending_failed_attempts)
 
     _record_pending_failed_event_attempts(pending_failed_attempts)
 
-    outcome_msg = ("All providers throttled" if throttled
-                   else "Search completed")
+    if throttled:
+        outcome_msg = "All providers throttled"
+    elif searched_without_providers:
+        outcome_msg = "Search completed, providers throttled"
+    else:
+        outcome_msg = "Search completed"
     jobs_queue.update_job_progress(job_id=job_id, progress_message=outcome_msg)
     jobs_queue.update_job_name(job_id=job_id, new_job_name="Searched for missing sports events subtitles")
     logging.info('BAZARR Finished searching for missing sports events Subtitles. Check History for more information.')

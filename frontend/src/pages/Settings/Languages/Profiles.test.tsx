@@ -84,12 +84,12 @@ describe("SettingsLanguageProfilesView", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: "Tag-Based Automatic Language Profile Selection",
+        name: "Tag-Based Automatic Profile and Workflow Selection",
       }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: "Default Language Profiles For Newly Added Shows",
+        name: "Default Profiles For Newly Added Shows",
       }),
     ).toBeInTheDocument();
   });

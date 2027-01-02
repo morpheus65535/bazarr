@@ -1,5 +1,6 @@
 # coding=utf-8
 
+import logging
 from typing import TypedDict
 
 from sqlalchemy import func
@@ -8,12 +9,14 @@ from app.config import settings
 from app.host_check import effective_allowed_hosts
 from app.proxy_monitor import scheme_mismatch_count
 from app.database import (TableShowsRootfolder, TableMoviesRootfolder, TableLanguagesProfiles, database, select,
-                          TableShows, TableMovies)
+                          TableShows, TableMovies, TableSportsLeagues)
 from app.event_handler import event_stream
 from app.jobs_queue import jobs_queue
 from utilities.path_mappings import path_mappings
 from sonarr.rootfolder import check_sonarr_rootfolder
 from radarr.rootfolder import check_radarr_rootfolder
+from subtitles.workflows.availability import workflow_problems
+from subtitles.workflows.repository import list_workflows
 
 
 class HealthIssue(TypedDict):
@@ -86,6 +89,8 @@ def get_health_issues() -> list[HealthIssue]:
       exists, an issue is reported. If profiles exist but no series or
       movies are assigned to one, and the corresponding default profile
       setting is enabled yet left empty, an issue is reported as well.
+    - Every custom subtitle workflow in use that has an attempt or a step which cannot run with the current settings
+      is reported once, with the reasons. See :func:`_workflow_issues`.
 
     :return: A list of health issue dictionaries, each containing an
         ``object`` key identifying the affected item and an ``issue`` key
@@ -155,4 +160,60 @@ def get_health_issues() -> list[HealthIssue]:
                                        'or CIDR network of the proxy under Settings > General > Security > Trusted Networks. '
                                        'This count resets on restart.'})
 
+    health_issues.extend(_workflow_issues())
+
     return health_issues
+
+
+def _workflow_issues() -> list[HealthIssue]:
+    """
+    Report the custom subtitle workflows in use which have an unavailable attempt or step.
+
+    A workflow is in use when media of an enabled integration are assigned to it, or when it is the default for
+    the new media of one. An unused workflow never runs, so nothing is skipped and it is not reported: the editor
+    still shows its warnings. Without custom workflows, only the cached workflow list is read.
+
+    A failure is logged and reports nothing, so that the other health issues are still returned.
+
+    :return: one issue per affected workflow, with each distinct warning once.
+    """
+    try:
+        broken = {}
+        for workflow in list_workflows():
+            problems = workflow_problems(workflow)
+            if problems:
+                broken[workflow.id] = (workflow.name, problems)
+        if not broken:
+            return []
+
+        used = _used_workflow_ids(list(broken))
+        return [{'object': f'Subtitle workflow: {name}',
+                 'issue': ' '.join(dict.fromkeys(problem.message for problem in problems))}
+                for workflow_id, (name, problems) in broken.items() if workflow_id in used]
+    except Exception:
+        logging.exception('BAZARR cannot check the subtitle workflows')
+        return []
+
+
+def _used_workflow_ids(workflow_ids: list[int]) -> set[int]:
+    """
+    Tell which workflows are assigned to media, or given to new media, by an enabled integration.
+
+    :param workflow_ids: ids of the custom workflows to look for.
+    :return: the ids among them which are in use.
+    """
+    integrations = (('use_sonarr', TableShows, 'serie_default_workflow'),
+                    ('use_radarr', TableMovies, 'movie_default_workflow'),
+                    ('use_sportarr', TableSportsLeagues, 'league_default_workflow'))
+    used = set()
+    for enabled, table, default_setting in integrations:
+        if not getattr(settings.general, enabled):
+            continue
+        used.add(getattr(settings.general, default_setting))
+        rows = database.execute(
+            select(table.workflowId)
+            .where(table.workflowId.in_(workflow_ids))
+            .distinct()) \
+            .all()
+        used.update(row.workflowId for row in rows)
+    return used.intersection(workflow_ids)

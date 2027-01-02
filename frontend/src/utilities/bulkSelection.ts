@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useResetOnChange } from "@/utilities/resetOnChange";
 
+// Pending edit of one item. An absent field is left unchanged.
+export interface StagedChange {
+  profileId?: number | null;
+  workflowId?: number;
+}
+
 export interface BulkSelection {
   active: boolean;
   toggleActive: () => void;
@@ -8,11 +14,11 @@ export interface BulkSelection {
   // callback resolving after the user already cancelled).
   deactivate: () => void;
   selectedIds: ReadonlySet<number>;
-  dirties: ReadonlyMap<number, number | null>;
+  dirties: ReadonlyMap<number, StagedChange>;
   isSelected: (id: number) => boolean;
   toggle: (id: number) => void;
   setMany: (ids: number[], selected: boolean) => void;
-  stage: (profileId: number | null) => void;
+  stage: (change: StagedChange) => void;
   clear: () => void;
 }
 
@@ -21,7 +27,7 @@ export interface BulkSelection {
 export const useBulkSelection = (resetKey: string): BulkSelection => {
   const [active, setActive] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [dirties, setDirties] = useState<Map<number, number | null>>(
+  const [dirties, setDirties] = useState<Map<number, StagedChange>>(
     () => new Map(),
   );
 
@@ -84,10 +90,12 @@ export const useBulkSelection = (resetKey: string): BulkSelection => {
   }, []);
 
   const stage = useCallback(
-    (profileId: number | null) => {
+    (change: StagedChange) => {
       setDirties((prev) => {
         const next = new Map(prev);
-        selectedIds.forEach((id) => next.set(id, profileId));
+        selectedIds.forEach((id) =>
+          next.set(id, { ...next.get(id), ...change }),
+        );
         return next;
       });
       setSelectedIds(new Set());

@@ -13,6 +13,7 @@ from subtitles.wanted import wanted_search_missing_subtitles_movies
 from subtitles.wanted_state import get_missing_languages_map
 from subtitles.mass_download import movies_download_subtitles
 from api.swaggerui import subtitles_model, subtitles_language_model, audio_language_model
+from subtitles.workflows.repository import workflow_exists
 
 from api.utils import authenticate, None_Keys, postprocess, add_list_query_args, profile_filter_clause, \
     monitored_filter_clause, tags_filter_clause, audio_language_filter_clause, apply_sort
@@ -51,6 +52,7 @@ class Movies(Resource):
         'subtitles': fields.Nested(get_subtitles_model),
         'tags': fields.List(fields.String),
         'title': fields.String(),
+        'workflowId': fields.Integer(),
         'year': fields.String(),
     })
 
@@ -64,7 +66,10 @@ class Movies(Resource):
     @api_ns_movies.response(200, 'Success')
     @api_ns_movies.response(401, 'Not Authenticated')
     def get(self) -> JsonObject:
-        """List movies metadata for specific movies"""
+        """List movies metadata for specific movies
+
+        :return: the movies and their total count.
+        """
         args = self.get_request_parser.parse_args()
         start = args.get('start')
         length = args.get('length')
@@ -91,6 +96,7 @@ class Movies(Resource):
                       TableMovies.sceneName,
                       TableMovies.tags,
                       TableMovies.title,
+                      TableMovies.workflowId,
                       TableMovies.year,
                       )
 
@@ -102,6 +108,8 @@ class Movies(Resource):
             where_clauses.append(monitored_filter_clause(TableMovies.monitored, monitored))
         if profile_id is not None:
             where_clauses.append(profile_filter_clause(TableMovies.profileId, profile_id))
+        if args.get('workflowid') is not None:
+            where_clauses.append(TableMovies.workflowId == args['workflowid'])
         if missing is not None:
             has_missing = select(TableMissingSubtitles.id).where(
                 TableMissingSubtitles.media_type == 'movie',
@@ -144,6 +152,7 @@ class Movies(Resource):
             'path': x.path,
             'poster': x.poster,
             'profileId': x.profileId,
+            'workflowId': x.workflowId,
             'radarrId': x.radarrId,
             'sceneName': x.sceneName,
             'tags': x.tags,
@@ -164,40 +173,75 @@ class Movies(Resource):
                                      help='Radarr movie(s) ID')
     post_request_parser.add_argument('profileid', type=str, action='append', required=False, default=[],
                                      help='Languages profile(s) ID or "none"')
+    post_request_parser.add_argument('workflowid', type=str, action='append', required=False, default=[],
+                                     help='Subtitle workflow(s) ID, 65535 for the default workflow')
 
     @authenticate
     @api_ns_movies.expect(post_request_parser)
     @api_ns_movies.response(204, 'Success')
     @api_ns_movies.response(401, 'Not Authenticated')
-    @api_ns_movies.response(404, 'Languages profile not found')
-    def post(self):
-        """Update specific movies languages profile"""
+    @api_ns_movies.response(400, 'A list does not have one value per movie')
+    @api_ns_movies.response(404, 'Languages profile or subtitle workflow not found')
+    def post(self) -> tuple[str, int]:
+        """Update specific movies languages profile or subtitle workflow
+
+        ``profileid`` and ``workflowid`` are independent. Each one, when sent, has one value per ID.
+
+        :return: the response body and status code.
+        """
         args = self.post_request_parser.parse_args()
         radarrIdList = args.get('radarrid')
         profileIdList = args.get('profileid')
 
+        # Everything about the lists is checked before anything is changed
+        try:
+            workflowIdList = [int(value) for value in args.get('workflowid')]
+        except (TypeError, ValueError):
+            return 'Subtitle workflow not found', 404
+        if not all(workflow_exists(workflow_id) for workflow_id in workflowIdList):
+            return 'Subtitle workflow not found', 404
+        if workflowIdList and len(workflowIdList) != len(radarrIdList):
+            return 'workflowid must have one value per movie', 400
+        if profileIdList and len(profileIdList) < len(radarrIdList):
+            return 'profileid must have one value per movie', 400
+        # A workflow-only update must not do anything a profile change does
+        workflow_only = bool(workflowIdList) and not profileIdList
+
         for idx in range(len(radarrIdList)):
             radarrId = radarrIdList[idx]
-            profileId = profileIdList[idx]
 
-            if profileId in None_Keys:
-                profileId = None
-            else:
-                try:
-                    profileId = int(profileId)
-                except Exception:
-                    return 'Languages profile not found', 404
+            if profileIdList:
+                profileId = profileIdList[idx]
 
-            database.execute(
-                update(TableMovies)
-                .values(profileId=profileId)
-                .where(TableMovies.radarrId == radarrId))
+                if profileId in None_Keys:
+                    profileId = None
+                else:
+                    try:
+                        profileId = int(profileId)
+                    except Exception:
+                        return 'Languages profile not found', 404
 
-            list_missing_subtitles_movies(no=radarrId)
+            if workflowIdList:
+                database.execute(
+                    update(TableMovies)
+                    .values(workflowId=workflowIdList[idx])
+                    .where(TableMovies.radarrId == radarrId))
+
+            if profileIdList:
+                database.execute(
+                    update(TableMovies)
+                    .values(profileId=profileId)
+                    .where(TableMovies.radarrId == radarrId))
+
+                list_missing_subtitles_movies(no=radarrId)
 
             event_stream(type='movie', payload=radarrId)
-            event_stream(type='movie-wanted', payload=radarrId)
-        event_stream(type='badges')
+
+            if not workflow_only:
+                event_stream(type='movie-wanted', payload=radarrId)
+
+        if not workflow_only:
+            event_stream(type='badges')
 
         return '', 204
 

@@ -13,9 +13,14 @@ import {
   scheduleMediaRefresh,
 } from "@/apis/queries/mediaRefresh";
 import api from "@/apis/raw";
+import { confirmReplace } from "@/modules/modals/confirmReplace";
 import { createDefaultReducer } from "@/modules/socketio/reducer";
 import server from "@/tests/mocks/node";
 import { useSubtitleAction, useSubtitleContents } from "./subtitles";
+
+vitest.mock("@/modules/modals/confirmReplace", () => ({
+  confirmReplace: vitest.fn(),
+}));
 
 const subtitlePath = "/subtitles/episode.srt";
 const episodeSelection = {
@@ -250,7 +255,7 @@ describe("subtitle actions", () => {
     act(() => {
       void result.current.action
         .mutateAsync({ action: "remove_tags", form: episodeSelection })
-        .then(editSettled.resolve, editSettled.reject);
+        .then(() => editSettled.resolve(), editSettled.reject);
     });
     await editStarted.promise;
     previewResponse.subtitleContent = "After socket update";
@@ -404,5 +409,72 @@ describe("subtitle actions", () => {
     act(() => finishEdit(false));
     await waitFor(() => expect(result.current.isCurrentRevision()).toBe(true));
     expect(readPreview).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("subtitle extraction replacing an existing file", () => {
+  const embeddedSelection = {
+    type: "movie",
+    id: 5,
+    subtitlesId: 9,
+    language: "en",
+    path: null,
+  } satisfies FormType.ModifySubtitle;
+
+  const sentOverwrites: (string | null)[] = [];
+
+  beforeEach(() => {
+    sentOverwrites.length = 0;
+    vitest.mocked(confirmReplace).mockReset();
+    server.use(
+      http.patch("/api/subtitles", async ({ request }) => {
+        const overwrite = (await request.formData()).get("overwrite") as
+          string | null;
+        sentOverwrites.push(overwrite);
+        if (overwrite === "True") {
+          return new HttpResponse(null, { status: 204 });
+        }
+        return HttpResponse.json(
+          {
+            code: "subtitles_exist",
+            message: "movie.en.srt already exists",
+            name: "movie.en.srt",
+            path: "/movies/movie.en.srt",
+          },
+          { status: 412 },
+        );
+      }),
+    );
+  });
+
+  it.each(["extract", "translate"])(
+    "sends %s again with the overwrite flag when the user chooses Replace",
+    async (action) => {
+      vitest.mocked(confirmReplace).mockResolvedValue(true);
+      const { result } = renderHook(useSubtitleAction, { wrapper });
+
+      const outcome = await act(() =>
+        result.current.mutateAsync({ action, form: embeddedSelection }),
+      );
+
+      expect(confirmReplace).toHaveBeenCalledWith("movie.en.srt");
+      expect(sentOverwrites).toEqual([null, "True"]);
+      expect(outcome).toBe("sent");
+    },
+  );
+
+  it("sends nothing more when the user cancels", async () => {
+    vitest.mocked(confirmReplace).mockResolvedValue(false);
+    const { result } = renderHook(useSubtitleAction, { wrapper });
+
+    const outcome = await act(() =>
+      result.current.mutateAsync({
+        action: "extract",
+        form: embeddedSelection,
+      }),
+    );
+
+    expect(sentOverwrites).toEqual([null]);
+    expect(outcome).toBe("cancelled");
   });
 });

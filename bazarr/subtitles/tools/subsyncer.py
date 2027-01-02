@@ -199,7 +199,7 @@ class SubSyncer:
     def sync(self, video_path, srt_path, srt_lang, hi, forced,
              max_offset_seconds, no_fix_framerate, gss, reference=None, sonarr_series_id=None, sonarr_episode_id=None,
              radarr_id=None, sportarr_league_id=None, sports_event_id=None, job_id=None, force_sync=False,
-             quality_min_score=None, quality_max_offset_seconds=None, quality_max_framerate_deviation=None):
+             quality_min_score=None, quality_max_offset_seconds=None, quality_max_framerate_deviation=None, record_history=True):
         self.reference = video_path
         self.srtin = srt_path
         self.sync_result = None
@@ -349,7 +349,9 @@ class SubSyncer:
                                                     reversed_subtitles_path=prr(self.srtin),
                                                     hearing_impaired=hi)
 
-                    if sonarr_episode_id:
+                    if not record_history:
+                        pass
+                    elif sonarr_episode_id:
                         history_log(action=5, sonarr_series_id=sonarr_series_id, sonarr_episode_id=sonarr_episode_id,
                                     result=result)
                     elif sports_event_id:

@@ -6,6 +6,13 @@ import { Environment } from "@/utilities";
 import { LOG } from "@/utilities/console";
 import { setAuthenticated } from "@/utilities/event";
 
+declare module "axios" {
+  interface AxiosRequestConfig {
+    /** Error statuses the caller handles itself: no error notification is shown for them. */
+    silentErrorStatuses?: number[];
+  }
+}
+
 const GetErrorMessage = (
   data: unknown,
   defaultMsg = "Unknown error",
@@ -82,7 +89,9 @@ class BazarrClient {
         };
 
         error.message = backendError.message;
-        this.handleError(backendError);
+        if (!error.config?.silentErrorStatuses?.includes(backendError.code)) {
+          this.handleError(backendError);
+        }
 
         return Promise.reject(error);
       },

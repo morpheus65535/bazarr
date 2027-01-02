@@ -23,6 +23,8 @@ def _league(tag_ids: list[int]) -> dict:
 @pytest.fixture
 def league_tags() -> Iterator[Callable[[bool, list[str] | None], None]]:
     with ExitStack() as stack:
+        stack.enter_context(mock.patch.object(parser, 'get_matching_workflow', return_value=None))
+
         def configure(enabled: bool, remove_tags: list[str] | None = None) -> None:
             stack.enter_context(mock.patch.object(parser.settings.general, 'league_tag_enabled', enabled))
             stack.enter_context(

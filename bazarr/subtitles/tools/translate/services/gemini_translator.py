@@ -19,14 +19,10 @@ from typing import List
 from srt import Subtitle
 
 from app.config import settings
-from sonarr.history import history_log
-from radarr.history import history_log_movie
-from sportarr.history import history_log_sports
 from utilities.path_mappings import path_mappings
-from subtitles.processing import ProcessSubtitlesResult
 from app.jobs_queue import jobs_queue, JobCanceled
-from languages.get_languages import alpha3_from_alpha2, language_from_alpha2, language_from_alpha3
-from ..core.translator_utils import add_translator_info, get_description, create_process_result
+from languages.get_languages import alpha3_from_alpha2, language_from_alpha3
+from ..core.translator_utils import add_translator_info, get_description
 
 logger = logging.getLogger(__name__)
 DEFAULT_GEMINI_BATCH_SIZE = 300
@@ -130,20 +126,6 @@ class GeminiTranslatorService:
             raise
 
         else:
-            message = (f"{language_from_alpha2(self.from_lang)} subtitles translated to "
-                       f"{language_from_alpha3(self.to_lang)}.")
-            result = create_process_result(message, self.video_path, self.orig_to_lang, self.forced, self.hi,
-                                           self.dest_srt_file, self.media_type)
-
-            if self.media_type == 'episode':
-                history_log(action=6, sonarr_series_id=self.sonarr_series_id, sonarr_episode_id=self.sonarr_episode_id,
-                            result=result)
-            elif self.media_type == 'sports':
-                history_log_sports(action=6, sportarr_league_id=self.sportarr_league_id,
-                                   sports_event_id=self.sports_event_id, result=result)
-            else:
-                history_log_movie(action=6, radarr_id=self.radarr_id, result=result)
-                
             return self.dest_srt_file
 
     def _prepare_input_srt(self, subs: pysubs2.SSAFile) -> str:

@@ -4,6 +4,7 @@ import pytest
 
 from subtitles.cache import _SubtitleCache
 import subtitles.upgrade as upgrade
+from subtitles.workflows import finalize
 
 
 def _profile_with_language(language="en", forced="False", hi="False"):
@@ -22,13 +23,13 @@ def upgrade_module(bind_wanted_database, monkeypatch, jobs_queue_factory):
     monkeypatch.setattr(upgrade.jobs_queue, "update_job_name", lambda *args, **kwargs: None)
     monkeypatch.setattr(upgrade.jobs_queue, "add_job_from_function", lambda *args, **kwargs: None)
     monkeypatch.setattr(upgrade.jobs_queue, "get_job", jobs_queue_factory().get_job)
-    monkeypatch.setattr(upgrade, "event_stream", lambda *args, **kwargs: None)
-    monkeypatch.setattr(upgrade, "store_subtitles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(upgrade, "store_subtitles_movie", lambda *args, **kwargs: None)
-    monkeypatch.setattr(upgrade, "history_log", lambda *args, **kwargs: None)
-    monkeypatch.setattr(upgrade, "history_log_movie", lambda *args, **kwargs: None)
-    monkeypatch.setattr(upgrade, "send_notifications", lambda *args, **kwargs: None)
-    monkeypatch.setattr(upgrade, "send_notifications_movie", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "event_stream", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "store_subtitles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "store_subtitles_movie", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "history_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "history_log_movie", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "send_notifications", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalize, "send_notifications_movie", lambda *args, **kwargs: None)
     return upgrade
 
 
@@ -102,14 +103,14 @@ def test_upgrade_movies_subtitles_handles_none_audio_list_and_result_without_mes
         "generate_subtitles",
         lambda *args, **kwargs: generate_calls.append((args, kwargs)) or [SimpleNamespace()],
     )
-    monkeypatch.setattr(upgrade_module, "store_subtitles_movie", lambda movie_id: stored.append(movie_id))
+    monkeypatch.setattr(finalize, "store_subtitles_movie", lambda movie_id: stored.append(movie_id))
     monkeypatch.setattr(
-        upgrade_module,
+        finalize,
         "history_log_movie",
         lambda *args, **kwargs: history_calls.append((args, kwargs)),
     )
     monkeypatch.setattr(
-        upgrade_module,
+        finalize,
         "send_notifications_movie",
         lambda *args, **kwargs: notifications.append(args),
     )
@@ -163,14 +164,14 @@ def test_upgrade_episodes_subtitles_handles_none_score(
         "generate_subtitles",
         lambda *args, **kwargs: generate_calls.append((args, kwargs)) or [SimpleNamespace()],
     )
-    monkeypatch.setattr(upgrade_module, "store_subtitles", lambda episode_id: stored.append(episode_id))
+    monkeypatch.setattr(finalize, "store_subtitles", lambda episode_id: stored.append(episode_id))
     monkeypatch.setattr(
-        upgrade_module,
+        finalize,
         "history_log",
         lambda *args, **kwargs: history_calls.append((args, kwargs)),
     )
     monkeypatch.setattr(
-        upgrade_module,
+        finalize,
         "send_notifications",
         lambda *args, **kwargs: notifications.append(args),
     )

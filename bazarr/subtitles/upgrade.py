@@ -6,7 +6,7 @@ import operator
 
 from datetime import datetime, timedelta
 from functools import reduce
-from sqlalchemy import and_, or_
+from sqlalchemy import ColumnElement, and_, or_
 
 from app.config import settings
 from constants import HI_EXCLUDED
@@ -15,18 +15,13 @@ from app.database import (get_exclusion_clause, get_audio_profile_languages, Tab
      TableMoviesSubtitles, TableSportsLeagues, TableSportsEvents, TableHistorySports, TableSportsEventsSubtitles)
 from app.jobs_queue import jobs_queue, JobCanceled
 from app.get_providers import get_providers
-from app.notifier import send_notifications, send_notifications_movie, send_notifications_sports
-from radarr.history import history_log_movie
-from sonarr.history import history_log
-from sportarr.history import history_log_sports
 from subliminal_patch.score import MAX_SCORES
-from subtitles.indexer.movies import store_subtitles_movie
-from subtitles.indexer.series import store_subtitles
-from subtitles.indexer.sports import store_subtitles_sports
+from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers, upgrade_searches
+from subtitles.workflows.model import MediaType
 from utilities.path_mappings import path_mappings
 from .download import generate_subtitles
 from .language_utils import format_episode_part, resolve_audio_language
-from app.event_handler import event_stream
 
 
 def upgrade_subtitles(wait_for_completion=False):
@@ -46,7 +41,19 @@ def upgrade_subtitles(wait_for_completion=False):
     logging.info('BAZARR Finished searching for Subtitles to upgrade. Check History for more information.')
 
 
-def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
+def upgrade_episodes_subtitles(job_id: int | None = None, wait_for_completion: bool = False) -> None:
+    """Search again for episode subtitles that the history marks as upgradable, and record each upgrade.
+
+    Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
+    steps through ``generate_subtitles``; each result is then indexed, logged and notified, then published, before
+    the search goes on. It is logged as an upgrade unless it carries its own history action (a translation source
+    or a translation).
+
+    :param job_id: id of the running job.
+    :param wait_for_completion: when queuing, wait for the job to end.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_id:
         jobs_queue.add_job_from_function("Trying to upgrade episodes subtitles", is_progress=True,
                                          wait_for_completion=wait_for_completion, is_cancellable=True)
@@ -132,7 +139,8 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
                                        progress_message=f'{episode["seriesTitle"]} - S{season_part}E'
                                                         f'{episode_part} - {episode["title"]}')
 
-        if not providers_list:
+        if not providers_list and not can_run_without_providers("upgrade", 'series'):
+            # The default workflow upgrades through the providers only: without one, nothing can run.
             logging.info("BAZARR All providers are throttled")
             return
 
@@ -148,7 +156,7 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
             episode['score'], settings.general.minimum_score, episode['score_out_of'] or MAX_SCORES['episode']
         )
 
-        result = list(generate_subtitles(path_mappings.path_replace(episode['video_path']),
+        for result in generate_subtitles(path_mappings.path_replace(episode['video_path']),
                                          [(language, is_hi, is_forced)],
                                          audio_language,
                                          episode['sceneName'],
@@ -160,21 +168,28 @@ def upgrade_episodes_subtitles(job_id=None, wait_for_completion=False):
                                          is_upgrade=True,
                                          previous_subtitles_to_delete=path_mappings.path_replace(
                                              episode['subtitles_path']),
-                                         job_id=job_id))
-
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
-            store_subtitles(episode['sonarrEpisodeId'])
-            history_log(3, episode['sonarrSeriesId'], episode['sonarrEpisodeId'], result,
-                        upgraded_from_id=episode['original_id'] or episode['id'])  # we use or to handle None values on initial upgrade
-            if hasattr(result, 'message'):
-                send_notifications(episode['sonarrSeriesId'], episode['sonarrEpisodeId'], result.message)
-            event_stream(type="episode-history")
+                                         job_id=job_id):
+            # Every result is recorded, then published, before the search goes on. A result carrying its own
+            # history action (translation source or translation) is not recorded as an upgrade.
+            # we use or to handle None values on initial upgrade
+            finalize.record('series', result, 3, episode['sonarrEpisodeId'], episode['sonarrSeriesId'],
+                            upgraded_from_id=episode['original_id'] or episode['id'], follow_up="upgrade")
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade episodes subtitles')
 
 
-def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
+def upgrade_movies_subtitles(job_id: int | None = None, wait_for_completion: bool = False) -> None:
+    """Search again for movie subtitles that the history marks as upgradable, and record each upgrade.
+
+    Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
+    steps through ``generate_subtitles``; each result is then indexed, logged and notified, then published, before
+    the search goes on. It is logged as an upgrade unless it carries its own history action (a translation source
+    or a translation).
+
+    :param job_id: id of the running job.
+    :param wait_for_completion: when queuing, wait for the job to end.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_id:
         jobs_queue.add_job_from_function("Trying to upgrade movies subtitles", is_progress=True,
                                          wait_for_completion=wait_for_completion, is_cancellable=True)
@@ -247,7 +262,8 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
 
         jobs_queue.update_job_progress(job_id=job_id, progress_value=i, progress_message=movie['title'])
 
-        if not providers_list:
+        if not providers_list and not can_run_without_providers("upgrade", 'movie'):
+            # The default workflow upgrades through the providers only: without one, nothing can run.
             logging.info("BAZARR All providers are throttled")
             return
 
@@ -263,7 +279,7 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
             movie['score'], settings.general.minimum_score_movie, movie['score_out_of'] or MAX_SCORES['movie']
         )
 
-        result = list(generate_subtitles(path_mappings.path_replace_movie(movie['video_path']),
+        for result in generate_subtitles(path_mappings.path_replace_movie(movie['video_path']),
                                          [(language, is_hi, is_forced)],
                                          audio_language,
                                          movie['sceneName'],
@@ -275,20 +291,28 @@ def upgrade_movies_subtitles(job_id=None, wait_for_completion=False):
                                          is_upgrade=True,
                                          previous_subtitles_to_delete=path_mappings.path_replace_movie(
                                              movie['subtitles_path']),
-                                         job_id=job_id))
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
-            store_subtitles_movie(movie['radarrId'])
-            history_log_movie(3, movie['radarrId'], result, upgraded_from_id=movie['original_id'] or movie['id'])  # we use or to handle None values on initial upgrade
-            if hasattr(result, 'message'):
-                send_notifications_movie(movie['radarrId'], result.message)
-            event_stream(type="movie-history")
+                                         job_id=job_id):
+            # Every result is recorded, then published, before the search goes on. A result carrying its own
+            # history action (translation source or translation) is not recorded as an upgrade.
+            # we use or to handle None values on initial upgrade
+            finalize.record('movie', result, 3, movie['radarrId'],
+                            upgraded_from_id=movie['original_id'] or movie['id'], follow_up="upgrade")
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade movies subtitles')
 
 
 def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: bool = False) -> None:
-    """Search again for sports subtitles that the history marks as upgradable, as the episode job does."""
+    """Search again for sports subtitles that the history marks as upgradable, as the episode job does.
+
+    Without a job id, the call is queued as a job and returns. Each search runs the download step then the final
+    steps through ``generate_subtitles``; each result is then indexed, logged and notified, then published, before
+    the search goes on. It is logged as an upgrade unless it carries its own history action (a translation source
+    or a translation).
+
+    :param job_id: id of the running job.
+    :param wait_for_completion: when queuing, wait for the job to end.
+    :return: None
+    :raises JobCanceled: if the job is canceled.
+    """
     if not job_id:
         jobs_queue.add_job_from_function("Trying to upgrade sports events subtitles", is_progress=True,
                                          wait_for_completion=wait_for_completion, is_cancellable=True)
@@ -361,7 +385,8 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
         jobs_queue.update_job_progress(job_id=job_id, progress_value=i,
                                        progress_message=f'{event["leagueTitle"]} - {event_title}')
 
-        if not providers_list:
+        if not providers_list and not can_run_without_providers("upgrade", 'sports'):
+            # The default workflow upgrades through the providers only: without one, nothing can run.
             logging.info("BAZARR All providers are throttled")
             return
 
@@ -378,7 +403,7 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
             event['score'], settings.general.minimum_score_sports, event['score_out_of'] or MAX_SCORES['episode']
         )
 
-        result = list(generate_subtitles(path_mappings.path_replace_sports(event['video_path']),
+        for result in generate_subtitles(path_mappings.path_replace_sports(event['video_path']),
                                          [(language, is_hi, is_forced)],
                                          audio_language,
                                          event['sceneName'] or None,
@@ -390,18 +415,67 @@ def upgrade_sports_subtitles(job_id: int | None = None, wait_for_completion: boo
                                          is_upgrade=True,
                                          previous_subtitles_to_delete=path_mappings.path_replace_sports(
                                              event['subtitles_path']),
-                                         job_id=job_id))
-
-        if result:
-            if isinstance(result, list) and len(result):
-                result = result[0]
-            store_subtitles_sports(event['sportsEventId'])
-            # history_log_sports refreshes the sports history page.
-            history_log_sports(3, event['sportarrLeagueId'], event['sportsEventId'], result,
-                               upgraded_from_id=event['original_id'] or event['id'])
-            if hasattr(result, 'message'):
-                send_notifications_sports(event['sportarrLeagueId'], event['sportsEventId'], result.message)
+                                         job_id=job_id):
+            # Every result is recorded, then published, before the search goes on. A result carrying its own
+            # history action (translation source or translation) is not recorded as an upgrade.
+            # history_log_sports refreshes the sports history page, so no other UI event is sent.
+            finalize.record('sports', result, 3, event['sportsEventId'], event['sportarrLeagueId'],
+                            upgraded_from_id=event['original_id'] or event['id'], follow_up="upgrade")
     jobs_queue.update_job_name(job_id=job_id, new_job_name='Tried to upgrade sports events subtitles')
+
+
+def _upgradable_actions_condition(table: type, query_actions: list[int]) -> ColumnElement[bool]:
+    """Select the history rows whose action allows an upgrade.
+
+    A translation made by a subtitle workflow (action 6 with a ``workflowId``) stays upgradable even when manual
+    actions are not upgraded. A manual translation has no ``workflowId`` and follows ``query_actions``.
+
+    :param table: history table model.
+    :param query_actions: actions allowed by the settings, from ``get_queries_condition_parameters``.
+    :return: the SQL condition.
+    """
+    return or_(table.action.in_(query_actions), and_(table.action == 6, table.workflowId.is_not(None)))
+
+
+def _superseding_condition(table: type, query_actions: list[int]) -> ColumnElement[bool]:
+    """Select the history rows after which the earlier rows of the same path and language are not upgradable.
+
+    A deletion always does, and so does a track a workflow extracted: its score is 100%. When manual actions are
+    not upgraded, so does a manual replacement (manual download,
+    upload, manual translation or extraction), so an upgrade never overwrites the file the user chose.
+
+    :param table: history table model.
+    :param query_actions: actions allowed by the settings, from ``get_queries_condition_parameters``.
+    :return: the SQL condition.
+    """
+    replaced = or_(table.action == 0, and_(table.action == 7, table.workflowId.is_not(None)))
+    if 2 in query_actions:
+        return replaced
+    # A translation or extraction made by a workflow has a ``workflowId``, a manual one does not.
+    return or_(replaced, table.action.in_([2, 4]), and_(table.action.in_([6, 7]), table.workflowId.is_(None)))
+
+
+def _upgrade_searches(media_type: MediaType, media_id: int | None, language: str,
+                      cache: dict[tuple[int | None, str], bool]) -> bool:
+    """Tell whether the upgrade job would search again for a subtitle of this media.
+
+    A media with a custom workflow is only upgraded through a providers attempt for the language, so a subtitle
+    whose workflow has none (for example a translation of an existing subtitle) is not upgradable.
+
+    :param media_type: series, movie or sports.
+    :param media_id: Sonarr episode id, Radarr movie id or sports event id of the history row.
+    :param language: language of the history row, with its hi or forced modifier.
+    :param cache: answers already computed during this query, by media id and language.
+    :return: ``True`` if the upgrade searches.
+    """
+    code2 = parse_language_string(language)[0]
+    key = (media_id, code2)
+    if key not in cache:
+        cache[key] = upgrade_searches(media_type, media_id, code2)
+        if not cache[key]:
+            logging.debug(f"The workflow of {media_type} {media_id} has no providers attempt to upgrade {code2}, "
+                          f"so it is not upgradable.")
+    return cache[key]
 
 
 def get_queries_condition_parameters():
@@ -447,7 +521,15 @@ def _upgrade_minimum_score(score, minimum_score, score_out_of):
         return None
 
 
-def get_upgradable_episode_subtitles(history_id_list=None):
+def get_upgradable_episode_subtitles(history_id_list: list[int] | None = None) -> dict[int, int | None]:
+    """Map each upgradable episode history id to the history id it was first upgraded from, or None.
+
+    A subtitle whose media has a custom workflow without a providers attempt for its language is left out: the
+    upgrade job would not search for it.
+
+    :param history_id_list: if given, only these history ids are considered.
+    :return: the upgradable history ids, with the id they were first upgraded from.
+    """
     if not settings.general.upgrade_subs:
         # return an empty set of rows
         logging.debug("Subtitles upgrade is disabled so we wont go further.")
@@ -463,7 +545,7 @@ def get_upgradable_episode_subtitles(history_id_list=None):
                TableHistory.language,
                func.max(TableHistory.id).label('last_delete_id'))
         .group_by(TableHistory.video_path, TableHistory.language)
-        .where(TableHistory.action == 0)
+        .where(_superseding_condition(TableHistory, query_actions))
         .subquery()
     )
 
@@ -474,13 +556,13 @@ def get_upgradable_episode_subtitles(history_id_list=None):
             TableHistory.video_path == last_since_delete_subquery.c.video_path,
             TableHistory.language == last_since_delete_subquery.c.language)) \
         .group_by(TableHistory.video_path, TableHistory.language) \
-        .where(and_(TableHistory.action.in_(query_actions),
+        .where(and_(_upgradable_actions_condition(TableHistory, query_actions),
                     or_(last_since_delete_subquery.c.last_delete_id.is_(None),
                         TableHistory.id > last_since_delete_subquery.c.last_delete_id))) \
         .distinct() \
         .subquery()
 
-    upgradable_episodes_conditions = [(TableHistory.action.in_(query_actions)),
+    upgradable_episodes_conditions = [_upgradable_actions_condition(TableHistory, query_actions),
                                       (TableHistory.timestamp > minimum_timestamp),
                                       or_(and_(TableHistory.score.is_(None), TableHistory.action == 6),
                                       (TableHistory.score < TableHistory.score_out_of - 3))]
@@ -489,7 +571,8 @@ def get_upgradable_episode_subtitles(history_id_list=None):
         select(TableHistory.id,
                TableHistory.video_path,
                TableHistory.language,
-               TableHistory.upgradedFromId)
+               TableHistory.upgradedFromId,
+               TableHistory.sonarrEpisodeId)
         .select_from(TableHistory)
         .join(TableShows, onclause=TableHistory.sonarrSeriesId == TableShows.sonarrSeriesId)
         .join(TableEpisodes, onclause=TableHistory.sonarrEpisodeId == TableEpisodes.sonarrEpisodeId)
@@ -503,6 +586,7 @@ def get_upgradable_episode_subtitles(history_id_list=None):
                   f"each of them.")
 
     upgradable_episode_subtitles = {}
+    searches: dict[tuple[int | None, str], bool] = {}
     for subtitle_to_upgrade in subtitles_to_upgrade:
         # exclude subtitles that are not in history_id_list if provided
         if history_id_list and subtitle_to_upgrade.id not in history_id_list:
@@ -512,6 +596,11 @@ def get_upgradable_episode_subtitles(history_id_list=None):
         if any(x.upgradedFromId == subtitle_to_upgrade.id for x in subtitles_to_upgrade):
             logging.debug(f"TableHistory ID {subtitle_to_upgrade.id} is the original subtitles event and has already "
                           f"been upgraded so we'll skip it.")
+            continue
+
+        # exclude subtitles that the workflow of their media would not search again
+        if not _upgrade_searches('series', subtitle_to_upgrade.sonarrEpisodeId, subtitle_to_upgrade.language,
+                                 searches):
             continue
 
         # check if we have the original subtitles ID in database
@@ -529,7 +618,15 @@ def get_upgradable_episode_subtitles(history_id_list=None):
     return upgradable_episode_subtitles
 
 
-def get_upgradable_movies_subtitles(history_id_list=None):
+def get_upgradable_movies_subtitles(history_id_list: list[int] | None = None) -> dict[int, int | None]:
+    """Map each upgradable movie history id to the history id it was first upgraded from, or None.
+
+    A subtitle whose media has a custom workflow without a providers attempt for its language is left out: the
+    upgrade job would not search for it.
+
+    :param history_id_list: if given, only these history ids are considered.
+    :return: the upgradable history ids, with the id they were first upgraded from.
+    """
     if not settings.general.upgrade_subs:
         # return an empty set of rows
         logging.debug("Subtitles upgrade is disabled so we won't go further.")
@@ -545,7 +642,7 @@ def get_upgradable_movies_subtitles(history_id_list=None):
                TableHistoryMovie.language,
                func.max(TableHistoryMovie.id).label('last_delete_id'))
         .group_by(TableHistoryMovie.video_path, TableHistoryMovie.language)
-        .where(TableHistoryMovie.action == 0)
+        .where(_superseding_condition(TableHistoryMovie, query_actions))
         .subquery()
     )
 
@@ -556,13 +653,13 @@ def get_upgradable_movies_subtitles(history_id_list=None):
             TableHistoryMovie.video_path == last_since_delete_subquery.c.video_path,
             TableHistoryMovie.language == last_since_delete_subquery.c.language)) \
         .group_by(TableHistoryMovie.video_path, TableHistoryMovie.language) \
-        .where(and_(TableHistoryMovie.action.in_(query_actions),
+        .where(and_(_upgradable_actions_condition(TableHistoryMovie, query_actions),
                     or_(last_since_delete_subquery.c.last_delete_id.is_(None),
                         TableHistoryMovie.id > last_since_delete_subquery.c.last_delete_id))) \
         .distinct() \
         .subquery()
 
-    upgradable_movies_conditions = [(TableHistoryMovie.action.in_(query_actions)),
+    upgradable_movies_conditions = [_upgradable_actions_condition(TableHistoryMovie, query_actions),
                                     (TableHistoryMovie.timestamp > minimum_timestamp),
                                     or_(and_(TableHistoryMovie.score.is_(None), TableHistoryMovie.action == 6),
                                     (TableHistoryMovie.score < TableHistoryMovie.score_out_of - 3))]
@@ -571,7 +668,8 @@ def get_upgradable_movies_subtitles(history_id_list=None):
         select(TableHistoryMovie.id,
                TableHistoryMovie.video_path,
                TableHistoryMovie.language,
-               TableHistoryMovie.upgradedFromId)
+               TableHistoryMovie.upgradedFromId,
+               TableHistoryMovie.radarrId)
         .select_from(TableHistoryMovie)
         .join(TableMovies, onclause=TableHistoryMovie.radarrId == TableMovies.radarrId)
         .join(max_id_timestamp, onclause=and_(TableHistoryMovie.video_path == max_id_timestamp.c.video_path,
@@ -584,6 +682,7 @@ def get_upgradable_movies_subtitles(history_id_list=None):
                   f"each of them.")
 
     upgradable_movie_subtitles = {}
+    searches: dict[tuple[int | None, str], bool] = {}
     for subtitle_to_upgrade in subtitles_to_upgrade:
         # exclude subtitles that are not in history_id_list if provided
         if history_id_list and subtitle_to_upgrade.id not in history_id_list:
@@ -593,6 +692,11 @@ def get_upgradable_movies_subtitles(history_id_list=None):
         if any(x.upgradedFromId == subtitle_to_upgrade.id for x in subtitles_to_upgrade):
             logging.debug(f"TableHistoryMovie ID {subtitle_to_upgrade.id} is the original subtitles event and has "
                           f"already been upgraded so we'll skip it.")
+            continue
+
+        # exclude subtitles that the workflow of their media would not search again
+        if not _upgrade_searches('movie', subtitle_to_upgrade.radarrId, subtitle_to_upgrade.language,
+                                 searches):
             continue
 
         # check if we have the original subtitles ID in database
@@ -612,7 +716,14 @@ def get_upgradable_movies_subtitles(history_id_list=None):
 
 
 def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) -> dict[int, int | None]:
-    """Map each upgradable sports history id to the history id it was first upgraded from, or None."""
+    """Map each upgradable sports history id to the history id it was first upgraded from, or None.
+
+    A subtitle whose media has a custom workflow without a providers attempt for its language is left out: the
+    upgrade job would not search for it.
+
+    :param history_id_list: if given, only these history ids are considered.
+    :return: the upgradable history ids, with the id they were first upgraded from.
+    """
     if not settings.general.upgrade_subs:
         # return an empty set of rows
         logging.debug("Subtitles upgrade is disabled so we won't go further.")
@@ -628,7 +739,7 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
                TableHistorySports.language,
                func.max(TableHistorySports.id).label('last_delete_id'))
         .group_by(TableHistorySports.video_path, TableHistorySports.language)
-        .where(TableHistorySports.action == 0)
+        .where(_superseding_condition(TableHistorySports, query_actions))
         .subquery()
     )
 
@@ -639,13 +750,13 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
             TableHistorySports.video_path == last_since_delete_subquery.c.video_path,
             TableHistorySports.language == last_since_delete_subquery.c.language)) \
         .group_by(TableHistorySports.video_path, TableHistorySports.language) \
-        .where(and_(TableHistorySports.action.in_(query_actions),
+        .where(and_(_upgradable_actions_condition(TableHistorySports, query_actions),
                     or_(last_since_delete_subquery.c.last_delete_id.is_(None),
                         TableHistorySports.id > last_since_delete_subquery.c.last_delete_id))) \
         .distinct() \
         .subquery()
 
-    upgradable_sports_conditions = [(TableHistorySports.action.in_(query_actions)),
+    upgradable_sports_conditions = [_upgradable_actions_condition(TableHistorySports, query_actions),
                                     (TableHistorySports.timestamp > minimum_timestamp),
                                     or_(and_(TableHistorySports.score.is_(None), TableHistorySports.action == 6),
                                     (TableHistorySports.score < TableHistorySports.score_out_of - 3))]
@@ -654,7 +765,8 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
         select(TableHistorySports.id,
                TableHistorySports.video_path,
                TableHistorySports.language,
-               TableHistorySports.upgradedFromId)
+               TableHistorySports.upgradedFromId,
+               TableHistorySports.sportsEventId)
         .select_from(TableHistorySports)
         .join(TableSportsEvents, onclause=TableHistorySports.sportsEventId == TableSportsEvents.id)
         .join(TableSportsLeagues, onclause=TableSportsEvents.sportarrLeagueId == TableSportsLeagues.sportarrLeagueId)
@@ -668,6 +780,7 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
                   f"each of them.")
 
     upgradable_sports_subtitles = {}
+    searches: dict[tuple[int | None, str], bool] = {}
     for subtitle_to_upgrade in subtitles_to_upgrade:
         # exclude subtitles that are not in history_id_list if provided
         if history_id_list and subtitle_to_upgrade.id not in history_id_list:
@@ -677,6 +790,11 @@ def get_upgradable_sports_subtitles(history_id_list: list[int] | None = None) ->
         if any(x.upgradedFromId == subtitle_to_upgrade.id for x in subtitles_to_upgrade):
             logging.debug(f"TableHistorySports ID {subtitle_to_upgrade.id} is the original subtitles event and has "
                           f"already been upgraded so we'll skip it.")
+            continue
+
+        # exclude subtitles that the workflow of their media would not search again
+        if not _upgrade_searches('sports', subtitle_to_upgrade.sportsEventId, subtitle_to_upgrade.language,
+                                 searches):
             continue
 
         # the original subtitles ID is kept so every upgrade points at the first download

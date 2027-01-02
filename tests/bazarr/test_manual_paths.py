@@ -4,6 +4,7 @@ import pytest
 
 from languages import get_languages
 import subtitles.manual as manual
+from subtitles.workflows import finalize
 import subtitles.pool as subtitle_pool
 import subtitles.utils as subtitle_utils
 from app.jobs_queue import JobFailed
@@ -30,12 +31,12 @@ def manual_module(bind_wanted_database, monkeypatch):
     bind_wanted_database(manual, "series")
     monkeypatch.setattr(manual.path_mappings, "path_replace", _no_op)
     monkeypatch.setattr(manual.path_mappings, "path_replace_movie", _no_op)
-    monkeypatch.setattr(manual, "store_subtitles", _no_op)
-    monkeypatch.setattr(manual, "store_subtitles_movie", _no_op)
-    monkeypatch.setattr(manual, "history_log", _no_op)
-    monkeypatch.setattr(manual, "history_log_movie", _no_op)
-    monkeypatch.setattr(manual, "send_notifications", _no_op)
-    monkeypatch.setattr(manual, "send_notifications_movie", _no_op)
+    monkeypatch.setattr(finalize, "store_subtitles", _no_op)
+    monkeypatch.setattr(finalize, "store_subtitles_movie", _no_op)
+    monkeypatch.setattr(finalize, "history_log", _no_op)
+    monkeypatch.setattr(finalize, "history_log_movie", _no_op)
+    monkeypatch.setattr(finalize, "send_notifications", _no_op)
+    monkeypatch.setattr(finalize, "send_notifications_movie", _no_op)
     monkeypatch.setattr(manual.jobs_queue, "update_job_name", _no_op)
     return manual
 
@@ -150,7 +151,7 @@ def test_episode_manual_download_handles_none_audio_list_and_message_less_result
     monkeypatch.setattr(manual_module.settings.general, "dont_notify_manual_actions", False)
     monkeypatch.setattr(manual_module, "get_audio_profile_languages", _no_op)
     monkeypatch.setattr(manual_module, "manual_download_subtitle", _empty_message_result)
-    monkeypatch.setattr(manual_module, "send_notifications", _record_call(notifications))
+    monkeypatch.setattr(finalize, "send_notifications", _record_call(notifications))
 
     result = manual_module.episode_manually_download_specific_subtitle(
         sonarr_series_id=5,
@@ -180,7 +181,7 @@ def test_movie_manual_download_handles_none_audio_list_and_message_less_result(
     monkeypatch.setattr(manual_module.settings.general, "dont_notify_manual_actions", False)
     monkeypatch.setattr(manual_module, "get_audio_profile_languages", _no_op)
     monkeypatch.setattr(manual_module, "manual_download_subtitle", _empty_message_result)
-    monkeypatch.setattr(manual_module, "send_notifications_movie", _record_call(notifications))
+    monkeypatch.setattr(finalize, "send_notifications_movie", _record_call(notifications))
 
     result = manual_module.movie_manually_download_specific_subtitle(
         radarr_id=7,

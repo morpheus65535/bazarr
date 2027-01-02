@@ -27,16 +27,19 @@ def _hi_modes_searched(items, languages):
         modes[next(iter(languages))] = hearing_impaired
         return {}
 
-    with mock.patch('subtitles.download.settings', settings), \
-         mock.patch('subtitles.download.get_profiles_list',
+    with mock.patch('subtitles.workflows.engine.settings', settings), \
+         mock.patch('subtitles.workflows.default.settings', settings), \
+         mock.patch('subtitles.workflows.steps.providers.settings', settings), \
+         mock.patch('subtitles.workflows.steps.translate.settings', settings), \
+         mock.patch('subtitles.workflows.engine.get_profiles_list',
                     return_value={'originalFormat': False, 'items': items}), \
-         mock.patch('subtitles.download._get_pool') as pool, \
+         mock.patch('subtitles.workflows.engine._get_pool') as pool, \
          mock.patch('subtitles.download._get_language_obj', return_value=languages), \
-         mock.patch('subtitles.download._set_forced_providers'), \
-         mock.patch('subtitles.download._get_scores', return_value=(0, 100, {})), \
-         mock.patch('subtitles.download.get_video', return_value=video), \
-         mock.patch('subtitles.download.download_best_subtitles', side_effect=fake_download), \
-         mock.patch('subtitles.download.subliminal'):
+         mock.patch('subtitles.workflows.engine._set_forced_providers'), \
+         mock.patch('subtitles.workflows.engine._get_scores', return_value=(0, 100, {})), \
+         mock.patch('subtitles.workflows.engine.get_video', return_value=video), \
+         mock.patch('subtitles.workflows.steps.providers.download_best_subtitles', side_effect=fake_download), \
+         mock.patch('subtitles.workflows.engine.subliminal'):
         pool.return_value.providers = ['someprovider']
         from subtitles.download import generate_subtitles
         list(generate_subtitles('/media/tv/Show/S01E01.mkv', [('en', 'False', 'False')], 'English', None, 'Show', 'series', 1))

@@ -12,6 +12,7 @@ from subtitles.upgrade import get_upgradable_sports_subtitles, _language_still_d
 import pretty
 from flask_restx import Resource, Namespace, reqparse, fields, marshal
 from ..utils import authenticate, postprocess
+from ..workflow_history import add_workflow_fields, workflow_history_response_fields
 
 api_ns_sports_history = Namespace('Sports History', description='List sports events history events')
 
@@ -46,6 +47,7 @@ class SportsHistory(Resource):
         'blacklisted': fields.Boolean(),
         'matches': fields.List(fields.String),
         'dont_matches': fields.List(fields.String),
+        **workflow_history_response_fields(api_ns_sports_history),
     })
 
     get_response_model = api_ns_sports_history.model('SportsHistoryGetResponse', {
@@ -101,6 +103,8 @@ class SportsHistory(Resource):
                       TableSportsLeagues.profileId,
                       TableHistorySports.matched,
                       TableHistorySports.not_matched,
+                      TableHistorySports.workflowId,
+                      TableHistorySports.workflowAttempt,
                       subtitles_on_disk.label('subtitles_on_disk'),
                       blacklisted_subtitles.c.subs_id.label('blacklisted')) \
             .select_from(TableHistorySports) \
@@ -136,9 +140,12 @@ class SportsHistory(Resource):
             'provider': x.provider,
             'matches': x.matched,
             'dont_matches': x.not_matched,
+            'workflowId': x.workflowId,
+            'workflowAttempt': x.workflowAttempt,
             'subtitles_on_disk': bool(x.subtitles_on_disk),
             'blacklisted': bool(x.blacklisted),
         } for x in database.execute(stmt).all()]
+        add_workflow_fields(sports_history)
 
         upgradable_sports_not_perfect = get_upgradable_sports_subtitles(history_id_list=[x['id'] for x in
                                                                                           sports_history])

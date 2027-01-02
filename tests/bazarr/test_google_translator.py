@@ -97,8 +97,6 @@ def test_translate_succeeds_when_all_lines_translate(mocker, tmp_path):
     service = _build_service(tmp_path)
     mocker.patch.object(service, "_translate_text", return_value="Bonjour le monde")
     mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
-    mocker.patch.object(google_translator, "history_log")
-    mocker.patch.object(google_translator, "history_log_movie")
 
     result = service.translate(job_id="job-1")
 
@@ -115,7 +113,6 @@ def test_translate_keeps_srt_position_tag(mocker, tmp_path):
     translate_text = mocker.patch.object(service, "_translate_text", return_value="Bonjour le monde")
     mocker.patch.object(google_translator.jobs_queue, "update_job_progress")
     mocker.patch.object(google_translator, "add_translator_info")
-    mocker.patch.object(google_translator, "history_log_movie")
 
     service.translate(job_id="job-1")
 

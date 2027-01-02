@@ -3,8 +3,11 @@ import { Button, Divider, Group, LoadingOverlay, Stack } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { showNotification } from "@mantine/notifications";
 import { UseMutationResult } from "@tanstack/react-query";
+import { upperFirst } from "lodash";
 import { useLanguageProfiles } from "@/apis/hooks";
+import { useWorkflowOptions } from "@/components/forms/workflowOptions";
 import { MultiSelector, Selector } from "@/components/inputs";
+import { DefaultWorkflowId } from "@/constants";
 import { useModals, withModal } from "@/modules/modals";
 import { notification } from "@/modules/task";
 import { GetItemId, useSelectorOptions } from "@/utilities";
@@ -26,20 +29,26 @@ const ItemEditForm: FunctionComponent<Props> = ({
   const { isPending, mutate } = mutation;
   const modals = useModals();
 
-  const profileOptions = useSelectorOptions(
-    data ?? [],
-    (v) => v.name ?? "Unknown",
-    (v) => v.profileId.toString() ?? "-1",
+  const profileOptions = useMemo(
+    () =>
+      (data ?? []).map((v) => ({
+        value: v.profileId,
+        label: v.name ?? "Unknown",
+      })),
+    [data],
   );
 
-  const profile = useMemo(
-    () => data?.find((v) => v.profileId === item?.profileId) ?? null,
-    [data, item?.profileId],
-  );
+  const initialProfileId = item?.profileId ?? null;
+  const initialWorkflowId = item?.workflowId ?? DefaultWorkflowId;
 
+  const { options: workflowOptions, isUnavailable } =
+    useWorkflowOptions(initialWorkflowId);
+
+  // Ids, not list entries: the lists may load after the form is created.
   const form = useForm({
     initialValues: {
-      profile: profile ?? null,
+      profileId: initialProfileId,
+      workflowId: initialWorkflowId,
     },
   });
 
@@ -54,38 +63,59 @@ const ItemEditForm: FunctionComponent<Props> = ({
 
   return (
     <form
-      onSubmit={form.onSubmit(({ profile }) => {
-        if (item) {
-          const itemId = GetItemId(item);
-          if (itemId) {
-            mutate(
-              { id: [itemId], profileId: [profile?.profileId ?? null] },
-              {
-                onSuccess: () => {
-                  showNotification(
-                    notification.info(
-                      "Profile Saved",
-                      "Languages profile updated successfully",
-                    ),
-                  );
-                  onComplete?.();
-                  modals.closeSelf();
-                },
-                onError: () => {
-                  showNotification(
-                    notification.error(
-                      "Save Failed",
-                      "Could not update languages profile",
-                    ),
-                  );
-                },
-              },
-            );
-            return;
-          }
+      onSubmit={form.onSubmit(({ profileId, workflowId }) => {
+        const itemId = item ? GetItemId(item) : undefined;
+
+        if (!itemId) {
+          form.setErrors({ profileId: "Invalid profile" });
+          return;
         }
 
-        form.setErrors({ profile: "Invalid profile" });
+        const profileChanged = profileId !== initialProfileId;
+        const workflowChanged = workflowId !== initialWorkflowId;
+
+        const close = () => {
+          onComplete?.();
+          modals.closeSelf();
+        };
+
+        if (!profileChanged && !workflowChanged) {
+          close();
+          return;
+        }
+
+        const [title, subject] = !workflowChanged
+          ? ["Profile", "languages profile"]
+          : !profileChanged
+            ? ["Workflow", "subtitle workflow"]
+            : ["Changes", "languages profile and subtitle workflow"];
+
+        mutate(
+          {
+            id: [itemId],
+            ...(profileChanged && { profileId: [profileId] }),
+            ...(workflowChanged && { workflowId: [workflowId] }),
+          },
+          {
+            onSuccess: () => {
+              showNotification(
+                notification.info(
+                  `${title} Saved`,
+                  `${upperFirst(subject)} updated successfully`,
+                ),
+              );
+              close();
+            },
+            onError: () => {
+              showNotification(
+                notification.error(
+                  "Save Failed",
+                  `Could not update ${subject}`,
+                ),
+              );
+            },
+          },
+        );
       })}
     >
       <LoadingOverlay visible={isOverlayVisible}></LoadingOverlay>
@@ -97,10 +127,21 @@ const ItemEditForm: FunctionComponent<Props> = ({
           value={item?.audioLanguage ?? []}
         ></MultiSelector>
         <Selector
-          {...profileOptions}
-          {...form.getInputProps("profile")}
+          options={profileOptions}
+          {...form.getInputProps("profileId")}
           clearable
           label="Languages Profile"
+        ></Selector>
+        <Selector
+          options={workflowOptions}
+          {...form.getInputProps("workflowId")}
+          allowDeselect={false}
+          label="Subtitle Workflow"
+          description={
+            isUnavailable
+              ? "Could not load the list of custom workflows."
+              : undefined
+          }
         ></Selector>
         <Divider></Divider>
         <Group justify="right">

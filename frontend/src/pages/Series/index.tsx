@@ -21,6 +21,7 @@ import { useInstanceName } from "@/apis/hooks/site";
 import { Action } from "@/components";
 import { AudioList } from "@/components/bazarr";
 import LanguageProfileName from "@/components/bazarr/LanguageProfile";
+import { useMediaWorkflowColumns } from "@/components/bazarr/useMediaWorkflowColumns";
 import { PosterCardSelection } from "@/components/cards";
 import { ItemEditModal } from "@/components/forms/ItemEditForm";
 import { AppColumnDef as ColumnDef } from "@/components/tables/features";
@@ -41,6 +42,7 @@ const seriesFilterConfig = {
     monitored: true,
     missing: true,
     profile: true,
+    workflow: true,
     audio: true,
     tags: true,
     ended: true,
@@ -51,6 +53,8 @@ const SeriesView: FunctionComponent = () => {
   const mutation = useSeriesModification();
 
   const modals = useModals();
+
+  const workflowColumns = useMediaWorkflowColumns<Item.Series>();
 
   const columns = useMemo<ColumnDef<Item.Series>[]>(
     () => [
@@ -107,6 +111,7 @@ const SeriesView: FunctionComponent = () => {
           );
         },
       },
+      ...workflowColumns,
       {
         header: "Episodes",
         accessorKey: "episodeFileCount",
@@ -181,7 +186,7 @@ const SeriesView: FunctionComponent = () => {
         },
       },
     ],
-    [mutation, modals],
+    [workflowColumns, mutation, modals],
   );
 
   const renderPoster = useCallback(

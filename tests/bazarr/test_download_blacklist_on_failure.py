@@ -103,19 +103,22 @@ def _run_generate_subtitles(save_error):
     settings.general.chmod_enabled = False
     settings.general.single_language = False
 
-    with mock.patch('subtitles.download.settings', settings), \
-         mock.patch('subtitles.download.get_array_from', return_value=[]), \
-         mock.patch('subtitles.download.get_profiles_list',
+    with mock.patch('subtitles.workflows.engine.settings', settings), \
+         mock.patch('subtitles.workflows.default.settings', settings), \
+         mock.patch('subtitles.workflows.steps.providers.settings', settings), \
+         mock.patch('subtitles.workflows.steps.translate.settings', settings), \
+         mock.patch('subtitles.workflows.engine.get_array_from', return_value=[]), \
+         mock.patch('subtitles.workflows.engine.get_profiles_list',
                     return_value={'originalFormat': False, 'items': []}), \
-         mock.patch('subtitles.download._get_pool') as pool, \
+         mock.patch('subtitles.workflows.engine._get_pool') as pool, \
          mock.patch('subtitles.download._get_language_obj', return_value=[Language('eng')]), \
-         mock.patch('subtitles.download._set_forced_providers'), \
-         mock.patch('subtitles.download._get_scores', return_value=(0, 100, {})), \
-         mock.patch('subtitles.download.get_video', return_value=video), \
-         mock.patch('subtitles.download.get_target_folder', return_value='/media/tv/Show'), \
-         mock.patch('subtitles.download.download_best_subtitles',
+         mock.patch('subtitles.workflows.engine._set_forced_providers'), \
+         mock.patch('subtitles.workflows.engine._get_scores', return_value=(0, 100, {})), \
+         mock.patch('subtitles.workflows.engine.get_video', return_value=video), \
+         mock.patch('subtitles.workflows.steps.providers.get_target_folder', return_value='/media/tv/Show'), \
+         mock.patch('subtitles.workflows.steps.providers.download_best_subtitles',
                     return_value={video: [subtitle]}), \
-         mock.patch('subtitles.download.save_subtitles', side_effect=save_error), \
+         mock.patch('subtitles.workflows.steps.providers.save_subtitles', side_effect=save_error), \
          mock.patch('app.get_providers.blacklist_log') as log, \
          mock.patch('app.get_providers.blacklist_log_movie') as log_movie:
         pool.return_value.providers = ['someprovider']

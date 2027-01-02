@@ -12,6 +12,7 @@ from subtitles.upgrade import get_upgradable_episode_subtitles,  _language_still
 import pretty
 from flask_restx import Resource, Namespace, reqparse, fields, marshal
 from ..utils import authenticate, postprocess
+from ..workflow_history import add_workflow_fields, workflow_history_response_fields
 
 api_ns_episodes_history = Namespace('Episodes History', description='List episodes history events')
 
@@ -46,6 +47,7 @@ class EpisodesHistory(Resource):
         'blacklisted': fields.Boolean(),
         'matches': fields.List(fields.String),
         'dont_matches': fields.List(fields.String),
+        **workflow_history_response_fields(api_ns_episodes_history),
     })
 
     get_response_model = api_ns_episodes_history.model('EpisodeHistoryGetResponse', {
@@ -67,10 +69,12 @@ class EpisodesHistory(Resource):
                                        TableBlacklist.subs_id) \
             .subquery()
 
-        external_subtitles_sq = select(
-            TableEpisodesSubtitles.sonarrEpisodeId,
-            func.min(TableEpisodesSubtitles.path).label('path')
-        ).group_by(TableEpisodesSubtitles.sonarrEpisodeId).subquery()
+        # The subtitles of the row must still be indexed, as the upgrade job checks. A media can hold several
+        # subtitles files (one per language, a translation and its source), so the check looks for this file.
+        subtitles_on_disk = select(TableEpisodesSubtitles.sonarrEpisodeId) \
+            .where(TableEpisodesSubtitles.sonarrEpisodeId == TableHistory.sonarrEpisodeId) \
+            .where(TableEpisodesSubtitles.path == TableHistory.subtitles_path) \
+            .exists()
 
         query_conditions = [(TableEpisodes.title.is_not(None))]
         if episodeid:
@@ -99,13 +103,13 @@ class EpisodesHistory(Resource):
                       TableShows.profileId,
                       TableHistory.matched,
                       TableHistory.not_matched,
-                      external_subtitles_sq.c.path.label('external_subtitles'),
+                      TableHistory.workflowId,
+                      TableHistory.workflowAttempt,
+                      subtitles_on_disk.label('subtitles_on_disk'),
                       blacklisted_subtitles.c.subs_id.label('blacklisted')) \
             .select_from(TableHistory) \
             .join(TableShows, onclause=TableHistory.sonarrSeriesId == TableShows.sonarrSeriesId) \
             .join(TableEpisodes, onclause=TableHistory.sonarrEpisodeId == TableEpisodes.sonarrEpisodeId) \
-            .join(external_subtitles_sq,
-                  onclause=TableHistory.sonarrEpisodeId == external_subtitles_sq.c.sonarrEpisodeId, isouter=True) \
             .join(blacklisted_subtitles, onclause=TableHistory.subs_id == blacklisted_subtitles.c.subs_id,
                   isouter=True) \
             .where(reduce(operator.and_, query_conditions)) \
@@ -135,9 +139,12 @@ class EpisodesHistory(Resource):
             'provider': x.provider,
             'matches': x.matched,
             'dont_matches': x.not_matched,
-            'external_subtitles': x.external_subtitles,
+            'workflowId': x.workflowId,
+            'workflowAttempt': x.workflowAttempt,
+            'subtitles_on_disk': bool(x.subtitles_on_disk),
             'blacklisted': bool(x.blacklisted),
         } for x in database.execute(stmt).all()]
+        add_workflow_fields(episode_history)
 
         upgradable_episodes_not_perfect = get_upgradable_episode_subtitles(history_id_list=[x['id'] for x in
                                                                                             episode_history])
@@ -154,13 +161,12 @@ class EpisodesHistory(Resource):
 
             # Mark not upgradable if video/subtitles file doesn't exist anymore or if language isn't desired anymore
             if item['upgradable']:
-                if (item['subtitles_path'] != item['external_subtitles'] or item['video_path'] != item['path'] or
-                        not still_desired):
+                if not item['subtitles_on_disk'] or item['video_path'] != item['path'] or not still_desired:
                     item.update({"upgradable": False})
 
             del item['path']
             del item['video_path']
-            del item['external_subtitles']
+            del item['subtitles_on_disk']
             del item['profileId']
 
             if item['score']:

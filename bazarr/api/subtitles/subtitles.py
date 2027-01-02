@@ -16,8 +16,8 @@ from subtitles.tools.translate.core.translator_utils import resolve_translation_
 from subtitles.tools.mods import subtitles_apply_mods
 from subtitles.indexer.series import store_subtitles
 from subtitles.indexer.movies import store_subtitles_movie
-from subtitles.embedded import (extract_embedded_subtitle, BitmapSubtitlesNotSupportedError,
-                                EmbeddedSubtitlesExtractionError)
+from subtitles.embedded import (extract_embedded_subtitle, embedded_subtitle_destination,
+                                BitmapSubtitlesNotSupportedError, EmbeddedSubtitlesExtractionError)
 from subtitles.sync import sync_subtitles
 from app.config import settings, empty_values
 from app.event_handler import event_stream
@@ -28,6 +28,37 @@ from jellyfin.operations import jellyfin_refresh_item
 from ..utils import authenticate
 
 api_ns_subtitles = Namespace('Subtitles', description='Apply mods/tools on external subtitles')
+
+# Code of the response telling that an extraction would replace an existing subtitles file.
+SUBTITLES_EXIST_CODE = 'subtitles_exist'
+
+
+def existing_extraction_destination(subtitles_id: int, media_type: str) -> str | None:
+    """Return the existing file an embedded track extraction would replace, if any.
+
+    A destination that cannot be worked out (missing record or video, unsupported track) gives ``None``: the
+    queued job then reports the failure as before.
+
+    :param subtitles_id: primary key of the embedded subtitles record.
+    :param media_type: ``episode`` or ``movie``.
+    :returns: the path of the existing file, or ``None`` if nothing would be replaced.
+    """
+    try:
+        destination = embedded_subtitle_destination(subtitles_id, media_type)
+    except (EmbeddedSubtitlesExtractionError, OSError) as error:
+        logging.debug(f"BAZARR could not find where embedded subtitles {subtitles_id} would be extracted: {error}")
+        return None
+    return destination if os.path.lexists(destination) else None
+
+
+def subtitles_exist_response(path: str) -> tuple[dict[str, str], int]:
+    """Build the response asking the client to confirm the replacement of an existing subtitles file.
+
+    :param path: path of the existing file.
+    :returns: the JSON body and the 412 status.
+    """
+    name = os.path.basename(path)
+    return {'code': SUBTITLES_EXIST_CODE, 'message': f'{name} already exists', 'name': name, 'path': path}, 412
 
 
 @api_ns_subtitles.route('subtitles')
@@ -111,6 +142,9 @@ class Subtitles(Resource):
                                       help='Maximum framerate deviation (0.0-1.0)')
     patch_request_parser.add_argument('subtitles_id', type=int, required=False,
                                       help='Subtitles database ID (required for the "extract" action)')
+    patch_request_parser.add_argument('overwrite', type=str, required=False,
+                                      help='Replace the existing file an embedded track extraction would write '
+                                           '(extract and embedded translate actions) from ["True", "False"]')
 
     @authenticate
     @api_ns_subtitles.expect(patch_request_parser)
@@ -120,6 +154,8 @@ class Subtitles(Resource):
     @api_ns_subtitles.response(401, 'Not Authenticated')
     @api_ns_subtitles.response(404, 'Episode/movie not found or subtitles file not indexed')
     @api_ns_subtitles.response(409, 'Unable to take action on subtitles file. Check logs.')
+    @api_ns_subtitles.response(412, 'The extracted subtitles file already exists: send overwrite=True to replace '
+                                    'it. The JSON body has code "subtitles_exist", the file name and path.')
     @api_ns_subtitles.response(415, 'Image based embedded subtitles cannot be extracted')
     @api_ns_subtitles.response(500, 'Subtitles file not found. Path mapping issue?')
     @api_ns_subtitles.response(501, 'Path not provided and is required with this action.')
@@ -137,6 +173,7 @@ class Subtitles(Resource):
         hi = True if args.get('hi') == 'True' else False
 
         subtitles_id = args.get('subtitles_id')
+        overwrite = args.get('overwrite') == 'True'
 
         if media_type not in ('episode', 'movie'):
             return 'Unknown media type', 400
@@ -232,6 +269,9 @@ class Subtitles(Resource):
             # returns False, so handling them separately would enqueue the translation with an invalid source
             # path before the extraction job has even started.
             if embedded_subtitle_id is not None:
+                existing = None if overwrite else existing_extraction_destination(embedded_subtitle_id, media_type)
+                if existing:
+                    return subtitles_exist_response(existing)
                 try:
                     extract_and_translate_embedded(
                         subtitles_id=embedded_subtitle_id, media_type=media_type, video_path=video_path,
@@ -240,7 +280,8 @@ class Subtitles(Resource):
                         sonarr_episode_id=id if media_type == "episode" else None,
                         radarr_id=id if media_type == "movie" else None,
                         metadata=metadata,
-                        original_format=args.get('original_format') == 'True')
+                        original_format=args.get('original_format') == 'True',
+                        overwrite=overwrite)
                 except BitmapSubtitlesNotSupportedError:
                     return 'Image based embedded subtitles cannot be extracted', 415
                 except (EmbeddedSubtitlesExtractionError, OSError):
@@ -261,8 +302,11 @@ class Subtitles(Resource):
         elif action == 'extract':
             if not subtitles_id:
                 return 'Subtitles ID is required for extraction', 400
+            existing = None if overwrite else existing_extraction_destination(subtitles_id, media_type)
+            if existing:
+                return subtitles_exist_response(existing)
             try:
-                extract_embedded_subtitle(subtitles_id=subtitles_id, media_type=media_type)
+                extract_embedded_subtitle(subtitles_id=subtitles_id, media_type=media_type, overwrite=overwrite)
             except BitmapSubtitlesNotSupportedError:
                 return 'Image based embedded subtitles cannot be extracted', 415
             except (EmbeddedSubtitlesExtractionError, OSError):

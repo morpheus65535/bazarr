@@ -17,8 +17,9 @@ from sportarr.sync.leagues import update_one_league
 from sportarr.sync.utils import get_leagues_from_sportarr_api, get_tags
 from app.event_handler import event_stream
 from api.swaggerui import subtitles_language_model
+from subtitles.workflows.repository import workflow_exists
 
-from ..utils import authenticate, None_Keys, postprocess, add_list_query_args, profile_filter_clause, \
+from ..utils import JsonObject, authenticate, None_Keys, postprocess, add_list_query_args, profile_filter_clause, \
     monitored_filter_clause, tags_filter_clause, audio_language_filter_clause, apply_sort
 
 api_ns_sports_leagues = Namespace('Sports Leagues', description='List sports leagues metadata, update languages '
@@ -48,6 +49,7 @@ class SportsLeagues(Resource):
         'overview': fields.String(),
         'monitored': fields.Boolean(),
         'profileId': fields.Integer(),
+        'workflowId': fields.Integer(),
         'tags': fields.List(fields.String),
         'audio_language': fields.Nested(get_subtitles_language_model),
         'created_at_timestamp': fields.String(),
@@ -64,8 +66,11 @@ class SportsLeagues(Resource):
     @authenticate
     @api_ns_sports_leagues.response(401, 'Not Authenticated')
     @api_ns_sports_leagues.doc(parser=get_request_parser)
-    def get(self):
-        """List sports leagues metadata"""
+    def get(self) -> JsonObject:
+        """List sports leagues metadata
+
+        :return: the leagues and their total count.
+        """
         args = self.get_request_parser.parse_args()
         start = args.get('start')
         length = args.get('length')
@@ -98,6 +103,7 @@ class SportsLeagues(Resource):
                       TableSportsLeagues.overview,
                       TableSportsLeagues.monitored,
                       TableSportsLeagues.profileId,
+                      TableSportsLeagues.workflowId,
                       TableSportsLeagues.tags,
                       TableSportsLeagues.audio_language,
                       TableSportsLeagues.created_at_timestamp,
@@ -114,6 +120,8 @@ class SportsLeagues(Resource):
             where_clauses.append(monitored_filter_clause(TableSportsLeagues.monitored, args['monitored']))
         if args.get('profileid') is not None:
             where_clauses.append(profile_filter_clause(TableSportsLeagues.profileId, args['profileid']))
+        if args.get('workflowid') is not None:
+            where_clauses.append(TableSportsLeagues.workflowId == args['workflowid'])
         if args.get('missing') is not None:
             missing_clause = func.coalesce(missing_count.c.episodeMissingCount, 0) > 0
             if args['missing'] == 'false':
@@ -151,6 +159,7 @@ class SportsLeagues(Resource):
                 'overview': x.overview,
                 'monitored': x.monitored,
                 'profileId': x.profileId,
+                'workflowId': x.workflowId,
                 'tags': x.tags,
                 'audio_language': x.audio_language,
                 'created_at_timestamp': x.created_at_timestamp,
@@ -172,38 +181,72 @@ class SportsLeagues(Resource):
                                      help='Sportarr league ID')
     post_request_parser.add_argument('profileid', type=str, action='append', required=False, default=[],
                                      help='Languages profile(s) ID or "none"')
+    post_request_parser.add_argument('workflowid', type=str, action='append', required=False, default=[],
+                                     help='Subtitle workflow(s) ID, 65535 for the default workflow')
 
     @authenticate
     @api_ns_sports_leagues.doc(parser=post_request_parser)
     @api_ns_sports_leagues.response(204, 'Success')
     @api_ns_sports_leagues.response(401, 'Not Authenticated')
-    @api_ns_sports_leagues.response(404, 'Languages profile not found')
-    def post(self):
-        """Update specific sports leagues languages profile"""
+    @api_ns_sports_leagues.response(400, 'A list does not have one value per league')
+    @api_ns_sports_leagues.response(404, 'Languages profile or subtitle workflow not found')
+    def post(self) -> tuple[str, int]:
+        """Update specific sports leagues languages profile or subtitle workflow
+
+        ``profileid`` and ``workflowid`` are independent. Each one, when sent, has one value per ID.
+
+        :return: the response body and status code.
+        """
         args = self.post_request_parser.parse_args()
         leagueIdList = args.get('leagueid')
         profileIdList = args.get('profileid')
 
+        # Everything about the lists is checked before anything is changed
+        try:
+            workflowIdList = [int(value) for value in args.get('workflowid')]
+        except (TypeError, ValueError):
+            return 'Subtitle workflow not found', 404
+        if not all(workflow_exists(workflow_id) for workflow_id in workflowIdList):
+            return 'Subtitle workflow not found', 404
+        if workflowIdList and len(workflowIdList) != len(leagueIdList):
+            return 'workflowid must have one value per league', 400
+        if profileIdList and len(profileIdList) < len(leagueIdList):
+            return 'profileid must have one value per league', 400
+        # A workflow-only update must not do anything a profile change does
+        workflow_only = bool(workflowIdList) and not profileIdList
+
         for idx in range(len(leagueIdList)):
             leagueId = leagueIdList[idx]
-            profileId = profileIdList[idx]
 
-            if profileId in None_Keys:
-                profileId = None
-            else:
-                try:
-                    profileId = int(profileId)
-                except Exception:
-                    return 'Languages profile not found', 404
+            if profileIdList:
+                profileId = profileIdList[idx]
 
-            database.execute(
-                update(TableSportsLeagues)
-                .values(profileId=profileId)
-                .where(TableSportsLeagues.sportarrLeagueId == leagueId))
+                if profileId in None_Keys:
+                    profileId = None
+                else:
+                    try:
+                        profileId = int(profileId)
+                    except Exception:
+                        return 'Languages profile not found', 404
 
-            list_missing_subtitles_sports(no=leagueId)
+            if workflowIdList:
+                database.execute(
+                    update(TableSportsLeagues)
+                    .values(workflowId=workflowIdList[idx])
+                    .where(TableSportsLeagues.sportarrLeagueId == leagueId))
+
+            if profileIdList:
+                database.execute(
+                    update(TableSportsLeagues)
+                    .values(profileId=profileId)
+                    .where(TableSportsLeagues.sportarrLeagueId == leagueId))
+
+                list_missing_subtitles_sports(no=leagueId)
 
             event_stream(type='sports-league', payload=leagueId)
+
+            if workflow_only:
+                continue
 
             event_id_list = database.execute(
                 select(TableSportsEvents.id)
@@ -213,7 +256,8 @@ class SportsLeagues(Resource):
             for item in event_id_list:
                 event_stream(type='sports-event-wanted', payload=item.id)
 
-        event_stream(type='badges')
+        if not workflow_only:
+            event_stream(type='badges')
 
         return '', 204
 

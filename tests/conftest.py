@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
+import atexit
 import os
 import pkgutil
+import shutil
+import tempfile
 from contextlib import contextmanager
 from importlib.metadata import distributions
 from pathlib import Path
@@ -14,6 +17,19 @@ os.environ["NO_CLI"] = "true"
 # Reuse Bazarr's normal import bootstrap instead of maintaining a test-only
 # sys.path setup in parallel.
 import bazarr.app.libs  # noqa: F401
+
+# Tests never read or write the developer's configuration and database. Each session gets its own data directory,
+# created by the first process and inherited by the pytest-xdist workers.
+if "BAZARR_TEST_DATA_DIR" not in os.environ:
+    os.environ["BAZARR_TEST_DATA_DIR"] = tempfile.mkdtemp(prefix="bazarr-tests-")
+    atexit.register(shutil.rmtree, os.environ["BAZARR_TEST_DATA_DIR"], ignore_errors=True)
+TEST_DATA_DIR = os.environ["BAZARR_TEST_DATA_DIR"]
+
+# The application imports the arguments under both names, which are two module objects.
+from app.get_args import args  # noqa: E402
+from bazarr.app.get_args import args as prefixed_args  # noqa: E402
+
+args.config_dir = prefixed_args.config_dir = TEST_DATA_DIR
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.pool import StaticPool
@@ -33,7 +49,7 @@ def pytest_configure(config):
     Each pytest-xdist worker runs this hook, and every worker shares the same data directory, binaries
     and config file. The bootstrap runs under an exclusive lock so the workers do not create the schema,
     download binaries or write the config file at the same time."""
-    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    data_dir = TEST_DATA_DIR
     os.makedirs(os.path.join(data_dir, "db"), exist_ok=True)
 
     with _bootstrap_lock(data_dir):

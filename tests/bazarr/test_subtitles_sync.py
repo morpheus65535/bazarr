@@ -297,3 +297,60 @@ def test_subsyncer_removes_partial_output_when_canceled(monkeypatch, tmp_path):
     assert srt.read_text() == "original"
     assert not (tmp_path / "episode.en.synced.srt").exists()
     assert "history" not in captured
+
+
+def _perform(**kwargs):
+    arguments = {"video_path": "/media/movie.mkv", "srt_path": "/media/movie.en.srt", "srt_lang": "en",
+                 "forced": False, "hi": False, "percent_score": 100, "radarr_id": 1}
+    arguments.update(kwargs)
+    return sync_module.perform_sync(**arguments)
+
+
+class RejectingSubSyncer:
+    sync_result = {"sync_was_successful": False}
+
+    def sync(self, **kwargs):
+        pass
+
+
+@pytest.mark.parametrize("subsyncer,expected", [
+    (FakeSubSyncer, "ok"),
+    (RejectingSubSyncer, "failed"),
+    (FailingSubSyncer, "failed"),
+])
+def test_perform_sync_reports_the_outcome_without_queuing_a_job(monkeypatch, subsyncer, expected):
+    _patch_common(monkeypatch, subsyncer=subsyncer)
+    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
+    monkeypatch.setattr(sync_module.jobs_queue, "add_job_from_function",
+                        lambda *args, **kwargs: pytest.fail("no job must be queued"))
+
+    assert _perform() == expected
+
+
+def test_perform_sync_skips_forced_subtitles(monkeypatch):
+    _patch_common(monkeypatch)
+
+    assert _perform(forced=True, apply_global_threshold=False, enabled_by_workflow=True) == "skipped"
+    assert FakeSubSyncer.calls == []
+
+
+@pytest.mark.parametrize("apply_global_threshold,expected", [(True, "skipped"), (False, "ok")])
+def test_perform_sync_global_threshold(monkeypatch, apply_global_threshold, expected):
+    _patch_common(monkeypatch)
+    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", True)
+    monkeypatch.setattr(sync_module.settings.subsync, "subsync_movie_threshold", 70)
+
+    assert _perform(apply_global_threshold=apply_global_threshold) == expected
+    assert len(FakeSubSyncer.calls) == (expected == "ok")
+
+
+@pytest.mark.parametrize("enabled_by_workflow,expected", [(False, "skipped"), (True, "ok")])
+def test_perform_sync_workflow_overrides_the_enable_setting(monkeypatch, enabled_by_workflow, expected):
+    _patch_common(monkeypatch)
+    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync", False)
+    monkeypatch.setattr(sync_module.settings.subsync, "use_subsync_movie_threshold", False)
+
+    assert _perform(enabled_by_workflow=enabled_by_workflow) == expected
+    assert len(FakeSubSyncer.calls) == (expected == "ok")
+    # a workflow sync is still an automatic one: force_audio must keep applying
+    assert all(call["force_sync"] is False for call in FakeSubSyncer.calls)

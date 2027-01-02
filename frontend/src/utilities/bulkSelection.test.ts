@@ -26,9 +26,9 @@ describe("useBulkSelection", () => {
 
     act(() => result.current.toggleActive());
     act(() => result.current.toggle(1));
-    act(() => result.current.stage(2));
+    act(() => result.current.stage({ profileId: 2 }));
 
-    expect(result.current.dirties.get(1)).toBe(2);
+    expect(result.current.dirties.get(1)).toEqual({ profileId: 2 });
 
     act(() => result.current.toggleActive());
 
@@ -61,31 +61,31 @@ describe("useBulkSelection", () => {
     const { result } = renderHook(() => useBulkSelection("key"));
 
     act(() => result.current.setMany([1, 2], true));
-    act(() => result.current.stage(5));
+    act(() => result.current.stage({ profileId: 5 }));
 
     expect(result.current.selectedIds.size).toBe(0);
-    expect(result.current.dirties.get(1)).toBe(5);
-    expect(result.current.dirties.get(2)).toBe(5);
+    expect(result.current.dirties.get(1)).toEqual({ profileId: 5 });
+    expect(result.current.dirties.get(2)).toEqual({ profileId: 5 });
   });
 
   it("stage supports staging a null profile", () => {
     const { result } = renderHook(() => useBulkSelection("key"));
 
     act(() => result.current.setMany([1], true));
-    act(() => result.current.stage(null));
+    act(() => result.current.stage({ profileId: null }));
 
-    expect(result.current.dirties.get(1)).toBeNull();
+    expect(result.current.dirties.get(1)).toEqual({ profileId: null });
   });
 
   it("a later stage overwrites an earlier one for the same id", () => {
     const { result } = renderHook(() => useBulkSelection("key"));
 
     act(() => result.current.setMany([1], true));
-    act(() => result.current.stage(5));
+    act(() => result.current.stage({ profileId: 5 }));
     act(() => result.current.setMany([1], true));
-    act(() => result.current.stage(9));
+    act(() => result.current.stage({ profileId: 9 }));
 
-    expect(result.current.dirties.get(1)).toBe(9);
+    expect(result.current.dirties.get(1)).toEqual({ profileId: 9 });
     expect(result.current.dirties.size).toBe(1);
   });
 
@@ -94,7 +94,7 @@ describe("useBulkSelection", () => {
 
     act(() => result.current.toggleActive());
     act(() => result.current.setMany([1], true));
-    act(() => result.current.stage(5));
+    act(() => result.current.stage({ profileId: 5 }));
     act(() => result.current.clear());
 
     expect(result.current.active).toBe(true);
@@ -107,7 +107,7 @@ describe("useBulkSelection", () => {
 
     act(() => result.current.toggleActive());
     act(() => result.current.setMany([1], true));
-    act(() => result.current.stage(5));
+    act(() => result.current.stage({ profileId: 5 }));
     act(() => result.current.deactivate());
 
     expect(result.current.active).toBe(false);
@@ -126,15 +126,30 @@ describe("useBulkSelection", () => {
     );
 
     act(() => result.current.setMany([1], true));
-    act(() => result.current.stage(5));
+    act(() => result.current.stage({ profileId: 5 }));
     act(() => result.current.setMany([2], true));
 
     expect(result.current.selectedIds).toEqual(new Set([2]));
-    expect(result.current.dirties.get(1)).toBe(5);
+    expect(result.current.dirties.get(1)).toEqual({ profileId: 5 });
 
     rerender({ key: "b" });
 
     expect(result.current.selectedIds.size).toBe(0);
-    expect(result.current.dirties.get(1)).toBe(5);
+    expect(result.current.dirties.get(1)).toEqual({ profileId: 5 });
+  });
+
+  it("merges a profile and a workflow staged for the same id", () => {
+    const { result } = renderHook(() => useBulkSelection("key"));
+
+    act(() => result.current.setMany([1], true));
+    act(() => result.current.stage({ profileId: null }));
+    act(() => result.current.setMany([1, 2], true));
+    act(() => result.current.stage({ workflowId: 3 }));
+
+    expect(result.current.dirties.get(1)).toEqual({
+      profileId: null,
+      workflowId: 3,
+    });
+    expect(result.current.dirties.get(2)).toEqual({ workflowId: 3 });
   });
 });

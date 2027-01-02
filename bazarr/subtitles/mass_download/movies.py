@@ -7,6 +7,7 @@ import operator
 import os
 
 from functools import reduce
+from typing import Any
 
 from utilities.path_mappings import path_mappings
 from subtitles.indexer.movies import store_subtitles_movie, list_missing_subtitles_movies
@@ -18,6 +19,9 @@ from app.database import (get_exclusion_clause, get_audio_profile_languages, Tab
 from app.jobs_queue import jobs_queue
 from app.event_handler import event_stream
 
+from subtitles.workflows import finalize
+from subtitles.workflows.engine import can_run_without_providers
+from subtitles.workflows.model import Origin
 from ..download import generate_subtitles
 from ..language_utils import has_unindexed_external_subtitle, resolve_audio_language
 from ..serialization import missing_subtitle_to_language_tuple
@@ -25,7 +29,20 @@ from ..wanted_state import get_missing_languages, missing_subtitles_need_calcula
 
 
 def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub_function: bool = False,
-                               fallback_allowed: bool = False) -> None:
+                               fallback_allowed: bool = False, origin: Origin = "manual_item") -> None:
+    """Search the missing subtitles of a movie, refreshing its index and missing languages if needed.
+
+    Without an enabled and unthrottled provider, the search runs only the steps that need none, when the settings
+    allow one.
+
+    :param no: Radarr movie id.
+    :param job_id: id of the running job; without one, the call is queued as a job.
+    :param job_sub_function: the call runs inside another job.
+    :param fallback_allowed: whether the providers may use Whisper as a last resort.
+    :param origin: what started the search.
+    :return: None
+    :raises OSError: if the movie file does not exist.
+    """
     if not job_sub_function and not job_id:
         jobs_queue.add_job_from_function(f"""Downloading missing subtitles for """
                                          f"""{database.scalar(select(TableMovies.title)
@@ -93,7 +110,7 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
     providers_list = get_providers()
 
     downloaded_count = 0
-    if providers_list:
+    if providers_list or can_run_without_providers(origin, 'movie'):
         for language in missing_languages:
             languages.append(missing_subtitle_to_language_tuple(language))
 
@@ -107,15 +124,24 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
                                              movie.profileId,
                                              check_if_still_required=True,
                                              job_id=job_id,
-                                             fallback_allowed=fallback_allowed, media_id=movie.radarrId):
+                                             fallback_allowed=fallback_allowed, media_id=movie.radarrId,
+                                             origin=origin):
                 if result:
-                    store_subtitles_movie(no)
-                    history_log_movie(1, no, result)
-                    if hasattr(result, 'message'):
-                        send_notifications_movie(no, result.message)
-                    downloaded_count += 1
-        outcome_msg = (f"{downloaded_count} subtitle(s) downloaded"
-                       if downloaded_count else "No subtitles found")
+                    try:
+                        store_subtitles_movie(no)
+                        history_log_movie(finalize.history_action(result, 1), no, result)
+                        if hasattr(result, 'message'):
+                            send_notifications_movie(no, result.message)
+                        downloaded_count += 1
+                    finally:
+                        # Recorded above: run the synchronization job or the publication.
+                        finalize.complete(result)
+        if downloaded_count:
+            outcome_msg = f"{downloaded_count} subtitle(s) downloaded"
+        elif providers_list:
+            outcome_msg = "No subtitles found"
+        else:
+            outcome_msg = "No subtitles found, providers throttled"
     else:
         logging.info("BAZARR All providers are throttled")
         outcome_msg = "All providers throttled"
@@ -125,7 +151,20 @@ def movies_download_subtitles(no: int | None, job_id: int | None = None, job_sub
     jobs_queue.update_job_name(job_id=job_id, new_job_name=f"Downloaded missing subtitles for {movie.title} ({movie.year})")
 
 
-def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=None):
+def movie_download_specific_subtitles(radarr_id: int, language: str, hi: str, forced: str,
+                                      job_id: int | None = None) -> Any:
+    """Search one language of a movie, as a job, and record every subtitle the search yields.
+
+    Each result is recorded (indexing, history, Apprise) as soon as it is yielded, then published: a subtitle kept as
+    a translation source is recorded before its translation starts, so a failed or canceled translation keeps it.
+
+    :param radarr_id: Radarr movie id.
+    :param language: code2 of the language to search.
+    :param hi: ``"True"`` for hearing impaired subtitles.
+    :param forced: ``"True"`` for forced subtitles.
+    :param job_id: id of the running job; without one, the search is queued.
+    :return: the queued job without ``job_id``, else an API response tuple.
+    """
     if not job_id:
         return jobs_queue.add_job_from_function("Searching subtitles", progress_max=1, is_progress=False)
 
@@ -162,16 +201,21 @@ def movie_download_specific_subtitles(radarr_id, language, hi, forced, job_id=No
     audio_language = resolve_audio_language(get_audio_profile_languages(movieInfo.audio_language), fallback=None)
 
     try:
-        result = list(generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
+        recorded = 0
+        for result in generate_subtitles(moviePath, [(language, hi, forced)], audio_language,
                                          sceneName, title, 'movie', profile_id=get_profile_id(movie_id=radarr_id),
-                                         job_id=job_id, media_id=radarr_id))
-        if isinstance(result, list) and len(result):
-            result = result[0]
-            store_subtitles_movie(radarr_id)
-            history_log_movie(1, radarr_id, result)
-            if hasattr(result, 'message'):
-                send_notifications_movie(radarr_id, result.message)
-        else:
+                                         job_id=job_id, media_id=radarr_id, origin="manual_item"):
+            recorded += 1
+            try:
+                store_subtitles_movie(radarr_id)
+                history_log_movie(finalize.history_action(result, 1), radarr_id, result)
+                if hasattr(result, 'message'):
+                    send_notifications_movie(radarr_id, result.message)
+            finally:
+                # Recorded above, before the search goes on (a translation source is yielded before it is
+                # translated): run the synchronization job or the publication.
+                finalize.complete(result)
+        if not recorded:
             event_stream(type='movie', payload=radarr_id)
             return '', 204
     except OSError:

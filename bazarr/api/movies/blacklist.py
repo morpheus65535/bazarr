@@ -80,7 +80,7 @@ class MoviesBlacklist(Resource):
     @api_ns_movies_blacklist.response(401, 'Not Authenticated')
     @api_ns_movies_blacklist.response(404, 'Movie not found')
     @api_ns_movies_blacklist.response(500, 'Subtitles file not found or permission issue.')
-    def post(self):
+    def post(self) -> tuple[str, int]:
         """Add a movies subtitles to blacklist"""
         args = self.post_request_parser.parse_args()
         radarr_id = args.get('radarrid')
@@ -119,7 +119,7 @@ class MoviesBlacklist(Resource):
                                     provider=provider,
                                     subs_id=subs_id,
                                     language=language)
-                movies_download_subtitles(radarr_id)
+                movies_download_subtitles(radarr_id, origin="manual_item")
                 event_stream(type='movie-history')
                 return '', 200
 

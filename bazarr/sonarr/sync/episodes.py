@@ -53,7 +53,14 @@ def check_actual_file_size(original_episode_path):
     return bazarr_file_size > MINIMUM_VIDEO_SIZE
 
 
-def sync_episodes(series_id, defer_search=False, is_signalr=False):
+def sync_episodes(series_id: int, defer_search: bool = False, is_signalr: bool = False) -> None:
+    """Synchronize the episodes of a series from Sonarr and queue the search of their missing subtitles.
+
+    :param series_id: Sonarr series id.
+    :param defer_search: leave the search to the scheduled task.
+    :param is_signalr: the synchronization comes from a SignalR event.
+    :return: None
+    """
     logging.debug(f'BAZARR Starting episodes sync from Sonarr for series ID {series_id}.')
     apikey_sonarr = settings.sonarr.apikey
 
@@ -231,7 +238,7 @@ def sync_episodes(series_id, defer_search=False, is_signalr=False):
                                                            module='subtitles.mass_download.series',
                                                            func='episode_download_subtitles',
                                                            args=[],
-                                                           kwargs={'no': episode['sonarrEpisodeId']},
+                                                           kwargs={'no': episode['sonarrEpisodeId'], 'origin': 'import_sync'},
                                                            is_signalr=is_signalr)
                     else:
                         logging.debug(f'BAZARR cannot find this episode file yet (Sonarr may be slow to import episode '
@@ -246,7 +253,14 @@ def sync_episodes(series_id, defer_search=False, is_signalr=False):
     logging.debug(f'BAZARR All episodes from series ID {series_id} synced from Sonarr into database.')
 
 
-def sync_one_episode(episode_id, defer_search=False, is_signalr=False):
+def sync_one_episode(episode_id: int, defer_search: bool = False, is_signalr: bool = False) -> None:
+    """Synchronize one episode from Sonarr and queue the search of its missing subtitles.
+
+    :param episode_id: Sonarr episode id.
+    :param defer_search: leave the search to the scheduled task.
+    :param is_signalr: the synchronization comes from a SignalR event.
+    :return: None
+    """
     logging.debug(f'BAZARR syncing this specific episode from Sonarr: {episode_id}')
     apikey_sonarr = settings.sonarr.apikey
 
@@ -353,7 +367,7 @@ def sync_one_episode(episode_id, defer_search=False, is_signalr=False):
                                                    module='subtitles.mass_download.series',
                                                    func='episode_download_subtitles',
                                                    args=[],
-                                                   kwargs={'no': episode_id},
+                                                   kwargs={'no': episode_id, 'origin': 'import_sync'},
                                                    is_signalr=is_signalr)
             else:
                 if is_signalr and settings.general.notify_if_nothing_is_missing_for_signalr_event:

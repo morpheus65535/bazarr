@@ -56,7 +56,7 @@ import {
   SelectorOption,
   Toolbox,
 } from "@/components";
-import LanguageProfileName from "@/components/bazarr/LanguageProfile";
+import { useWorkflowOptions } from "@/components/forms/workflowOptions";
 import {
   AppColumnDef as ColumnDef,
   AppHeader as Header,
@@ -68,6 +68,7 @@ import { useViewMode, ViewMode } from "@/utilities/viewMode";
 import {
   BulkActionBarControls,
   BulkActionBarSaveButton,
+  PendingChange,
 } from "./BulkActionBar";
 
 const EMPTY_TAGS: string[] = [];
@@ -106,6 +107,7 @@ interface FilterConfig {
     monitored?: boolean;
     missing?: boolean;
     profile?: boolean;
+    workflow?: boolean;
     audio?: boolean;
     tags?: boolean;
     ended?: boolean;
@@ -325,6 +327,9 @@ const ItemViewFilterControls = ({
 }: FilterControlsProps) => {
   const { data: profiles } = useLanguageProfiles();
   const { data: languages } = useLanguages();
+  const { options: workflowOptions } = useWorkflowOptions(
+    query.filters?.workflowId,
+  );
 
   const profileOptions = useMemo(
     () => [
@@ -392,6 +397,23 @@ const ItemViewFilterControls = ({
           }
         />
       )}
+
+      {/* Only the default workflow: nothing to filter on. */}
+      {filterConfig.filters?.workflow &&
+        (workflowOptions.length > 1 ||
+          query.filters?.workflowId !== undefined) && (
+          <Selector<number | null>
+            size="sm"
+            w={170}
+            placeholder="Workflow"
+            clearable
+            value={query.filters?.workflowId ?? null}
+            options={workflowOptions}
+            onChange={(value) =>
+              setFilter("workflowId", value === null ? undefined : value)
+            }
+          />
+        )}
 
       {filterConfig.filters?.audio && (
         <Selector<string | null>
@@ -722,7 +744,7 @@ const ItemTableView = <T extends Item.Base>({
         if (id === undefined) {
           return null;
         }
-        const dirtyProfileId = bulkSelection.dirties.get(id);
+        const change = bulkSelection.dirties.get(id);
         return (
           <Group gap="xs" wrap="nowrap">
             <Checkbox
@@ -730,18 +752,8 @@ const ItemTableView = <T extends Item.Base>({
               checked={bulkSelection.isSelected(id)}
               onChange={() => bulkSelection.toggle(id)}
             ></Checkbox>
-            {dirtyProfileId !== undefined && (
-              <Tooltip
-                label={
-                  <>
-                    Pending:{" "}
-                    <LanguageProfileName
-                      index={dirtyProfileId}
-                      empty="No profile"
-                    ></LanguageProfileName>
-                  </>
-                }
-              >
+            {change !== undefined && (
+              <Tooltip label={<PendingChange change={change}></PendingChange>}>
                 <FontAwesomeIcon
                   icon={faClock}
                   style={{ color: "var(--mantine-color-warning-filled)" }}

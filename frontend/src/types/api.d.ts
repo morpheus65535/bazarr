@@ -10,6 +10,140 @@ interface Badge {
   announcements: number;
 }
 
+declare namespace Workflow {
+  type SourceType = "providers" | "embedded" | "whisper" | "existing";
+  type TransformType = "translate" | "sync" | "mods" | "command";
+  type Trigger = "scheduled" | "import" | "manual";
+  type ScoreOperator = "lte" | "lt";
+  type MediaType = "series" | "movie" | "sports";
+
+  // "Run only if the score is at most X percent". null is no condition.
+  interface ScoreCondition {
+    // Also used for sports events.
+    episode: number | null;
+    movie: number | null;
+    operator: ScoreOperator;
+  }
+
+  interface StepBase {
+    id: string;
+    required: boolean;
+    maxScore: ScoreCondition;
+  }
+
+  interface TranslateStep extends StepBase {
+    type: "translate";
+    // code2 of the source language. null is the global fallback source.
+    from: string | null;
+    keepSource: boolean;
+  }
+
+  interface SyncStep extends StepBase {
+    type: "sync";
+  }
+
+  interface ModsStep extends StepBase {
+    type: "mods";
+    // null is the globally selected modifications.
+    mods: string[] | null;
+  }
+
+  interface CommandStep extends StepBase {
+    type: "command";
+    // null runs the command of the settings.
+    command: string | null;
+  }
+
+  type Transform = TranslateStep | SyncStep | ModsStep | CommandStep;
+  // A translation can only be a step of an attempt.
+  type FinalStep = Exclude<Transform, TranslateStep>;
+
+  interface AttemptDefinition {
+    id: string;
+    source: SourceType;
+    // null is every language.
+    languages: string[] | null;
+    triggers: Trigger[];
+    missingDays: number;
+    transforms: Transform[];
+  }
+
+  interface Attempt extends AttemptDefinition {
+    // Read-only, sent for the default workflow only. Refused in a definition.
+    whisperLastResort?: boolean;
+    onlyIfNoSourceFrom?: string | null;
+  }
+
+  // What the API receives to create or update a workflow.
+  interface Definition {
+    version: 1;
+    name: string;
+    tag: string | null;
+    attempts: AttemptDefinition[];
+    finalSteps: FinalStep[];
+  }
+
+  // Number of media using a workflow.
+  type Usage = Record<MediaType, number>;
+
+  // A workflow as the API sends it.
+  interface Item extends Definition {
+    // Only on the custom workflows of the list.
+    usage?: Usage;
+    workflowId: number;
+    readOnly: boolean;
+    attempts: Attempt[];
+  }
+
+  interface List {
+    // Custom workflows only.
+    data: Item[];
+    // The read-only default workflow, as built for each media type.
+    default: Record<MediaType, Item>;
+  }
+
+  interface Availability {
+    available: boolean;
+    // Why it is unavailable, as a sentence. null when available.
+    reason: string | null;
+  }
+
+  interface Capabilities {
+    sources: Record<SourceType, Availability>;
+    transforms: Record<Exclude<TransformType, "translate">, Availability> & {
+      // Availability of the translator. A step without its own source language
+      // also needs the global one, null when unset.
+      translate: Availability & { defaultSource: string | null };
+    };
+  }
+
+  type ValidationErrorCode =
+    | "invalid_json"
+    | "unsupported_version"
+    | "required"
+    | "invalid_type"
+    | "invalid_value"
+    | "unknown_field"
+    | "not_allowed"
+    | "duplicate_id"
+    | "duplicate_value";
+
+  interface ValidationError {
+    // Keys and list indices leading to the field, empty for the whole definition.
+    path: (string | number)[];
+    // Id of the innermost attempt or step containing the field.
+    itemId: string | null;
+    code: ValidationErrorCode;
+    message: string;
+  }
+
+  // The attempt which obtained a subtitle, as recorded in history.
+  interface AttemptSnapshot {
+    id: string;
+    source: SourceType;
+  }
+}
+
 declare namespace Language {
   type CodeType = string;
   interface Server {
@@ -195,6 +329,7 @@ declare namespace Item {
     RawAudioLanguageType & {
       created_at_timestamp?: string | null;
       profileId: number | null;
+      workflowId: number;
       fanart: string;
       overview: string;
       alternativeTitles: string[];
@@ -351,6 +486,10 @@ declare namespace History {
       description: string;
       matches: string[];
       dont_matches: string[];
+      workflowId: number | null;
+      // null when the entry has no workflow or the workflow was deleted.
+      workflowName: string | null;
+      workflowAttempt: Workflow.AttemptSnapshot | null;
     };
 
   type RawUpgradableBase = RawBase & {
@@ -398,6 +537,7 @@ declare namespace Parameter {
     monitored?: boolean;
     missing?: boolean;
     profileId?: number;
+    workflowId?: number;
     audioLanguage?: string;
     tags?: string[];
     ended?: boolean;

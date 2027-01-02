@@ -29,6 +29,9 @@ export const baseSettings = {
     serie_default_profile: null,
     movie_default_profile: null,
     league_default_profile: null,
+    serie_default_workflow: 65535,
+    movie_default_workflow: 65535,
+    league_default_workflow: 65535,
     language_equals: [] as string[],
   },
   languages: {

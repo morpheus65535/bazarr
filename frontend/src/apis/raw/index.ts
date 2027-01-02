@@ -11,6 +11,7 @@ import sports from "./sports";
 import subtitles from "./subtitles";
 import system from "./system";
 import utils from "./utils";
+import workflows from "./workflows";
 
 const api = {
   badges,
@@ -26,6 +27,7 @@ const api = {
   system,
   utils,
   plex,
+  workflows,
 };
 
 export default api;

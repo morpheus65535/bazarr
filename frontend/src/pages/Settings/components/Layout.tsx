@@ -24,6 +24,10 @@ interface Props {
   isEditorActive?: boolean;
   /** True when that editor holds changes that have not been applied yet. */
   isDraftDirty?: boolean;
+  /** Leave out Save and Discard while the editor, with its own save, is open. */
+  isToolbarHidden?: boolean;
+  /** Asked when leaving would lose the editor draft. */
+  draftMessage?: string;
 }
 
 const Layout: FunctionComponent<Props> = (props) => {
@@ -32,6 +36,8 @@ const Layout: FunctionComponent<Props> = (props) => {
     name,
     isEditorActive = false,
     isDraftDirty = false,
+    isToolbarHidden = false,
+    draftMessage = "You have an unsaved profile edit, are you sure you want to leave?",
   } = props;
 
   const { data: settings, isLoading } = useSystemSettings();
@@ -107,7 +113,7 @@ const Layout: FunctionComponent<Props> = (props) => {
     isLeaveBlocked,
     totalStagedCount > 0
       ? `You have ${totalStagedCount} unsaved changes, are you sure you want to leave?`
-      : "You have an unsaved profile edit, are you sure you want to leave?",
+      : draftMessage,
   );
 
   // Wait for the unsaved-changes unload listener to be removed before reloading.
@@ -126,36 +132,42 @@ const Layout: FunctionComponent<Props> = (props) => {
       <LoadingProvider value={isLoading || isMutating}>
         <form onSubmit={form.onSubmit(submit)} style={{ position: "relative" }}>
           <LoadingOverlay visible={settings === undefined}></LoadingOverlay>
-          <Toolbox>
-            <Group>
-              <Toolbox.Button
-                type="submit"
-                icon={faSave}
-                data-onboarding="settings-save"
-                loading={isMutating}
-                disabled={isEditorActive || totalStagedCount === 0}
-                rightSection={
-                  <Badge size="xs" radius="sm" hidden={totalStagedCount === 0}>
-                    {totalStagedCount}
-                  </Badge>
-                }
-              >
-                Save
-              </Toolbox.Button>
-              <Toolbox.Button
-                type="button"
-                icon={faRotateLeft}
-                disabled={
-                  isEditorActive || totalStagedCount === 0 || isMutating
-                }
-                onClick={() => {
-                  form.reset();
-                }}
-              >
-                Discard
-              </Toolbox.Button>
-            </Group>
-          </Toolbox>
+          {!isToolbarHidden && (
+            <Toolbox>
+              <Group>
+                <Toolbox.Button
+                  type="submit"
+                  icon={faSave}
+                  data-onboarding="settings-save"
+                  loading={isMutating}
+                  disabled={isEditorActive || totalStagedCount === 0}
+                  rightSection={
+                    <Badge
+                      size="xs"
+                      radius="sm"
+                      hidden={totalStagedCount === 0}
+                    >
+                      {totalStagedCount}
+                    </Badge>
+                  }
+                >
+                  Save
+                </Toolbox.Button>
+                <Toolbox.Button
+                  type="button"
+                  icon={faRotateLeft}
+                  disabled={
+                    isEditorActive || totalStagedCount === 0 || isMutating
+                  }
+                  onClick={() => {
+                    form.reset();
+                  }}
+                >
+                  Discard
+                </Toolbox.Button>
+              </Group>
+            </Toolbox>
+          )}
           <FormContext.Provider value={form}>
             <Container size="xl" mx={0}>
               {children}

@@ -93,7 +93,7 @@ class SportsBlacklist(Resource):
     @api_ns_sports_blacklist.response(401, 'Not Authenticated')
     @api_ns_sports_blacklist.response(404, 'Sports event not found')
     @api_ns_sports_blacklist.response(500, 'Subtitles file not found or permission issue.')
-    def post(self):
+    def post(self) -> tuple[str, int]:
         """Add a sports events subtitles to blacklist"""
         args = self.post_request_parser.parse_args()
         sportarr_league_id = args.get('leagueid')
@@ -134,7 +134,7 @@ class SportsBlacklist(Resource):
                                      provider=provider,
                                      subs_id=subs_id,
                                      language=language)
-                sports_event_download_subtitles(no=sports_event_id)
+                sports_event_download_subtitles(no=sports_event_id, origin="manual_item")
                 event_stream(type='sports-event-history')
                 return '', 200
 

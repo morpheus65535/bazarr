@@ -53,6 +53,7 @@ import SettingsSubtitlesFilesView from "@/pages/Settings/Subtitles/Files";
 import SettingsSubtitlesLayout from "@/pages/Settings/Subtitles/Layout";
 import SettingsSubtitlesSearchView from "@/pages/Settings/Subtitles/Search";
 import SettingsUIView from "@/pages/Settings/UI";
+import SettingsWorkflowsView from "@/pages/Settings/Workflows";
 import SportsView from "@/pages/Sports";
 import SportsEventsView from "@/pages/SportsEvents";
 import SystemAnnouncementsView from "@/pages/System/Announcements";
@@ -436,6 +437,12 @@ const useRoutes = (): CustomRouteObject[] => {
                     element: (
                       <SettingsSubtitleProcessingView></SettingsSubtitleProcessingView>
                     ),
+                  },
+                  {
+                    path: "workflows",
+                    name: "Workflows",
+                    hidden: true,
+                    element: <SettingsWorkflowsView></SettingsWorkflowsView>,
                   },
                   {
                     path: "general",

@@ -58,10 +58,13 @@ declare namespace Settings {
     minimum_score_sports: number;
     movie_default_enabled: boolean;
     movie_default_profile?: number;
+    movie_default_workflow: number;
     league_default_enabled: boolean;
     league_default_profile?: number;
+    league_default_workflow: number;
     serie_default_enabled: boolean;
     serie_default_profile?: number;
+    serie_default_workflow: number;
     path_mappings: [string, string][];
     path_mappings_movie: [string, string][];
     path_mappings_sports: [string, string][];
@@ -149,6 +152,8 @@ declare namespace Settings {
     subsync_movie_threshold: number;
     debug: boolean;
     force_audio: boolean;
+    use_original_language: boolean;
+    auto_use_original_language: boolean;
     max_offset_seconds: number;
     no_fix_framerate: boolean;
     gss: boolean;

@@ -45,15 +45,18 @@ def _run_search(profile, languages, reload_side_effect=None, on_download=None):
 
     reload = mock.MagicMock(side_effect=reload_side_effect) if reload_side_effect else mock.MagicMock(return_value=[])
 
-    with mock.patch('subtitles.download.settings', settings), \
-         mock.patch('subtitles.download.get_profiles_list', return_value=profile), \
-         mock.patch('subtitles.download._get_pool') as pool, \
-         mock.patch('subtitles.download._set_forced_providers'), \
-         mock.patch('subtitles.download._get_scores', return_value=(0, 100, {})), \
-         mock.patch('subtitles.download.get_video', return_value=video), \
-         mock.patch('subtitles.download.download_best_subtitles', side_effect=fake_download), \
+    with mock.patch('subtitles.workflows.engine.settings', settings), \
+         mock.patch('subtitles.workflows.default.settings', settings), \
+         mock.patch('subtitles.workflows.steps.providers.settings', settings), \
+         mock.patch('subtitles.workflows.steps.translate.settings', settings), \
+         mock.patch('subtitles.workflows.engine.get_profiles_list', return_value=profile), \
+         mock.patch('subtitles.workflows.engine._get_pool') as pool, \
+         mock.patch('subtitles.workflows.engine._set_forced_providers'), \
+         mock.patch('subtitles.workflows.engine._get_scores', return_value=(0, 100, {})), \
+         mock.patch('subtitles.workflows.engine.get_video', return_value=video), \
+         mock.patch('subtitles.workflows.steps.providers.download_best_subtitles', side_effect=fake_download), \
          mock.patch('subtitles.download.reload_missing_languages_from_db', reload), \
-         mock.patch('subtitles.download.subliminal'):
+         mock.patch('subtitles.workflows.engine.subliminal'):
         pool.return_value.providers = ['someprovider']
         list(generate_subtitles('/media/tv/Show/S01E01.mkv', languages, 'English', None, 'Show', 'series', 1,
                                 check_if_still_required=reload_side_effect is not None))
