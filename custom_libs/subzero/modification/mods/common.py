@@ -172,6 +172,12 @@ class ReverseRTL(SubtitleModification):
 
 split_upper_re = re.compile(r"(\s*[.!?♪\-]\s*)")
 
+# first letter or digit of a sentence; skips html tags and opening punctuation such as quotes, brackets, ¿ and ¡
+first_character_re = re.compile(r"^((?:<[^>]*>|[^\w<])*)(\w)")
+
+# the English pronoun, also in contractions (i'm), but not the end of a word (hawai'i) or an italic tag (<i>, </i>)
+lowercase_i_re = re.compile(r"(?<![\w<])(?<!</)(?<!\w['’])i(?!\w)")
+
 
 class FixUppercase(SubtitleModification):
     identifier = "fix_uppercase"
@@ -184,12 +190,15 @@ class FixUppercase(SubtitleModification):
 
     long_description = "Some subtitles are in all-uppercase letters. This at least makes them readable."
 
-    def capitalize(self, c):
-        return u"".join([s.capitalize() for s in split_upper_re.split(c)])
+    def capitalize(self, c, language=None):
+        text = u"".join([first_character_re.sub(lambda match: match.group(1) + match.group(2).upper(), s.lower())
+                         for s in split_upper_re.split(c)])
+        # CM_EN_lowercase_i can't do this, as this mod is applied last
+        return lowercase_i_re.sub("I", text) if language == ENGLISH else text
 
     def modify(self, content, debug=False, parent=None, **kwargs):
         for entry in parent.f:
-            entry.plaintext = self.capitalize(entry.plaintext)
+            entry.plaintext = self.capitalize(entry.plaintext, parent.language)
 
 
 registry.register(CommonFixes)
