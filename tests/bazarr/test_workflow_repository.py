@@ -340,8 +340,8 @@ def test_delete_resets_media_and_default_settings_first(session: Session, config
                  lambda conn, cursor, statement, *args: statements.append(' '.join(statement.split()[:3])))
     repository.delete_workflow(str(doomed.id))
 
-    assert statements[-4:] == ['UPDATE table_shows SET', 'UPDATE table_movies SET',
-                               'UPDATE table_sports_leagues SET', 'DELETE FROM table_workflows']
+    reset = ['UPDATE table_shows SET', 'UPDATE table_movies SET', 'UPDATE table_sports_leagues SET']
+    assert statements[-7:] == [*reset, 'DELETE FROM table_workflows', *reset]
     assert config_writes == [{'serie_default_workflow': DEFAULT_WORKFLOW_ID, 'movie_default_workflow': kept.id,
                               'league_default_workflow': DEFAULT_WORKFLOW_ID}]
     for media_type, media_id in zip(MEDIA_TYPES, (10, 20, 30)):

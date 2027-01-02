@@ -215,11 +215,7 @@ def delete_workflow(workflow_id: int) -> None:
     workflow_id = _check_stored(workflow_id)
 
     # The engines use AUTOCOMMIT: the references go first, so a failure never leaves one to a missing workflow.
-    for table in (TableShows, TableMovies, TableSportsLeagues):
-        database.execute(
-            update(table)
-            .where(table.workflowId == workflow_id)
-            .values(workflowId=DEFAULT_WORKFLOW_ID))
+    _reset_references(workflow_id)
 
     changed = False
     for name in _DEFAULT_SETTINGS.values():
@@ -231,6 +227,21 @@ def delete_workflow(workflow_id: int) -> None:
 
     database.execute(delete(TableWorkflows).where(TableWorkflows.workflowId == workflow_id))
     _load_workflows.invalidate()
+    # A sync or mass edit running meanwhile may have assigned the workflow again.
+    _reset_references(workflow_id)
+
+
+def _reset_references(workflow_id: int) -> None:
+    """Give the media using a workflow the default workflow.
+
+    :param workflow_id: ``workflowId``.
+    :return: None
+    """
+    for table in (TableShows, TableMovies, TableSportsLeagues):
+        database.execute(
+            update(table)
+            .where(table.workflowId == workflow_id)
+            .values(workflowId=DEFAULT_WORKFLOW_ID))
 
 
 def duplicate_workflow(workflow_id: int, media_type: MediaType = "series", name: str | None = None) -> Workflow:

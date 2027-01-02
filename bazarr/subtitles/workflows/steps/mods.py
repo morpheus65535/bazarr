@@ -27,7 +27,8 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
     """Apply subtitle modifications to a saved file.
 
     Nothing is done for a provider or uploaded subtitle whose modifications are those applied while it was saved
-    (``ctx.save_mods``).
+    (``ctx.save_mods``). The HI tags of a translated or extracted file are not removed when the wanted language is
+    the hearing impaired one: the file would lose its HI name and that language would stay missing.
 
     :param ctx: run state.
     :param artifact: file to modify.
@@ -35,6 +36,9 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
     :return: the outcome; its artifact has the new path if the file was renamed (removal of HI tags).
     """
     mods = list(transform.mods) if transform.mods is not None else get_array_from(settings.general.subzero_mods)
+    wanted = ctx.language.language if ctx.language else artifact.language
+    if artifact.history_action is not None and wanted.hi:
+        mods = [mod for mod in mods if mod != "remove_HI"]
     if not mods:
         return StepOutcome("skipped", artifact)
     saved_with_mods = artifact.subtitle is not None or ctx.origin == "upload"

@@ -1,6 +1,7 @@
 # coding=utf-8
 """Tests of the sync, mods and command workflow steps."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -217,6 +218,21 @@ def test_mods_rename_updates_the_artifact(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == [{"language": "en", "subtitle_path": "/media/video.en.srt", "mods": ["remove_HI"],
                       "video_path": "/media/video.mkv", "in_place": False,
                       "keep_existing": True}]
+
+
+@pytest.mark.parametrize("action", [6, 7])
+def test_mods_keep_the_hi_tags_of_a_produced_hi_file(monkeypatch: pytest.MonkeyPatch, action: int) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(mods_step, "subtitles_apply_mods",
+                        lambda **kwargs: calls.append(kwargs) or kwargs["subtitle_path"])
+    artifact = replace(_artifact(provider_subtitle=False, hi=True), history_action=action)
+
+    only = mods_step.apply(_context(), artifact, _transform("mods", mods=("remove_HI",)))
+    others = mods_step.apply(_context(), artifact, _transform("mods", mods=("remove_HI", "common")))
+
+    assert only.status == "skipped"
+    assert others.artifact.language.hi is True
+    assert [call["mods"] for call in calls] == [["common"]]
 
 
 def test_mods_failure(monkeypatch: pytest.MonkeyPatch) -> None:
