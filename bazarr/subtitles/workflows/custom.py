@@ -473,6 +473,10 @@ def _run_chain(ctx: RunContext, attempt: Attempt, artifact: Artifact, obtained: 
     if obtained.reused and any(step.type == "translate" for step in transforms[1:inline]):
         # The steps before the translation must not change a file this attempt did not obtain.
         current = _working_copy(ctx, current)
+    translation = attempt.translate_transform
+    if translation is not None and (current.temporary or not (obtained.reused or translation.keep_source)):
+        # A synchronization of this source would leave a history entry about a file which is gone.
+        current = replace(current, discarded=True)
 
     for step in transforms[:inline]:
         if step.type == "translate":

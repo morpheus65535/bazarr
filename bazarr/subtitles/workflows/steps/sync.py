@@ -182,5 +182,6 @@ def apply(ctx: RunContext, artifact: Artifact, transform: Transform) -> StepOutc
                               job_id=job_id,
                               apply_global_threshold=not custom,
                               enabled_by_workflow=custom,
+                              record_history=not (artifact.temporary or artifact.discarded),
                               **media_ids(ctx))
     return StepOutcome(status, artifact)

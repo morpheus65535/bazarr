@@ -652,6 +652,19 @@ def test_sync_is_handed_off_with_the_workflow_flags(harness, mocker):
     assert harness.events == [("record", "Movie.fr.srt", 1), ("sync", "Movie.fr.srt"), ("publish", "Movie.fr.srt")]
 
 
+@pytest.mark.parametrize("keep", [False, True])
+def test_synchronizing_a_source_which_is_not_kept_writes_no_history(harness: SimpleNamespace,
+                                                                    mocker: MockerFixture, keep: bool) -> None:
+    perform = mocker.patch.object(sync_step, "perform_sync", return_value="ok")
+    harness.workflow = _workflow(Attempt(id="a1", source="providers",
+                                         transforms=(_step("sync", required=True), _translate(keep=keep))))
+    harness.offers = {"eng": [_subtitle("eng", "e1")]}
+
+    _run(harness, "fra")
+
+    assert [call.kwargs["record_history"] for call in perform.call_args_list] == [keep]
+
+
 def test_cancel_while_waiting_for_the_translation_limiter(harness, monkeypatch, mocker):
     monkeypatch.setattr(settings.general, "concurrent_jobs", 1)
     canceled = threading.Event()

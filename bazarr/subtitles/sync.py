@@ -138,7 +138,8 @@ def perform_sync(video_path: str,
                  quality_max_offset_seconds: int | str | None = None,
                  quality_max_framerate_deviation: float | str | None = None,
                  apply_global_threshold: bool = True,
-                 enabled_by_workflow: bool = False) -> SyncStatus:
+                 enabled_by_workflow: bool = False,
+                 record_history: bool = True) -> SyncStatus:
     """
     Synchronize a subtitles file inline, in the caller's thread. No job is queued and no callback is run.
 
@@ -165,6 +166,7 @@ def perform_sync(video_path: str,
     :param apply_global_threshold: apply the global score threshold; False when the caller decides about scores.
     :param enabled_by_workflow: True when a workflow asked for the synchronization, so the global enable
         setting does not apply.
+    :param record_history: write the history entry; False for a file which is not kept.
     :return: "ok" if the file was synchronized, "skipped" if no synchronization was attempted, "failed" if it
         was attempted and not accepted.
     :raises JobCanceled: if the job is canceled during the synchronization.
@@ -233,6 +235,7 @@ def perform_sync(video_path: str,
                 'quality_min_score': quality_min_score,
                 'quality_max_offset_seconds': quality_max_offset_seconds,
                 'quality_max_framerate_deviation': quality_max_framerate_deviation,
+                'record_history': record_history,
             }
             try:
                 subsync.sync(**sync_kwargs)

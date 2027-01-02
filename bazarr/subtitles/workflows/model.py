@@ -151,6 +151,7 @@ class Artifact:
     :ivar backups: files the attempt overwrote, as original path to backup path, restored on rollback.
     :ivar description: history and notification message of a translation, from the translator.
     :ivar temporary: the file is a working copy outside the media folders: steps change it in place.
+    :ivar discarded: the file is removed once translated: no history is written about it.
     """
 
     path: str
@@ -165,6 +166,7 @@ class Artifact:
     backups: dict[str, str] = field(default_factory=dict)
     description: str | None = None
     temporary: bool = False
+    discarded: bool = False
 
 
 @dataclass(frozen=True)
